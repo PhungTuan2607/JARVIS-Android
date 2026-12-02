@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.voice.VoiceProfileManagerTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:23.295Z" hostname="LAPTOP-V50OKLAR" time="0.008">
+  <properties/>
+  <testcase name="testVoiceProfiles" classname="com.jarvis.mobile.voice.VoiceProfileManagerTest" time="0.008"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

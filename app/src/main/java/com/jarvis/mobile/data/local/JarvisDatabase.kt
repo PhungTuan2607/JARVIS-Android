@@ -1,0 +1,223 @@
+package com.jarvis.mobile.data.local
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.jarvis.mobile.data.local.dao.ApiUsageDao
+import com.jarvis.mobile.data.local.dao.ApprovalDao
+import com.jarvis.mobile.data.local.dao.CapabilityGapDao
+import com.jarvis.mobile.data.local.dao.ChatDao
+import com.jarvis.mobile.data.local.dao.LogDao
+import com.jarvis.mobile.data.local.dao.MemoryDao
+import com.jarvis.mobile.data.local.dao.MemoryEventDao
+import com.jarvis.mobile.data.local.dao.NoteDao
+import com.jarvis.mobile.data.local.dao.ReminderDao
+import com.jarvis.mobile.data.local.dao.TodoDao
+import com.jarvis.mobile.data.local.dao.VocabularyDao
+import com.jarvis.mobile.data.local.dao.VoiceProfileDao
+import com.jarvis.mobile.data.local.entity.ApiUsageEntity
+import com.jarvis.mobile.data.local.entity.ApprovalEntity
+import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
+import com.jarvis.mobile.data.local.entity.ChatMessageEntity
+import com.jarvis.mobile.data.local.entity.LogEntity
+import com.jarvis.mobile.data.local.entity.MemoryEntity
+import com.jarvis.mobile.data.local.entity.MemoryEventEntity
+import com.jarvis.mobile.data.local.entity.MemoryFtsEntity
+import com.jarvis.mobile.data.local.entity.NoteEntity
+import com.jarvis.mobile.data.local.entity.QuickCallEntity
+import com.jarvis.mobile.data.local.entity.ReminderEntity
+import com.jarvis.mobile.data.local.entity.SessionEntity
+import com.jarvis.mobile.data.local.entity.TodoEntity
+import com.jarvis.mobile.data.local.entity.VocabularyEntity
+import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
+import com.jarvis.mobile.data.security.DatabasePassphraseManager
+import net.sqlcipher.database.SupportFactory
+
+@Database(
+    entities = [
+        TodoEntity::class,
+        NoteEntity::class,
+        MemoryEntity::class,
+        MemoryFtsEntity::class,
+        LogEntity::class,
+        VocabularyEntity::class,
+        VoiceProfileEntity::class,
+        ApiUsageEntity::class,
+        ReminderEntity::class,
+        ApprovalEntity::class,
+        CapabilityGapEntity::class,
+        MemoryEventEntity::class,
+        SessionEntity::class,
+        ChatMessageEntity::class,
+        QuickCallEntity::class
+    ],
+    version = 10,
+    exportSchema = true
+)
+abstract class JarvisDatabase : RoomDatabase() {
+
+    abstract fun todoDao(): TodoDao
+    abstract fun noteDao(): NoteDao
+    abstract fun memoryDao(): MemoryDao
+    abstract fun logDao(): LogDao
+    abstract fun vocabularyDao(): VocabularyDao
+    abstract fun voiceProfileDao(): VoiceProfileDao
+    abstract fun apiUsageDao(): ApiUsageDao
+    abstract fun reminderDao(): ReminderDao
+    abstract fun approvalDao(): ApprovalDao
+    abstract fun capabilityGapDao(): CapabilityGapDao
+    abstract fun memoryEventDao(): MemoryEventDao
+    abstract fun chatDao(): ChatDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: JarvisDatabase? = null
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `vocabulary` (`term` TEXT NOT NULL, `spokenForms` TEXT NOT NULL, `category` TEXT NOT NULL, PRIMARY KEY(`term`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `voice_profiles` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `speed` REAL NOT NULL, `pitch` REAL NOT NULL, `isDefault` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `api_usage` (`dateStr` TEXT NOT NULL, `callCount` INTEGER NOT NULL, `totalPromptTokens` INTEGER NOT NULL, `totalThoughtTokens` INTEGER NOT NULL, `totalCandidateTokens` INTEGER NOT NULL, `totalLatencyMs` INTEGER NOT NULL, `lastLatencyMs` INTEGER NOT NULL, `lastGeminiLatencyMs` INTEGER NOT NULL, `estimatedCostUsd` REAL NOT NULL, PRIMARY KEY(`dateStr`))"
+                )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `reminders` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `targetEpochMillis` INTEGER NOT NULL, `isAlarm` INTEGER NOT NULL, `isCompleted` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `approvals` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `toolName` TEXT NOT NULL, `details` TEXT NOT NULL, `expiresAt` INTEGER NOT NULL, `status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `vocabulary_new` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `term` TEXT NOT NULL, `spokenForms` TEXT NOT NULL, `category` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO `vocabulary_new` (`term`, `spokenForms`, `category`, `createdAt`) SELECT `term`, `spokenForms`, `category`, CAST((julianday('now') - 2440587.5)*86400000 AS INTEGER) FROM `vocabulary`"
+                )
+                db.execSQL("DROP TABLE IF EXISTS `vocabulary`")
+                db.execSQL("ALTER TABLE `vocabulary_new` RENAME TO `vocabulary`")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `capability_gaps` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `description` TEXT NOT NULL, `failCount` INTEGER NOT NULL, `exampleInput` TEXT NOT NULL, `priority` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `memory_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `memoryKey` TEXT NOT NULL, `action` TEXT NOT NULL, `reason` TEXT NOT NULL, `timestamp` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `memories_new` (`key` TEXT NOT NULL, `value` TEXT NOT NULL, `type` TEXT NOT NULL, `confidence` REAL NOT NULL, `source` TEXT NOT NULL, `tier` TEXT NOT NULL, `importance` REAL NOT NULL, `supersededBy` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`key`))"
+                )
+                db.execSQL(
+                    "INSERT INTO `memories_new` (`key`, `value`, `type`, `confidence`, `source`, `tier`, `importance`, `supersededBy`, `updatedAt`) SELECT `key`, `value`, 'fact', 0.9, 'user_stated', 'archive', 0.5, '', `updatedAt` FROM `memories`"
+                )
+                db.execSQL("DROP TABLE IF EXISTS `memories`")
+                db.execSQL("ALTER TABLE `memories_new` RENAME TO `memories`")
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // No-op: schemas v6 and v7 are identical
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sessions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `startedAt` INTEGER NOT NULL, `lastAt` INTEGER NOT NULL, `expiresAt` INTEGER NOT NULL, `titleGenerated` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `messages` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` INTEGER NOT NULL, `fromUser` INTEGER NOT NULL, `text` TEXT NOT NULL, `time` INTEGER NOT NULL, FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_messages_sessionId_time` ON `messages` (`sessionId`, `time`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `quick_calls` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `question` TEXT NOT NULL, `answer` TEXT NOT NULL, `at` INTEGER NOT NULL)"
+                )
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `memories_fts` USING FTS4(`key` TEXT NOT NULL, `value` TEXT NOT NULL, content=`memories`, tokenize=unicode61)"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_memories_fts_BEFORE_UPDATE BEFORE UPDATE ON `memories` BEGIN DELETE FROM `memories_fts` WHERE docid=OLD.rowid; END;"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_memories_fts_BEFORE_DELETE BEFORE DELETE ON `memories` BEGIN DELETE FROM `memories_fts` WHERE docid=OLD.rowid; END;"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_memories_fts_AFTER_UPDATE AFTER UPDATE ON `memories` BEGIN INSERT INTO `memories_fts`(docid, `key`, `value`) VALUES (NEW.rowid, NEW.`key`, NEW.`value`); END;"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_memories_fts_AFTER_INSERT AFTER INSERT ON `memories` BEGIN INSERT INTO `memories_fts`(docid, `key`, `value`) VALUES (NEW.rowid, NEW.`key`, NEW.`value`); END;"
+                )
+                db.execSQL(
+                    "INSERT INTO `memories_fts`(`memories_fts`) VALUES('rebuild')"
+                )
+            }
+        }
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `logs` ADD COLUMN `promptVersion` TEXT NOT NULL DEFAULT 'unknown'")
+                db.execSQL("ALTER TABLE `logs` ADD COLUMN `modelId` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        fun getInstance(context: Context): JarvisDatabase {
+            return INSTANCE ?: synchronized(this) {
+                val passphrase = DatabasePassphraseManager.getOrCreatePassphrase(context)
+                DatabasePassphraseManager.migratePlaintextToEncryptedIfNeeded(context, "jarvis_database", passphrase)
+                val factory = SupportFactory(passphrase)
+
+                val instance = Room.databaseBuilder(
+                    context.applicationContext,
+                    JarvisDatabase::class.java,
+                    "jarvis_database"
+                )
+                    .openHelperFactory(factory)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
+                    )
+                    .build()
+                INSTANCE = instance
+                instance
+            }
+        }
+    }
+}

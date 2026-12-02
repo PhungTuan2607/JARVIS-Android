@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.data.DatabaseAndBackupTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:21.017Z" hostname="LAPTOP-V50OKLAR" time="0.046">
+  <properties/>
+  <testcase name="backupSerializerRoundTripAllSixTables" classname="com.jarvis.mobile.data.DatabaseAndBackupTest" time="0.042"/>
+  <testcase name="policyEngineEvaluatesConfirmationsCorrectly" classname="com.jarvis.mobile.data.DatabaseAndBackupTest" time="0.0"/>
+  <testcase name="backupSerializerImportFormatOneWithoutLogs" classname="com.jarvis.mobile.data.DatabaseAndBackupTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

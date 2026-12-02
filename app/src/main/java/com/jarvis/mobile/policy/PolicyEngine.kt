@@ -1,0 +1,123 @@
+package com.jarvis.mobile.policy
+
+enum class RiskLevel(val code: Int) {
+    LEVEL_0_VIEW(0),
+    LEVEL_1_MILD(1),
+    LEVEL_2_SENSITIVE(2),
+    LEVEL_3_HIGH(3),
+    LEVEL_4_BLOCKED(4)
+}
+
+enum class Decision {
+    ALLOW,
+    CONFIRM_REQUIRED,
+    DENY
+}
+
+/**
+ * Authorization & Policy Engine for J.A.R.V.I.S.
+ * Evaluates tool risk levels, speaker verification confidence scores, and PIN/Biometrics requirements.
+ */
+class PolicyEngine {
+
+    companion object {
+        private val TOOL_RISK_MAP = mapOf(
+            "get_weather" to RiskLevel.LEVEL_0_VIEW,
+            "get_current_time" to RiskLevel.LEVEL_0_VIEW,
+            "get_current_location" to RiskLevel.LEVEL_0_VIEW,
+            "get_battery_status" to RiskLevel.LEVEL_0_VIEW,
+            "get_device_info" to RiskLevel.LEVEL_0_VIEW,
+            "list_todos" to RiskLevel.LEVEL_0_VIEW,
+            "list_notes" to RiskLevel.LEVEL_0_VIEW,
+            "list_reminders" to RiskLevel.LEVEL_0_VIEW,
+            "recall" to RiskLevel.LEVEL_0_VIEW,
+            "add_todo" to RiskLevel.LEVEL_1_MILD,
+            "add_note" to RiskLevel.LEVEL_1_MILD,
+            "add_vocabulary" to RiskLevel.LEVEL_1_MILD,
+            "list_vocabulary" to RiskLevel.LEVEL_0_VIEW,
+            "remember" to RiskLevel.LEVEL_1_MILD,
+            "complete_todo" to RiskLevel.LEVEL_1_MILD,
+            "set_reminder" to RiskLevel.LEVEL_1_MILD,
+            "cancel_reminder" to RiskLevel.LEVEL_1_MILD,
+            "set_alarm" to RiskLevel.LEVEL_1_MILD,
+            "toggle_flashlight" to RiskLevel.LEVEL_1_MILD,
+            "set_voice" to RiskLevel.LEVEL_1_MILD,
+            "forget_memory" to RiskLevel.LEVEL_2_SENSITIVE,
+            "delete_todo" to RiskLevel.LEVEL_2_SENSITIVE
+        )
+
+        private val PERSONAL_DATA_TOOLS = setOf(
+            "list_notes",
+            "add_note",
+            "list_todos",
+            "list_reminders",
+            "recall",
+            "remember",
+            "forget_memory",
+            "delete_todo"
+        )
+    }
+
+    fun getRiskLevel(toolName: String): RiskLevel? {
+        return TOOL_RISK_MAP[toolName]
+    }
+
+    fun isPersonalDataTool(toolName: String): Boolean {
+        return PERSONAL_DATA_TOOLS.contains(toolName)
+    }
+
+    fun evaluateWithSpeakerVerification(
+        toolName: String,
+        similarityScore: Float,
+        isOwner: Boolean = true,
+        isPinVerified: Boolean = false,
+        isConfirmedArg: Boolean = false,
+        hasSessionConfirmation: Boolean = false
+    ): Decision {
+        val riskLevel = TOOL_RISK_MAP[toolName] ?: return Decision.DENY
+        val isPersonal = isPersonalDataTool(toolName)
+
+        // Non-owner (isOwner = false): Only Level 0 non-personal tools allowed
+        if (!isOwner) {
+            if (riskLevel == RiskLevel.LEVEL_0_VIEW && !isPersonal) {
+                return Decision.ALLOW
+            }
+            return Decision.DENY
+        }
+
+        // Low speaker confidence (< 0.75) attempting personal data -> Elevated requirement (PIN / Biometric)
+        if (isPersonal && similarityScore < 0.75f && !isPinVerified) {
+            return Decision.CONFIRM_REQUIRED
+        }
+
+        return when (riskLevel) {
+            RiskLevel.LEVEL_0_VIEW,
+            RiskLevel.LEVEL_1_MILD -> Decision.ALLOW
+
+            RiskLevel.LEVEL_2_SENSITIVE -> {
+                if (hasSessionConfirmation || isPinVerified) {
+                    Decision.ALLOW
+                } else {
+                    Decision.CONFIRM_REQUIRED
+                }
+            }
+
+            RiskLevel.LEVEL_3_HIGH,
+            RiskLevel.LEVEL_4_BLOCKED -> Decision.DENY
+        }
+    }
+
+    fun evaluate(
+        toolName: String,
+        isConfirmedArg: Boolean = false,
+        hasSessionConfirmation: Boolean = false
+    ): Decision {
+        return evaluateWithSpeakerVerification(
+            toolName = toolName,
+            similarityScore = 1.0f,
+            isOwner = true,
+            isConfirmedArg = isConfirmedArg,
+            hasSessionConfirmation = hasSessionConfirmation
+        )
+    }
+}

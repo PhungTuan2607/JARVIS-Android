@@ -1,0 +1,124 @@
+package com.jarvis.mobile.voice.stt
+
+import android.content.Context
+import android.util.Log
+import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.voice.audio.AudioPipeline
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Service STT Engine Implementation for background JarvisService.
+ * Safely releases AudioPipeline microphone hardware before launching SpeechRecognizer session,
+ * strips wake word prefix, and runs Custom Vocabulary Correction on recognized text.
+ */
+class ServiceSttEngine(
+    private val context: Context,
+    private val maxUtteranceDurationMs: Long = 15000L,
+    private val speechToTextFallback: SpeechToTextEngine = AndroidSpeechToText(context)
+) : SttEngine {
+
+    companion object {
+        private const val TAG = "ServiceSttEngine"
+    }
+
+    @Volatile
+    private var active = false
+
+    private var sttJob: Job? = null
+    private val scope = CoroutineScope(Dispatchers.Main)
+    private var sessionStartTimeMs = 0L
+
+    override fun startListening(
+        audioPipeline: AudioPipeline,
+        startTimestampMs: Long,
+        listener: SttEngine.Listener
+    ) {
+        if (active) return
+        active = true
+        sessionStartTimeMs = System.currentTimeMillis()
+
+        Log.d(TAG, "Starting STT listening session from timestamp=$startTimestampMs")
+
+        // 1. Pause AudioPipeline to release microphone hardware for SpeechRecognizer
+        try {
+            audioPipeline.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping AudioPipeline prior to STT: ${e.message}")
+        }
+
+        listener.onReady()
+
+        // 2. Delegate recognition session to SpeechRecognizer
+        speechToTextFallback.startListening(object : SpeechToTextEngine.Listener {
+            override fun onReady() {
+                listener.onReady()
+            }
+
+            override fun onPartialResult(text: String) {
+                if (active) {
+                    listener.onPartialResult(text)
+                }
+            }
+
+            override fun onEndOfSpeech() {
+                if (active) {
+                    listener.onEndOfSpeech()
+                }
+            }
+
+            override fun onFinalResult(text: String) {
+                if (!active) return
+
+                val cleanText = text.replace("(?i)^(hey\\s+)?jarvis[,\\s]*".toRegex(), "").trim()
+                val rawText = if (cleanText.isBlank()) text.trim() else cleanText
+
+                Log.d(TAG, "STT Final Result: raw=\"$text\" -> clean=\"$rawText\"")
+                if (active) {
+                    listener.onFinalResult(rawText)
+                    stopListening()
+                }
+            }
+
+            override fun onError(message: String) {
+                if (active) {
+                    Log.e(TAG, "STT Error: $message")
+                    listener.onError(message)
+                    stopListening()
+                }
+            }
+        })
+
+        // 3. Monitor max utterance duration limit (15s)
+        sttJob = scope.launch {
+            while (active) {
+                delay(500)
+                val duration = System.currentTimeMillis() - sessionStartTimeMs
+                if (duration >= maxUtteranceDurationMs) {
+                    Log.w(TAG, "Reached max utterance duration limit (${maxUtteranceDurationMs}ms). Completing STT.")
+                    speechToTextFallback.stopListening()
+                    listener.onEndOfSpeech()
+                    break
+                }
+            }
+        }
+    }
+
+    override fun stopListening() {
+        active = false
+        sttJob?.cancel()
+        sttJob = null
+        speechToTextFallback.stopListening()
+    }
+
+    override fun destroy() {
+        stopListening()
+        speechToTextFallback.destroy()
+    }
+
+    override fun isListening(): Boolean = active
+}

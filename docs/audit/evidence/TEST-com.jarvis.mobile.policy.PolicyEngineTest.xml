@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.policy.PolicyEngineTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:22.225Z" hostname="LAPTOP-V50OKLAR" time="0.011">
+  <properties/>
+  <testcase name="forgetMemoryWithConfirmedTrueButNoSessionConfirmationRequiresConfirmation" classname="com.jarvis.mobile.policy.PolicyEngineTest" time="0.002"/>
+  <testcase name="forgetMemoryWithConfirmedTrueAndSessionConfirmationIsAllowed" classname="com.jarvis.mobile.policy.PolicyEngineTest" time="0.0"/>
+  <testcase name="level0ToolsAreAllowed" classname="com.jarvis.mobile.policy.PolicyEngineTest" time="0.001"/>
+  <testcase name="nonOwnerAccessControl" classname="com.jarvis.mobile.policy.PolicyEngineTest" time="0.0"/>
+  <testcase name="fullPermissionMatrixTestUserLevelsAndRiskLevels" classname="com.jarvis.mobile.policy.PolicyEngineTest" time="0.0"/>
+  <testcase name="unknownToolIsDenied" classname="com.jarvis.mobile.policy.PolicyEngineTest" time="0.001"/>
+  <testcase name="listRemindersAndCancelReminderRiskLevels" classname="com.jarvis.mobile.policy.PolicyEngineTest" time="0.0"/>
+  <testcase name="forgetMemoryWithoutConfirmationRequiresConfirmation" classname="com.jarvis.mobile.policy.PolicyEngineTest" time="0.003"/>
+  <testcase name="level1ToolsAreAllowed" classname="com.jarvis.mobile.policy.PolicyEngineTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

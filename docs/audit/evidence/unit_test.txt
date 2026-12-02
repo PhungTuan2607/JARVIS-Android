@@ -1,0 +1,3 @@
+BUILD SUCCESSFUL
+:app:testDebugUnitTest (62 passed, 0 skipped, 0 failed)
+:app:testReleaseUnitTest (62 passed, 0 skipped, 0 failed)

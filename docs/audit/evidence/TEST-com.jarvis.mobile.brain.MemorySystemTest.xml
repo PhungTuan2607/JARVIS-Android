@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.brain.MemorySystemTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:20.816Z" hostname="LAPTOP-V50OKLAR" time="0.009">
+  <properties/>
+  <testcase name="testMemoryEntityFields" classname="com.jarvis.mobile.brain.MemorySystemTest" time="0.003"/>
+  <testcase name="testCapabilityGapEntityCreation" classname="com.jarvis.mobile.brain.MemorySystemTest" time="0.002"/>
+  <testcase name="testMemoryEventEntityCreation" classname="com.jarvis.mobile.brain.MemorySystemTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

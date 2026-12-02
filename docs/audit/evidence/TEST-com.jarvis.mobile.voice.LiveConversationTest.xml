@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.voice.LiveConversationTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:23.154Z" hostname="LAPTOP-V50OKLAR" time="0.014">
+  <properties/>
+  <testcase name="testBackgroundTaskQueueEnqueue" classname="com.jarvis.mobile.voice.LiveConversationTest" time="0.014"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

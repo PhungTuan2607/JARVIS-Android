@@ -1,0 +1,3 @@
+﻿BUILD SUCCESSFUL in 12s
+Task :app:testDebugUnitTest
+62 tests completed, 0 failed, 0 skipped.

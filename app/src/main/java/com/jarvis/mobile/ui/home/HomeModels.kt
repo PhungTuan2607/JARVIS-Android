@@ -1,0 +1,109 @@
+package com.jarvis.mobile.ui.home
+
+import com.jarvis.mobile.data.local.entity.MemoryEntity
+import com.jarvis.mobile.domain.model.ChatMessage
+import com.jarvis.mobile.voice.service.JarvisState
+
+/** Một đoạn chat (session) trong Nhật ký. */
+data class SessionSummary(
+    val id: Long,
+    val title: String,          // tiêu đề do Gemini tóm tắt; chưa có thì dùng câu hỏi đầu tiên
+    val preview: String,        // tin cuối, đã có tiền tố "Bạn: " hoặc "JARVIS: "
+    val startedAt: Long,
+    val lastAt: Long,
+    val messageCount: Int,
+    val isCurrent: Boolean,
+    val expiresAt: Long,        // lastAt + 30 ngày
+)
+
+/** Một lần "Gọi nhanh" (wake word khi đang ở app khác). Tự xóa sau 24 giờ. */
+data class QuickCall(val id: Long, val question: String, val answer: String, val at: Long)
+
+/** Một dòng nhật ký lệnh (tool) của hệ thống. */
+data class ToolLogItem(
+    val id: Long,
+    val tool: String,
+    val detail: String,
+    val risk: Int,
+    val decision: String,       // "ALLOWED", "DENIED", ...
+    val at: Long,
+)
+
+data class GeminiUsage(val costUsd: Double, val callsToday: Int, val dailyLimit: Int, val avgLatencyMs: Long, val lastLatencyMs: Long = 0L)
+
+data class ApprovalItem(
+    val id: Long,
+    val toolName: String,
+    val details: String,
+    val createdAt: Long,
+    val expiresAt: Long
+)
+
+data class WakeSettings(
+    val enabled: Boolean = true,
+    val background: Boolean = true,
+    val ownerOnly: Boolean = true,
+    val liveMode: Boolean = false,    // Gemini Live Mode (Bidi-Streaming WebSocket API - Mục 3.10)
+    val sensitivity: Float = 0.55f,   // 0 = ít nhầm, 1 = dễ gọi
+    val clap: Boolean = true,
+    val headsetButton: Boolean = false,
+)
+
+data class VoiceOption(val id: String, val label: String)
+
+data class VoiceSettings(
+    val speak: Boolean = true,        // false = JARVIS chỉ trả lời bằng chữ
+    val volume: Float = 0.7f,         // 0..1
+    val rate: Float = 1.0f,           // 0.5..2.0
+    val voiceId: String = "",
+    val voices: List<VoiceOption> = emptyList(),
+)
+
+/** Nội dung đoạn chat đang xem trước trong Nhật ký. */
+data class SessionPreview(val session: SessionSummary, val messages: List<ChatMessage>)
+
+/** Toàn bộ dữ liệu màn hình chính. ViewModel tạo ra từ JarvisService + repository. */
+data class HomeUiState(
+    val state: JarvisState = JarvisState.Standby,
+    val audioLevel: Float = 0f,
+    val messages: List<ChatMessage> = emptyList(),     // tin của ĐOẠN HIỆN TẠI
+    val partialText: String = "",
+    val currentSession: SessionSummary? = null,
+    val wake: WakeSettings = WakeSettings(),
+    val voice: VoiceSettings = VoiceSettings(),
+    val sessions: List<SessionSummary> = emptyList(),  // đã lọc theo ô tìm kiếm, mới nhất trước
+    val searchQuery: String = "",
+    val quickCalls: List<QuickCall> = emptyList(),
+    val preview: SessionPreview? = null,
+    val toolLogs: List<ToolLogItem> = emptyList(),
+    val toolLogCount24h: Int = 0,
+    val usage: GeminiUsage? = null,
+    val pendingApprovals: List<ApprovalItem> = emptyList(),
+    val memories: List<MemoryEntity> = emptyList(),
+)
+
+/** Mọi thao tác người dùng trên màn hình chính. */
+interface HomeActions {
+    fun onMic()
+    fun onStopSpeaking()
+    fun onSend(text: String)
+    fun onWakeChange(settings: WakeSettings)
+    fun onVoiceChange(settings: VoiceSettings)
+    fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
+    fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}
+    fun onNewSession()
+    fun onSearch(query: String)
+    fun onOpenPreview(sessionId: Long)
+    fun onClosePreview()
+    fun onResumeSession(sessionId: Long)
+    fun onRenameSession(sessionId: Long, title: String)
+    fun onDeleteSession(sessionId: Long)
+    fun onEmergencyStop()
+    fun onExportBackup()
+    fun onRestoreBackup()
+    fun onDeleteVoicePrint()
+    fun onApproveAction(id: Long) {}
+    fun onRejectAction(id: Long) {}
+    fun onUpdateMemory(key: String, newValue: String, type: String, source: String) {}
+    fun onDeleteMemory(key: String) {}
+}

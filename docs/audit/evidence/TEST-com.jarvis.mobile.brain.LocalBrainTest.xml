@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.brain.LocalBrainTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:17.557Z" hostname="LAPTOP-V50OKLAR" time="3.231">
+  <properties/>
+  <testcase name="testRateLimitExceptionFieldsAndQuotaHandling" classname="com.jarvis.mobile.brain.LocalBrainTest" time="0.006"/>
+  <testcase name="emptyApiKeyReturnsConfigurationErrorMessage" classname="com.jarvis.mobile.brain.LocalBrainTest" time="0.424"/>
+  <testcase name="testClearMemoryCacheMethod" classname="com.jarvis.mobile.brain.LocalBrainTest" time="0.001"/>
+  <testcase name="fakeBrainReturnsOfflineReplyWithoutNetwork" classname="com.jarvis.mobile.brain.LocalBrainTest" time="0.01"/>
+  <testcase name="networkFailureReturnsFriendlyErrorMessageWithoutCrashing" classname="com.jarvis.mobile.brain.LocalBrainTest" time="2.615"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

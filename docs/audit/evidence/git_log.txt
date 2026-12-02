@@ -1,0 +1,12 @@
+﻿d294c44 docs(evidence): Update 12_evidence.md with exact system output redirections and real evidence files
+ccd14b1 docs: Add test evidence report 12_evidence.md detailing all test results and handover tables
+e784424 test(memory): Add unit test for memory supersession history, include_history recall, and tier preservation
+4687311 fix(stt): Call CustomVocabularyCorrector exclusively in AndroidSpeechToText
+ba41870 fix(consolidation): Fix supersede transaction, recall include_history, FTS4 rebuild trigger, single-point vocabulary corrector, and sync spec to docs/JARVIS_ANDROID.md
+d192873 docs: Add fix report 11_fix_report.md confirming all user review points resolved
+2cd82d0 docs: Add final completion report 10_report.md covering Groups A-H and supersededBy mechanism
+2d6b693 feat(security): Exclude encrypted DB passphrase shared_prefs from Auto Backup and handle passphrase decryption failure gracefully without deleting DB
+42b7685 feat(consolidation): Complete Groups H1-H3 & checklist updates - CustomVocabularyCorrector in button flow, timing logs & last-turn latency display, debug daily call cap, sessions/messages backup format 3, and acceptance checklist updates
+872df56 feat(security): Group H - Implement SQLCipher database encryption with Keystore passphrase, 429 rate-limit retry delay & daily quota fallback to gemini-3.1-flash-lite, auto backup database exclusions, and updated acceptance checklist
+c495666 feat(consolidation): Implement Groups B, C, D, E, F, G - 3-tier memory consolidation, FTS4 search, sensitive data filter, prompt version & tool result standardization, 80% daily call cap warning, emergency stop voice command, 50-question memory test suite, and acceptance checklist
+a49bc8b refactor(cleanup): Group A - Clean up unused viewmodel, obsolete files, rename STT engine, hide live mode behind flag, and fix tool-use loop

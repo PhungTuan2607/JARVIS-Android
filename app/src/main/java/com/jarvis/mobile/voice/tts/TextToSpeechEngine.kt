@@ -1,0 +1,22 @@
+
+package com.jarvis.mobile.voice.tts
+
+interface TextToSpeechEngine {
+
+    interface Listener {
+        fun onInitialized(success: Boolean)
+        fun onSpeechStarted()
+        fun onSpeechCompleted()
+        fun onError(message: String)
+    }
+
+    fun initialize(listener: Listener)
+    fun speak(text: String)
+    fun speakStreaming(sentences: List<String>) {
+        speak(sentences.joinToString(" "))
+    }
+    fun setSpeechRate(rate: Float) {}
+    fun setPitch(pitch: Float) {}
+    fun stop()
+    fun shutdown()
+}

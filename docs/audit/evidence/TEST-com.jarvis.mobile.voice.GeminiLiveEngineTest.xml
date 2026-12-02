@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.voice.GeminiLiveEngineTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:22.887Z" hostname="LAPTOP-V50OKLAR" time="0.232">
+  <properties/>
+  <testcase name="testLiveEngineConnectionState" classname="com.jarvis.mobile.voice.GeminiLiveEngineTest" time="0.231"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

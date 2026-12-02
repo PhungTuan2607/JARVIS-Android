@@ -1,0 +1,275 @@
+package com.jarvis.mobile.brain
+
+import com.jarvis.mobile.domain.model.UserInput
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+class LocalBrainTest {
+
+    private class FakeGeminiHttpClient(
+        private val responses: MutableList<(url: String) -> GeminiHttpResponse>
+    ) : GeminiHttpClient {
+        val requestedUrls = mutableListOf<String>()
+
+        override suspend fun post(urlStr: String, apiKey: String, bodyJson: String): GeminiHttpResponse {
+            requestedUrls.add(urlStr)
+            if (responses.isEmpty()) {
+                throw IOException("No more fake responses configured")
+            }
+            val handler = responses.removeAt(0)
+            return handler(urlStr)
+        }
+    }
+
+    @Test(timeout = 10_000L)
+    fun fakeBrainReturnsOfflineReplyWithoutNetwork() = runTest {
+        val fakeBrain = FakeBrain(replyText = "Hệ thống đang chạy chế độ giả lập.")
+        val reply = fakeBrain.ask(UserInput(text = "Xin chào"))
+
+        assertEquals("Hệ thống đang chạy chế độ giả lập.", reply.text)
+    }
+
+    @Test(timeout = 10_000L)
+    fun emptyApiKeyReturnsConfigurationErrorMessage() = runTest {
+        val brain = LocalBrain(
+            apiKey = "",
+            model = "gemini-3.5-flash-lite",
+            fallbackModel = "gemini-3.1-flash-lite",
+            maxRetries = 0
+        )
+
+        val reply = brain.ask(UserInput(text = "Thời tiết hôm nay"))
+        assertTrue(reply.text.contains("Chưa cấu hình Gemini API key"))
+    }
+
+    @Test(timeout = 10_000L)
+    fun networkFailureReturnsFriendlyErrorMessageWithoutCrashing() = runTest {
+        val fakeClient = FakeGeminiHttpClient(
+            responses = mutableListOf(
+                { throw IOException("Simulated network failure on 3.5") },
+                { throw IOException("Simulated network failure on 3.1") }
+            )
+        )
+
+        val brain = LocalBrain(
+            apiKey = "TEST_KEY",
+            model = "gemini-3.5-flash-lite",
+            fallbackModel = "gemini-3.1-flash-lite",
+            maxRetries = 0,
+            httpClient = fakeClient
+        )
+
+        val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
+        assertNotNull(reply.text)
+        assertTrue(reply.text.contains("kết nối"))
+        assertEquals(2, fakeClient.requestedUrls.size)
+        assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
+        assertTrue(fakeClient.requestedUrls[1].contains("gemini-3.1-flash-lite"))
+    }
+
+    @Test(timeout = 10_000L)
+    fun rateLimitPerDayCallsPrimaryOnceAndFallbackOnceWithoutDelay() = runTest {
+        val perDayBody = """
+            {
+              "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "details": [
+                  {
+                    "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val fakeClient = FakeGeminiHttpClient(
+            responses = mutableListOf(
+                { GeminiHttpResponse(429, perDayBody) },
+                { GeminiHttpResponse(429, perDayBody) }
+            )
+        )
+
+        val brain = LocalBrain(
+            apiKey = "TEST_KEY",
+            model = "gemini-3.5-flash-lite",
+            fallbackModel = "gemini-3.1-flash-lite",
+            httpClient = fakeClient
+        )
+
+        val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
+        assertTrue(reply.text.contains("giới hạn"))
+        assertEquals(2, fakeClient.requestedUrls.size)
+        assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
+        assertTrue(fakeClient.requestedUrls[1].contains("gemini-3.1-flash-lite"))
+    }
+
+    @Test(timeout = 10_000L)
+    fun rateLimitPerMinuteCallsPrimaryOnceThenSucceedsOnFallback() = runTest {
+        val perMinuteBody = """
+            {
+              "error": {
+                "code": 429,
+                "message": "Rate limit exceeded",
+                "details": [
+                  {
+                    "quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val okBody = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [{ "text": "Chào bạn, tôi là JARVIS." }]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val fakeClient = FakeGeminiHttpClient(
+            responses = mutableListOf(
+                { GeminiHttpResponse(429, perMinuteBody) },
+                { GeminiHttpResponse(200, okBody) }
+            )
+        )
+
+        val brain = LocalBrain(
+            apiKey = "TEST_KEY",
+            model = "gemini-3.5-flash-lite",
+            fallbackModel = "gemini-3.1-flash-lite",
+            httpClient = fakeClient
+        )
+
+        val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
+        assertTrue(reply.text.contains("Đang sử dụng bộ não dự phòng"))
+        assertTrue(reply.text.contains("Chào bạn, tôi là JARVIS."))
+        assertEquals(2, fakeClient.requestedUrls.size)
+        assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
+        assertTrue(fakeClient.requestedUrls[1].contains("gemini-3.1-flash-lite"))
+    }
+
+    @Test(timeout = 10_000L)
+    fun successfulCallUsesPrimaryModelOnceOnly() = runTest {
+        val okBody = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [{ "text": "Chào chủ nhân." }]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val fakeClient = FakeGeminiHttpClient(
+            responses = mutableListOf(
+                { GeminiHttpResponse(200, okBody) }
+            )
+        )
+
+        val brain = LocalBrain(
+            apiKey = "TEST_KEY",
+            model = "gemini-3.5-flash-lite",
+            fallbackModel = "gemini-3.1-flash-lite",
+            httpClient = fakeClient
+        )
+
+        val reply = brain.ask(UserInput(text = "Xin chào"))
+        assertEquals("Chào chủ nhân.", reply.text)
+        assertEquals(1, fakeClient.requestedUrls.size)
+        assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
+    }
+
+    @Test(timeout = 10_000L)
+    fun testClearMemoryCacheMethod() {
+        val brain = LocalBrain(
+            apiKey = "TEST_KEY",
+            model = "gemini-3.5-flash-lite"
+        )
+        brain.clearMemoryCache()
+    }
+
+    @Test(timeout = 10_000L)
+    fun testRateLimitExceptionFieldsAndQuotaHandling() {
+        val rpmException = RateLimitException("Minute limit", retryDelayMs = 3000L, isDailyQuota = false)
+        assertEquals(3000L, rpmException.retryDelayMs)
+        assertEquals(false, rpmException.isDailyQuota)
+
+        val rpdException = RateLimitException("Daily limit", retryDelayMs = 56271000L, isDailyQuota = true)
+        assertEquals(true, rpdException.isDailyQuota)
+        assertEquals(56271000L, rpdException.retryDelayMs)
+    }
+
+    @Test(timeout = 10_000L)
+    fun test429PerDayQuotaDetailsParsing() {
+        val responseBody = """
+            {
+              "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "details": [
+                  {
+                    "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                    "quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests"
+                  },
+                  {
+                    "retryDelay": "56271s"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val details = LocalBrain.parseRateLimitDetails(responseBody)
+        assertTrue(details.isPerDay)
+        assertEquals(false, details.isPerMinute)
+        assertEquals(56271L, details.retryDelaySeconds)
+    }
+
+    @Test(timeout = 10_000L)
+    fun test429PerMinuteQuotaDetailsParsing() {
+        val responseBody = """
+            {
+              "error": {
+                "code": 429,
+                "message": "Rate limit exceeded",
+                "details": [
+                  {
+                    "quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+                  },
+                  {
+                    "retryDelay": "60s"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val details = LocalBrain.parseRateLimitDetails(responseBody)
+        assertEquals(false, details.isPerDay)
+        assertTrue(details.isPerMinute)
+        assertEquals(60L, details.retryDelaySeconds)
+    }
+
+    @Test(timeout = 10_000L)
+    fun test429UnparseableDetailsFallback() {
+        val unparseableResponseBody = "HTTP 429 Unknown error"
+
+        val details = LocalBrain.parseRateLimitDetails(unparseableResponseBody)
+        assertEquals(false, details.isPerDay)
+        assertEquals(false, details.isPerMinute)
+        assertEquals(60L, details.retryDelaySeconds)
+    }
+}

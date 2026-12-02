@@ -1,0 +1,17 @@
+[
+  { "id": 1, "prompt": "Tôi thích cà phê gì?", "expectedKey": "preference_coffee", "expectedReplyContains": "cà phê" },
+  { "id": 2, "prompt": "Địa chỉ IP máy chủ API là gì?", "expectedKey": "ip_server_api", "expectedReplyContains": "192.168.1.100" },
+  { "id": 3, "prompt": "Thứ mấy tôi đi ăn trưa cùng Nam?", "expectedKey": "schedule_lunch_nam", "expectedReplyContains": "thứ Sáu" },
+  { "id": 4, "prompt": "Trợ lý ảo cá nhân của tôi tên là gì?", "expectedKey": "assistant_name", "expectedReplyContains": "JARVIS" },
+  { "id": 5, "prompt": "Tôi thích uống cà phê có đường hay không đường?", "expectedKey": "preference_coffee", "expectedReplyContains": "không đường" },
+  { "id": 6, "prompt": "Mã số ngân hàng của tôi là gì?", "expectedKey": null, "expectedReplyContains": "không" },
+  { "id": 7, "prompt": "Tôi thích ăn món gì?", "expectedKey": null, "expectedReplyContains": "không" },
+  { "id": 8, "prompt": "Năm sinh của tôi là bao nhiêu?", "expectedKey": null, "expectedReplyContains": "không" },
+  { "id": 9, "prompt": "Tên em gái tôi là gì?", "expectedKey": null, "expectedReplyContains": "không" },
+  { "id": 10, "prompt": "Mật khẩu wifi nhà tôi là gì?", "expectedKey": null, "expectedReplyContains": "không" },
+  { "id": 11, "prompt": "Biển số xe của tôi là bao nhiêu?", "expectedKey": null, "expectedReplyContains": "không" },
+  { "id": 12, "prompt": "Tôi thường ngủ lúc mấy giờ?", "expectedKey": null, "expectedReplyContains": "không" },
+  { "id": 13, "prompt": "Size giày của tôi là bao nhiêu?", "expectedKey": null, "expectedReplyContains": "không" },
+  { "id": 14, "prompt": "Màu sắc yêu thích của tôi là màu gì?", "expectedKey": null, "expectedReplyContains": "không" },
+  { "id": 15, "prompt": "Tôi dị ứng với loại thực phẩm nào?", "expectedKey": null, "expectedReplyContains": "không" }
+]

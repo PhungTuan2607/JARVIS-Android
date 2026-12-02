@@ -1,0 +1,160 @@
+package com.jarvis.mobile.voice.stt
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.Log
+import com.jarvis.mobile.data.local.JarvisDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class AndroidSpeechToText(
+    context: Context
+) : SpeechToTextEngine {
+
+    companion object {
+        private const val TAG = "STT"
+    }
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(Dispatchers.Main)
+
+    private var recognizer: SpeechRecognizer? = null
+    private var listener: SpeechToTextEngine.Listener? = null
+
+    override fun startListening(listener: SpeechToTextEngine.Listener) {
+        this.listener = listener
+
+        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            Log.e(TAG, "STT start error: Device does not support SpeechRecognizer")
+            listener.onError("Thiết bị không hỗ trợ nhận diện giọng nói")
+            return
+        }
+
+        try {
+            if (recognizer == null) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+                recognizer?.setRecognitionListener(recognitionListener)
+            }
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            }
+
+            Log.i(TAG, "STT start: SpeechRecognizer starting with language=vi-VN")
+            recognizer?.startListening(intent)
+
+        } catch (e: SecurityException) {
+            Log.e(TAG, "STT start SecurityException: ${e.message}")
+            listener.onError("Chưa được cấp quyền microphone")
+        } catch (e: Exception) {
+            Log.e(TAG, "STT start Exception: ${e.message}")
+            listener.onError(e.message ?: "Không thể khởi động STT")
+        }
+    }
+
+    override fun stopListening() {
+        Log.i(TAG, "STT stopListening requested")
+        recognizer?.stopListening()
+    }
+
+    override fun cancel() {
+        Log.i(TAG, "STT cancel requested")
+        recognizer?.cancel()
+    }
+
+    override fun destroy() {
+        Log.i(TAG, "STT destroy requested")
+        recognizer?.destroy()
+        recognizer = null
+        listener = null
+    }
+
+    private val recognitionListener = object : RecognitionListener {
+
+        override fun onReadyForSpeech(params: Bundle?) {
+            Log.i(TAG, "STT onReadyForSpeech")
+            listener?.onReady()
+        }
+
+        override fun onBeginningOfSpeech() {
+            Log.i(TAG, "STT onBeginningOfSpeech")
+        }
+
+        override fun onRmsChanged(rmsdB: Float) {
+            val level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            listener?.onLevel(level)
+        }
+
+        override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+        override fun onEndOfSpeech() {
+            Log.i(TAG, "STT onEndOfSpeech")
+            listener?.onEndOfSpeech()
+        }
+
+        override fun onError(error: Int) {
+            val errorMsg = when (error) {
+                SpeechRecognizer.ERROR_AUDIO -> "Lỗi âm thanh (code 3)"
+                SpeechRecognizer.ERROR_CLIENT -> "Lỗi client STT (code 5)"
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Chưa đủ quyền micro (code 9)"
+                SpeechRecognizer.ERROR_NETWORK -> "Lỗi mạng (code 2)"
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Lỗi hết giờ kết nối mạng (code 1)"
+                SpeechRecognizer.ERROR_NO_MATCH -> "Không nghe thấy câu lệnh (code 7)"
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Bộ STT đang bận (code 8)"
+                SpeechRecognizer.ERROR_SERVER -> "Lỗi máy chủ STT (code 4)"
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Hết thời gian cất lời (code 6)"
+                else -> "Lỗi STT không xác định (code $error)"
+            }
+            Log.e(TAG, "STT error: code=$error message=$errorMsg")
+            listener?.onError(errorMsg)
+        }
+
+        override fun onResults(results: Bundle?) {
+            val text = results
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+                .orEmpty()
+
+            Log.i(TAG, "STT final: \"$text\"")
+
+            if (text.isNotBlank()) {
+                scope.launch(Dispatchers.IO) {
+                    val corrector = CustomVocabularyCorrector(JarvisDatabase.getInstance(appContext))
+                    val corrected = corrector.correct(text)
+                    withContext(Dispatchers.Main) {
+                        listener?.onFinalResult(corrected)
+                    }
+                }
+            } else {
+                listener?.onError("Không nhận diện được nội dung câu lệnh")
+            }
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            val text = partialResults
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+                .orEmpty()
+
+            if (text.isNotBlank()) {
+                Log.d(TAG, "STT partial: \"$text\"")
+                listener?.onPartialResult(text)
+            }
+        }
+
+        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+    }
+}

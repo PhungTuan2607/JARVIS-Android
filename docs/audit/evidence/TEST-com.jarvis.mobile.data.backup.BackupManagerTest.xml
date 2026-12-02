@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.data.backup.BackupManagerTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:21.072Z" hostname="LAPTOP-V50OKLAR" time="1.101">
+  <properties/>
+  <testcase name="legacyFormat1AndFormat2Compatibility" classname="com.jarvis.mobile.data.backup.BackupManagerTest" time="0.002"/>
+  <testcase name="backupPayloadDoesNotContainApiKeyOrSecrets" classname="com.jarvis.mobile.data.backup.BackupManagerTest" time="0.007"/>
+  <testcase name="tamperedEncryptedDataFails" classname="com.jarvis.mobile.data.backup.BackupManagerTest" time="0.564"/>
+  <testcase name="wrongPasswordFailsDecryption" classname="com.jarvis.mobile.data.backup.BackupManagerTest" time="0.277"/>
+  <testcase name="unsupportedVersionIsRejected" classname="com.jarvis.mobile.data.backup.BackupManagerTest" time="0.007"/>
+  <testcase name="roundTripSerializationAndEncryptionMaintainsData" classname="com.jarvis.mobile.data.backup.BackupManagerTest" time="0.231"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

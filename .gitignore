@@ -1,0 +1,13 @@
+*.iml
+.gradle
+.gradle-local
+/build
+/app/build
+.idea
+.kotlin
+local.properties
+.DS_Store
+
+*.apk
+
+docs/audit/evidence/logcat_brain.txt

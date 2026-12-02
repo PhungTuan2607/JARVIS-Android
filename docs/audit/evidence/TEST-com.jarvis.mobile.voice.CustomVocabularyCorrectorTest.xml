@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.voice.CustomVocabularyCorrectorTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:22.872Z" hostname="LAPTOP-V50OKLAR" time="0.007">
+  <properties/>
+  <testcase name="testBuiltInVocabularyReplacement" classname="com.jarvis.mobile.voice.CustomVocabularyCorrectorTest" time="0.007"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

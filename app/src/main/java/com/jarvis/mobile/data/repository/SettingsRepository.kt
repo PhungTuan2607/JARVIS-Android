@@ -1,0 +1,76 @@
+package com.jarvis.mobile.data.repository
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.jarvis.mobile.ui.home.VoiceSettings
+import com.jarvis.mobile.ui.home.WakeSettings
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "jarvis_settings")
+
+class SettingsRepository(private val context: Context) {
+
+    companion object {
+        private val WAKE_ENABLED = booleanPreferencesKey("wake_enabled")
+        private val WAKE_BACKGROUND = booleanPreferencesKey("wake_background")
+        private val WAKE_OWNER_ONLY = booleanPreferencesKey("wake_owner_only")
+        private val WAKE_LIVE_MODE = booleanPreferencesKey("wake_live_mode")
+        private val WAKE_SENSITIVITY = floatPreferencesKey("wake_sensitivity")
+        private val WAKE_CLAP = booleanPreferencesKey("wake_clap")
+        private val WAKE_HEADSET = booleanPreferencesKey("wake_headset")
+
+        private val VOICE_SPEAK = booleanPreferencesKey("voice_speak")
+        private val VOICE_VOLUME = floatPreferencesKey("voice_volume")
+        private val VOICE_RATE = floatPreferencesKey("voice_rate")
+        private val VOICE_ID = stringPreferencesKey("voice_id")
+    }
+
+    val wakeSettingsFlow: Flow<WakeSettings> = context.dataStore.data.map { prefs ->
+        WakeSettings(
+            enabled = prefs[WAKE_ENABLED] ?: true,
+            background = prefs[WAKE_BACKGROUND] ?: true,
+            ownerOnly = prefs[WAKE_OWNER_ONLY] ?: true,
+            liveMode = prefs[WAKE_LIVE_MODE] ?: false,
+            sensitivity = prefs[WAKE_SENSITIVITY] ?: 0.55f,
+            clap = prefs[WAKE_CLAP] ?: true,
+            headsetButton = prefs[WAKE_HEADSET] ?: false
+        )
+    }
+
+    val voiceSettingsFlow: Flow<VoiceSettings> = context.dataStore.data.map { prefs ->
+        VoiceSettings(
+            speak = prefs[VOICE_SPEAK] ?: true,
+            volume = prefs[VOICE_VOLUME] ?: 0.7f,
+            rate = prefs[VOICE_RATE] ?: 1.0f,
+            voiceId = prefs[VOICE_ID] ?: ""
+        )
+    }
+
+    suspend fun saveWakeSettings(settings: WakeSettings) {
+        context.dataStore.edit { prefs ->
+            prefs[WAKE_ENABLED] = settings.enabled
+            prefs[WAKE_BACKGROUND] = settings.background
+            prefs[WAKE_OWNER_ONLY] = settings.ownerOnly
+            prefs[WAKE_LIVE_MODE] = settings.liveMode
+            prefs[WAKE_SENSITIVITY] = settings.sensitivity
+            prefs[WAKE_CLAP] = settings.clap
+            prefs[WAKE_HEADSET] = settings.headsetButton
+        }
+    }
+
+    suspend fun saveVoiceSettings(settings: VoiceSettings) {
+        context.dataStore.edit { prefs ->
+            prefs[VOICE_SPEAK] = settings.speak
+            prefs[VOICE_VOLUME] = settings.volume
+            prefs[VOICE_RATE] = settings.rate
+            prefs[VOICE_ID] = settings.voiceId
+        }
+    }
+}

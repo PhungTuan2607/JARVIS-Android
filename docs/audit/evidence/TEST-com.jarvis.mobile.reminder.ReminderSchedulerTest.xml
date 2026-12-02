@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.reminder.ReminderSchedulerTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:22.844Z" hostname="LAPTOP-V50OKLAR" time="0.023">
+  <properties/>
+  <testcase name="testParseTargetTime12Colon00Dem" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.002"/>
+  <testcase name="testParseTargetTimeExplicitHourMinute" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.0"/>
+  <testcase name="testParseTargetTime12GioDem" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.003"/>
+  <testcase name="testParseTargetTime7GioSang" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.002"/>
+  <testcase name="testParseTargetTime12GioSang" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.001"/>
+  <testcase name="testParseTargetTime12GioTrua" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.004"/>
+  <testcase name="testParseTargetTimeRelativeMinutes" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.001"/>
+  <testcase name="testParseTargetTime7GioToi" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.002"/>
+  <testcase name="testParseTargetTime1Colon00Trua" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.002"/>
+  <testcase name="testParseTargetTime1GioTrua" classname="com.jarvis.mobile.reminder.ReminderSchedulerTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

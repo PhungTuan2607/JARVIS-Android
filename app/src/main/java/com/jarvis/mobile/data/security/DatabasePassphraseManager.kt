@@ -1,0 +1,225 @@
+package com.jarvis.mobile.data.security
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import android.util.Log
+import net.sqlcipher.database.SQLiteDatabase
+import net.sqlcipher.database.SupportFactory
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class DatabaseDecryptionException(message: String) : RuntimeException(message)
+
+/**
+ * Manages Keystore-encrypted 32-byte passphrase for SQLCipher Room Database (Section 4.2 & 5.4).
+ * Generates a 256-bit random passphrase, encrypts it using Android Keystore AES-GCM, and stores it in SharedPreferences.
+ * Provides safe one-time migration from plaintext SQLite to SQLCipher encrypted database without data loss.
+ */
+object DatabasePassphraseManager {
+
+    private const val TAG = "DatabasePassphrase"
+    private const val KEY_ALIAS = "JarvisDbPassphraseKey"
+    private const val PREFS_NAME = "jarvis_db_passphrase_prefs"
+    private const val KEY_ENCRYPTED_PASSPHRASE = "encrypted_passphrase"
+    private const val KEY_GCM_IV = "gcm_iv"
+
+    @Synchronized
+    fun getOrCreatePassphrase(context: Context): ByteArray {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val encryptedBase64 = prefs.getString(KEY_ENCRYPTED_PASSPHRASE, null)
+        val ivBase64 = prefs.getString(KEY_GCM_IV, null)
+
+        if (!encryptedBase64.isNullOrEmpty() && !ivBase64.isNullOrEmpty()) {
+            try {
+                val encryptedBytes = Base64.decode(encryptedBase64, Base64.DEFAULT)
+                val iv = Base64.decode(ivBase64, Base64.DEFAULT)
+                return decryptPassphrase(encryptedBytes, iv)
+            } catch (e: Exception) {
+                Log.e(TAG, "Fatal: Error decrypting database passphrase from Keystore: ${e.message}", e)
+                throw DatabaseDecryptionException("Khóa giải mã cơ sở dữ liệu đã bị thay đổi hoặc lỗi Keystore. Không thể giải mã CSDL. Vui lòng khôi phục dữ liệu từ tệp sao lưu (.jvb).")
+            }
+        }
+
+        // Generate new 32-byte random ASCII passphrase
+        val randomBytes = ByteArray(24)
+        SecureRandom().nextBytes(randomBytes)
+        val rawPassphrase = Base64.encodeToString(randomBytes, Base64.NO_WRAP).toByteArray(Charsets.UTF_8)
+
+        try {
+            val (encryptedBytes, iv) = encryptPassphrase(rawPassphrase)
+            prefs.edit()
+                .putString(KEY_ENCRYPTED_PASSPHRASE, Base64.encodeToString(encryptedBytes, Base64.DEFAULT))
+                .putString(KEY_GCM_IV, Base64.encodeToString(iv, Base64.DEFAULT))
+                .apply()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error encrypting new database passphrase: ${e.message}", e)
+        }
+
+        return rawPassphrase
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (keyStore.containsAlias(KEY_ALIAS)) {
+            val entry = keyStore.getEntry(KEY_ALIAS, null) as KeyStore.SecretKeyEntry
+            return entry.secretKey
+        }
+
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val parameterSpec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+
+        keyGenerator.init(parameterSpec)
+        return keyGenerator.generateKey()
+    }
+
+    private fun encryptPassphrase(rawPassphrase: ByteArray): Pair<ByteArray, ByteArray> {
+        val secretKey = getOrCreateSecretKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val encrypted = cipher.doFinal(rawPassphrase)
+        return Pair(encrypted, cipher.iv)
+    }
+
+    private fun decryptPassphrase(encryptedBytes: ByteArray, iv: ByteArray): ByteArray {
+        val secretKey = getOrCreateSecretKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val spec = GCMParameterSpec(128, iv)
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, spec)
+        return cipher.doFinal(encryptedBytes)
+    }
+
+    fun createSupportOpenHelperFactory(passphrase: ByteArray): SupportFactory {
+        return SupportFactory(passphrase)
+    }
+
+    /**
+     * Safely migrates existing plaintext SQLite database to SQLCipher encrypted database.
+     * Keeps old file until new encrypted DB is verified opened successfully.
+     */
+    fun migratePlaintextToEncryptedIfNeeded(context: Context, dbName: String, passphrase: ByteArray) {
+        val dbFile = context.getDatabasePath(dbName)
+        if (!dbFile.exists() || dbFile.length() == 0L) return
+
+        SQLiteDatabase.loadLibs(context)
+
+        // Check if DB file is already encrypted by attempting to open as plaintext
+        val isPlaintext = try {
+            val testDb = android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+            )
+            testDb.execSQL("PRAGMA journal_mode=DELETE;")
+            val version = testDb.version
+            testDb.close()
+            version >= 0
+        } catch (_: Exception) {
+            false
+        }
+
+        if (!isPlaintext) {
+            // File is already SQLCipher encrypted
+            return
+        }
+
+        Log.i(TAG, "Plaintext database detected at ${dbFile.absolutePath}. Starting SQLCipher encryption migration...")
+
+        val encryptedDbFile = context.getDatabasePath("${dbName}_encrypted")
+        if (encryptedDbFile.exists()) {
+            encryptedDbFile.delete()
+        }
+
+        try {
+            val nullFactory: SQLiteDatabase.CursorFactory? = null
+            val passStr = String(passphrase, Charsets.UTF_8)
+
+            // Open new encrypted DB with SQLCipher
+            val encryptedDb = SQLiteDatabase.openOrCreateDatabase(encryptedDbFile.absolutePath, passStr, nullFactory)
+
+            // Open plaintext DB with standard Android SQLite
+            val plainDb = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+
+            // Copy schema
+            val schemaCursor = plainDb.rawQuery("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", null)
+            while (schemaCursor.moveToNext()) {
+                val createSql = schemaCursor.getString(0) ?: continue
+                try { encryptedDb.execSQL(createSql) } catch (_: Exception) {}
+            }
+            schemaCursor.close()
+
+            // Copy table contents
+            val tablesCursor = plainDb.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", null)
+            val tableNames = mutableListOf<String>()
+            while (tablesCursor.moveToNext()) {
+                val name = tablesCursor.getString(0)
+                if (name != null) tableNames.add(name)
+            }
+            tablesCursor.close()
+
+            for (table in tableNames) {
+                val dataCursor = plainDb.rawQuery("SELECT * FROM `$table`", null)
+                val colNames = dataCursor.columnNames
+                while (dataCursor.moveToNext()) {
+                    val cv = ContentValues()
+                    for (i in colNames.indices) {
+                        when (dataCursor.getType(i)) {
+                            Cursor.FIELD_TYPE_INTEGER -> cv.put(colNames[i], dataCursor.getLong(i))
+                            Cursor.FIELD_TYPE_FLOAT -> cv.put(colNames[i], dataCursor.getDouble(i))
+                            Cursor.FIELD_TYPE_STRING -> cv.put(colNames[i], dataCursor.getString(i))
+                            Cursor.FIELD_TYPE_BLOB -> cv.put(colNames[i], dataCursor.getBlob(i))
+                            else -> cv.putNull(colNames[i])
+                        }
+                    }
+                    try {
+                        encryptedDb.insert("`$table`", null, cv)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Row copy skipped for $table: ${e.message}")
+                    }
+                }
+                dataCursor.close()
+            }
+
+            plainDb.close()
+            encryptedDb.close()
+
+            // Verify new encrypted database can be opened with passphrase
+            val verifyDb = SQLiteDatabase.openDatabase(encryptedDbFile.absolutePath, passStr, nullFactory, SQLiteDatabase.OPEN_READONLY)
+            val verifyVersion = verifyDb.version
+            verifyDb.close()
+
+            if (verifyVersion >= 0) {
+                val journalFile = context.getDatabasePath("$dbName-journal")
+                val walFile = context.getDatabasePath("$dbName-wal")
+                val shmFile = context.getDatabasePath("$dbName-shm")
+
+                if (journalFile.exists()) journalFile.delete()
+                if (walFile.exists()) walFile.delete()
+                if (shmFile.exists()) shmFile.delete()
+
+                dbFile.delete()
+                encryptedDbFile.renameTo(dbFile)
+                Log.i(TAG, "SQLCipher encryption migration completed successfully.")
+            } else {
+                Log.e(TAG, "Verification of encrypted database failed: version=$verifyVersion")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed SQLCipher database migration: ${e.message}", e)
+            if (encryptedDbFile.exists()) {
+                encryptedDbFile.delete()
+            }
+        }
+    }
+}

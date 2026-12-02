@@ -1,0 +1,353 @@
+package com.jarvis.mobile.ui.home
+
+import android.annotation.SuppressLint
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jarvis.mobile.BuildConfig
+import com.jarvis.mobile.domain.model.ChatMessage
+import java.text.SimpleDateFormat
+import java.util.Locale
+import kotlin.math.roundToInt
+
+// ---------- Thành phần dùng chung ----------
+
+@Composable
+internal fun SectionLabel(text: String, trailing: String? = null, @SuppressLint("ModifierParameter") modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.sp, modifier = Modifier.weight(1f))
+        if (trailing != null) Text(trailing, color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+    }
+}
+
+@Composable
+internal fun PanelCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier
+            .padding(horizontal = 16.dp)
+            .fillMaxWidth()
+            .background(JC.Card, RoundedCornerShape(16.dp))
+            .border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp)),
+        content = content,
+    )
+}
+
+@Composable
+internal fun RowDivider() = Box(Modifier.fillMaxWidth().height(1.dp).background(JC.Divider))
+
+@Composable
+internal fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = JC.TextMain, fontSize = 15.sp)
+            if (subtitle != null) Text(subtitle, color = JC.TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = JC.Blue, checkedTrackColor = JC.ChipOn, checkedBorderColor = JC.Blue,
+                uncheckedThumbColor = JC.Off, uncheckedTrackColor = JC.ChipOff, uncheckedBorderColor = JC.Line,
+            ),
+        )
+    }
+}
+
+@Composable
+internal fun JarvisSlider(value: Float, onChange: (Float) -> Unit, range: ClosedFloatingPointRange<Float> = 0f..1f) {
+    Slider(
+        value = value, onValueChange = onChange, valueRange = range,
+        colors = SliderDefaults.colors(thumbColor = JC.TextMain, activeTrackColor = JC.Blue, inactiveTrackColor = JC.Divider),
+        modifier = Modifier.padding(horizontal = 8.dp),
+    )
+}
+
+@Composable
+internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: @Composable (() -> Unit)? = null) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .background(JC.Blue.copy(alpha = 0.12f), RoundedCornerShape(30.dp))
+            .padding(3.dp)
+            .background(JC.Blue, RoundedCornerShape(27.dp))
+            .clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) { icon(); Spacer(Modifier.size(10.dp)) }
+        Text(text, color = JC.OnBlue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+internal fun ChatBubbleStatic(m: ChatMessage) {
+    val shape = if (m.fromUser) RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp) else RoundedCornerShape(16.dp, 16.dp, 16.dp, 5.dp)
+    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Box(
+            Modifier
+                .align(if (m.fromUser) Alignment.CenterEnd else Alignment.CenterStart)
+                .widthIn(max = 290.dp)
+                .then(if (m.fromUser) Modifier.background(JC.ChipOn, shape) else Modifier.border(1.dp, JC.Line, shape))
+                .padding(horizontal = 13.dp, vertical = 9.dp),
+        ) { Text(m.text, color = if (m.fromUser) JC.TextMain else JC.TextBody, fontSize = 14.sp, lineHeight = 20.sp) }
+    }
+}
+
+private fun pct(v: Float) = "${(v * 100).roundToInt()}%"
+
+// ---------- ON STREAM (H3) ----------
+
+@Composable
+internal fun WakePanel(s: WakeSettings, onChange: (WakeSettings) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 32.dp)) {
+        PanelCard {
+            SwitchRow("Wake word", "Gọi \"Jarvis\" để bắt đầu nói", s.enabled) { onChange(s.copy(enabled = it)) }
+            RowDivider()
+            SwitchRow("Chạy nền", "Nghe cả khi đang ở app khác", s.background) { onChange(s.copy(background = it)) }
+            RowDivider()
+            SwitchRow("Chỉ nghe giọng chủ nhân", "Bỏ qua người khác gọi \"Jarvis\"", s.ownerOnly) { onChange(s.copy(ownerOnly = it)) }
+            if (BuildConfig.ENABLE_LIVE_MODE) {
+                RowDivider()
+                SwitchRow("Chế độ Live Mode", "Gemini Live Bidi-Streaming WebSocket API (Mục 3.10)", s.liveMode) { onChange(s.copy(liveMode = it)) }
+            }
+        }
+        val level = when { s.sensitivity < 0.34f -> "Thấp"; s.sensitivity > 0.66f -> "Cao"; else -> "Vừa" }
+        SectionLabel("ĐỘ NHẠY", level)
+        PanelCard(Modifier) {
+            Spacer(Modifier.height(4.dp))
+            JarvisSlider(s.sensitivity, { onChange(s.copy(sensitivity = it)) })
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                Text("Ít nhầm", color = JC.TextDim, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text("Dễ gọi", color = JC.TextDim, fontSize = 11.sp)
+            }
+        }
+        SectionLabel("KÍCH HOẠT KHÁC")
+        PanelCard {
+            SwitchRow("Vỗ tay 2 lần", null, s.clap) { onChange(s.copy(clap = it)) }
+            RowDivider()
+            SwitchRow("Nút tai nghe Bluetooth", null, s.headsetButton) { onChange(s.copy(headsetButton = it)) }
+        }
+    }
+}
+
+// ---------- Giọng JARVIS (H4) ----------
+
+@Composable
+internal fun VoicePanel(
+    s: VoiceSettings,
+    onChange: (VoiceSettings) -> Unit,
+    onAddVocabulary: (term: String, spokenForms: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> },
+    onEnrollOwnerVoice: (onResult: (String) -> Unit) -> Unit = {}
+) {
+    var vocabTerm by remember { mutableStateOf("") }
+    var vocabForms by remember { mutableStateOf("") }
+    var vocabMsg by remember { mutableStateOf<String?>(null) }
+    var enrollMsg by remember { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 32.dp)) {
+        PanelCard {
+            SwitchRow("Đọc câu trả lời", "Tắt: JARVIS chỉ trả lời bằng chữ", s.speak) { onChange(s.copy(speak = it)) }
+        }
+        SectionLabel("ÂM LƯỢNG", pct(s.volume))
+        PanelCard { Spacer(Modifier.height(4.dp)); JarvisSlider(s.volume, { onChange(s.copy(volume = it)) }); Spacer(Modifier.height(6.dp)) }
+        SectionLabel("TỐC ĐỘ ĐỌC", String.format(Locale.US, "%.1f×", s.rate))
+        PanelCard { Spacer(Modifier.height(4.dp)); JarvisSlider(s.rate, { onChange(s.copy(rate = (it * 10).roundToInt() / 10f)) }, 0.5f..2f); Spacer(Modifier.height(6.dp)) }
+        if (s.voices.isNotEmpty()) {
+            SectionLabel("GIỌNG")
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                s.voices.forEach { v ->
+                    val on = v.id == s.voiceId
+                    Box(
+                        Modifier
+                            .height(34.dp)
+                            .background(if (on) JC.ChipOn else Color.Transparent, RoundedCornerShape(17.dp))
+                            .border(1.dp, if (on) JC.Blue else JC.Line, RoundedCornerShape(17.dp))
+                            .clickable { onChange(s.copy(voiceId = v.id)) }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text(v.label, color = if (on) JC.TextMain else JC.BlueLight, fontSize = 13.sp) }
+                }
+            }
+        }
+
+        SectionLabel("THÊM TỪ VỰNG RIÊNG (MỤC 3.9)")
+        PanelCard {
+            Column(Modifier.padding(16.dp)) {
+                OutlinedTextField(
+                    value = vocabTerm,
+                    onValueChange = { vocabTerm = it },
+                    placeholder = { Text("Từ chuẩn (VD: Laravel, VS Code)", color = JC.TextDim, fontSize = 13.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = JC.Blue, unfocusedBorderColor = JC.Line, focusedTextColor = JC.TextMain, unfocusedTextColor = JC.TextMain),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = vocabForms,
+                    onValueChange = { vocabForms = it },
+                    placeholder = { Text("Phát âm sai (VD: la ra ven, lara ven)", color = JC.TextDim, fontSize = 13.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = JC.Blue, unfocusedBorderColor = JC.Line, focusedTextColor = JC.TextMain, unfocusedTextColor = JC.TextMain),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton("Lưu từ vựng", onClick = {
+                    if (vocabTerm.isNotBlank()) {
+                        onAddVocabulary(vocabTerm.trim(), vocabForms.trim()) { res ->
+                            vocabMsg = res
+                            vocabTerm = ""
+                            vocabForms = ""
+                        }
+                    }
+                })
+                vocabMsg?.let {
+                    Text(it, color = JC.Amber, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+
+        SectionLabel("MẪU GIỌNG CHỦ NHÂN (MỤC 3.4/3.8)")
+        PanelCard {
+            Column(Modifier.padding(16.dp)) {
+                Text("Đăng ký mẫu giọng chủ nhân qua 3 câu thu âm", color = JC.TextBody, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                PrimaryButton("Đăng ký mẫu giọng mới", onClick = {
+                    onEnrollOwnerVoice { res -> enrollMsg = res }
+                })
+                enrollMsg?.let {
+                    Text(it, color = JC.Amber, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+    }
+}
+
+// ---------- Đoạn mới (H6) ----------
+
+@Composable
+internal fun NewChatPanel(current: SessionSummary?, messageCount: Int, onNew: () -> Unit) {
+    val fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
+        PanelCard {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 18.dp)) {
+                Text("ĐOẠN HIỆN TẠI", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 2.sp)
+                Text(
+                    current?.title ?: "Chưa có tin nhắn",
+                    color = JC.TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp),
+                )
+                val start = current?.let { " · bắt đầu " + fmt.format(it.startedAt) }.orEmpty()
+                Text("$messageCount tin$start", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+                Text(
+                    "Đoạn này sẽ được lưu vào Nhật ký. JARVIS bắt đầu đoạn mới, không nhớ nội dung đoạn cũ (trừ khi bạn mở lại để tiếp tục).",
+                    color = JC.IconDim, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+        }
+        PrimaryButton(
+            "Bắt đầu đoạn mới", onNew,
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp),
+            icon = { Icon(Icons.Filled.Add, contentDescription = null, tint = JC.OnBlue) },
+        )
+    }
+}
+
+// ---------- Bàn phím (H5) ----------
+
+@Composable
+internal fun KeyboardPanel(messages: List<ChatMessage>, onSend: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    val send = { text.trim().takeIf { it.isNotEmpty() }?.let { onSend(it); text = "" } }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+            reverseLayout = true,
+        ) {
+            items(messages.asReversed(), key = { it.id }) { ChatBubbleStatic(it) }
+        }
+        RowDivider()
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("Hỏi J.A.R.V.I.S...", color = JC.TextDim) },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = JC.Blue, unfocusedBorderColor = JC.Line,
+                    focusedTextColor = JC.TextMain, unfocusedTextColor = JC.TextMain, cursorColor = JC.Blue,
+                    focusedContainerColor = JC.Bg, unfocusedContainerColor = JC.Bg,
+                ),
+                modifier = Modifier.weight(1f).focusRequester(focus),
+            )
+            Spacer(Modifier.size(8.dp))
+            IconButton(onClick = { send() }, modifier = Modifier.size(48.dp).background(JC.Blue, CircleShape)) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Gửi", tint = JC.OnBlue)
+            }
+        }
+    }
+}

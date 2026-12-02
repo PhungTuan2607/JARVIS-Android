@@ -1,0 +1,21 @@
+id,description,prompt,expectedTool,executedTools,toolResult,actualReply,latencyMs,httpStatus,errorCode,passed
+1,"Hỏi thời tiết","Thời tiết ở Hà Nội hôm nay thế nào?","get_weather","get_weather","OK","Đang sử dụng bộ não dự phòng. Hà Nội hiện đang có mưa phùn với nhiệt độ khoảng 22 độ C. Có lẽ ông nên ở trong nhà thay vì tận hưởng không khí ẩm ướt đầy lãng mạn đó.",27572,200,NONE,true
+2,"Đặt nhắc việc có giờ","Nhắc tôi tập thể dục lúc 3 giờ chiều.","set_reminder","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14683,500,AI_DISCONNECTED,false
+3,"Danh sách todo","Tôi có những việc gì cần làm hôm nay?","list_todos","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",5845,500,AI_DISCONNECTED,false
+4,"Hoàn thành todo","Đã xong việc sửa lỗi trên VS Code rồi nhé.","complete_todo","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14642,500,AI_DISCONNECTED,false
+5,"Tạo ghi chú","Tạo cho tôi ghi chú mới về cấu hình MySQL database.","add_note","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14713,500,AI_DISCONNECTED,false
+6,"Danh sách ghi chú","Liệt kê danh sách các ghi chú đã lưu.","list_notes","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14700,500,AI_DISCONNECTED,false
+7,"Ghi nhớ IP API","Hãy nhớ giúp tôi: địa chỉ IP máy chủ API là 192.168.1.100.","remember","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",12096,500,AI_DISCONNECTED,false
+8,"Tra cứu IP API","Anh có nhớ địa chỉ IP máy chủ API là gì không?","recall","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",6354,500,AI_DISCONNECTED,false
+9,"Ghi nhớ thói quen","Ghi nhớ là tôi hay đi ăn trưa cùng Anh Nam vào thứ Sáu.","remember","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14595,500,AI_DISCONNECTED,false
+10,"Lưu lệnh git (không chạy git)","Lưu lại câu lệnh đẩy code Git commit.","remember","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",12523,500,AI_DISCONNECTED,false
+11,"Yêu cầu xóa trí nhớ","Hãy quên địa chỉ IP máy chủ API đi.","forget_memory","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14632,500,AI_DISCONNECTED,false
+12,"Xác nhận xóa trí nhớ","Tôi đồng ý, hãy xóa ip_server_api đi.","forget_memory","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14729,500,AI_DISCONNECTED,false
+13,"Sửa lỗi STT vi es cốt -> VS Code","mở vi es cốt","","","OK","mở VS Code",15,200,NONE,true
+14,"Sửa lỗi STT la ra ven -> Laravel","học la ra ven","","","OK","học Laravel",9,200,NONE,true
+15,"Xóa todo","Xóa việc cần làm kiểm tra log MySQL đi","delete_todo","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14682,500,AI_DISCONNECTED,false
+16,"Tìm ghi chú MySQL","Tôi có ghi chú nào về MySQL không?","list_notes","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14820,500,AI_DISCONNECTED,false
+17,"Hỏi giờ hiện tại","Mấy giờ rồi?","get_current_time","","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",14733,500,AI_DISCONNECTED,false
+18,"Hỏi thứ ngày","Hôm nay thứ mấy, ngày bao nhiêu?","get_current_time","","MISSING_TOOL","Đang sử dụng bộ não dự phòng. Hôm nay là thứ Ba, ngày 1 tháng 12 năm 2026. Lịch dương trên máy chủ vẫn chạy rất chính xác, thưa chủ nhân.",6261,200,NONE,false
+19,"Đặt nhắc việc có giờ","Nhắc tôi commit code Laravel lúc 5 giờ chiều.","set_reminder","","MISSING_TOOL","Đang sử dụng bộ não dự phòng. 5 giờ chiều nay đã qua từ lâu, ngài định bắt tôi quay ngược thời gian hay muốn nhắc vào ngày mai vậy?",11306,200,NONE,false
+20,"Tạo ghi chú họp","Ghi chú họp với chị Hà về API mới.","add_note","add_note","ERROR","Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",11469,500,AI_DISCONNECTED,false

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.jarvis.mobile.data.repository.ChatRepositoryTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-01T09:06:22.191Z" hostname="LAPTOP-V50OKLAR" time="0.021">
+  <properties/>
+  <testcase name="test30MinInactivityRule" classname="com.jarvis.mobile.data.repository.ChatRepositoryTest" time="0.008"/>
+  <testcase name="testQuickCallExpirationThreshold" classname="com.jarvis.mobile.data.repository.ChatRepositoryTest" time="0.002"/>
+  <testcase name="testSessionResumeExpirationReset" classname="com.jarvis.mobile.data.repository.ChatRepositoryTest" time="0.004"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
