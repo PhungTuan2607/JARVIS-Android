@@ -77,7 +77,7 @@ class ServiceSttEngine(
                 val cleanText = text.replace("(?i)^(hey\\s+)?jarvis[,\\s]*".toRegex(), "").trim()
                 val rawText = if (cleanText.isBlank()) text.trim() else cleanText
 
-                Log.d(TAG, "STT Final Result: raw=\"$text\" -> clean=\"$rawText\"")
+                Log.d(TAG, "STT final result normalized (chars=${rawText.length})")
                 if (active) {
                     listener.onFinalResult(rawText)
                     stopListening()
@@ -86,7 +86,7 @@ class ServiceSttEngine(
 
             override fun onError(message: String) {
                 if (active) {
-                    Log.e(TAG, "STT Error: $message")
+                    Log.e(TAG, "STT error reported (message redacted)")
                     listener.onError(message)
                     stopListening()
                 }

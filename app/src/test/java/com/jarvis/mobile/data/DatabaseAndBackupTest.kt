@@ -82,7 +82,7 @@ class DatabaseAndBackupTest {
         assertEquals(RiskLevel.LEVEL_2_SENSITIVE, engine.getRiskLevel("forget_memory"))
         assertEquals(RiskLevel.LEVEL_2_SENSITIVE, engine.getRiskLevel("delete_todo"))
 
-        assertEquals(Decision.CONFIRM_REQUIRED, engine.evaluate("forget_memory", isConfirmedArg = false, hasSessionConfirmation = false))
-        assertEquals(Decision.ALLOW, engine.evaluate("forget_memory", isConfirmedArg = true, hasSessionConfirmation = true))
+        assertEquals(Decision.CONFIRM_REQUIRED, engine.evaluate("forget_memory", isOwner = true, isConfirmedArg = false, hasSessionConfirmation = false))
+        assertEquals(Decision.ALLOW, engine.evaluate("forget_memory", isOwner = true, isConfirmedArg = true, hasSessionConfirmation = true))
     }
 }

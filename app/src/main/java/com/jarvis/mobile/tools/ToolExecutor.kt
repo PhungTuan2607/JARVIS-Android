@@ -10,6 +10,7 @@ import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
+import android.util.Log
 import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.security.SensitiveDataFilter
@@ -25,6 +26,7 @@ import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
 import com.jarvis.mobile.policy.Decision
 import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.reminder.ReminderScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -138,7 +140,7 @@ class ToolExecutor(
         name: String,
         args: JSONObject,
         speakerScore: Float = 1.0f,
-        isOwner: Boolean = true,
+        isOwner: Boolean = false,
         isSessionApproved: Boolean = false
     ): ToolResult {
         currentExecutionIsOwner = isOwner
@@ -157,6 +159,7 @@ class ToolExecutor(
         val riskCode = policyEngine.getRiskLevel(name)?.code ?: 4
 
         if (decision == Decision.DENY) {
+            Log.w("ToolExecutor", "Policy denied tool=$name isOwner=$isOwner speakerScore=$speakerScore")
             val err = errorResult("Thao tác '$name' bị từ chối bởi Lớp Chính Sách An Toàn (Policy Engine).")
             logAction(name, args.toString(), riskCode, "DENY", err.data.toString())
             return err
@@ -245,8 +248,8 @@ class ToolExecutor(
                 }
 
                 val lastLocation = try {
-                    locationManager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                        ?: locationManager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                    locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                        ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
                 } catch (_: SecurityException) {
                     null
                 }
@@ -310,7 +313,7 @@ class ToolExecutor(
                 val id = withContext(Dispatchers.IO) {
                     val existing = db?.vocabularyDao()?.getAll()?.find { it.term.equals(term, ignoreCase = true) }
                     if (existing != null) {
-                        db?.vocabularyDao()?.insert(
+                        db.vocabularyDao().insert(
                             VocabularyEntity(
                                 id = existing.id,
                                 term = term,
@@ -563,6 +566,7 @@ class ToolExecutor(
                 val idLong = when (idRaw) {
                     is Number -> idRaw.toLong()
                     is String -> idRaw.toLongOrNull() ?: -1L
+                    null -> -1L
                     else -> -1L
                 }
 
@@ -617,6 +621,7 @@ class ToolExecutor(
                 val idLong = when (idRaw) {
                     is Number -> idRaw.toLong()
                     is String -> idRaw.toLongOrNull() ?: -1L
+                    null -> -1L
                     else -> -1L
                 }
 
@@ -911,12 +916,30 @@ class ToolExecutor(
             }
 
             "remember" -> {
+                if (db == null) {
+                    Log.e("ToolExecutor", "CRITICAL: remember called with NULL db!")
+                    return errorResult(
+                        "Database not initialized",
+                        code = "database_not_initialized",
+                        retryable = true
+                    )
+                }
+
+                if (!isOwner) {
+                    val err = errorResult(
+                        "Vui lòng xác thực giọng chủ nhân để lưu trí nhớ",
+                        code = "needs_owner_auth"
+                    )
+                    logAction("remember", "", riskCode, "REJECTED", err.data.toString())
+                    return err
+                }
+
                 val key = args.optString("key").trim()
                 val value = args.optString("value").trim()
                 val type = args.optString("type", "fact").ifBlank { "fact" }
-                val effectiveSource = if (isOwner) "user_stated" else "inferred"
-                val effectiveTier = if (isOwner) "core" else "working"
-                val effectiveConfidence = if (isOwner) 0.9f else 0.5f
+                val effectiveSource = "user_stated"
+                val effectiveTier = "core"
+                val effectiveConfidence = 0.9f
                 val importance = args.optDouble("importance", 0.5).toFloat().coerceIn(0f, 1f)
 
                 if (key.isBlank() || value.isBlank()) {
@@ -931,18 +954,19 @@ class ToolExecutor(
                     return err
                 }
 
-                val existing = withContext(Dispatchers.IO) { db?.memoryDao()?.getByKey(key) }
+                try {
+                val existing = withContext(Dispatchers.IO) { db.memoryDao().getByKey(key) }
 
                 // Ghi đè khóa cũ yêu cầu xác nhận cùng mức với xóa
                 if (existing != null && !isSessionApproved) {
                     val details = args.toString()
                     val expiresAt = System.currentTimeMillis() + (10 * 60 * 1000L)
                     val existingPending = withContext(Dispatchers.IO) {
-                        db?.approvalDao()?.getPendingActive()?.any { it.toolName == "remember" && it.details == details } ?: false
+                        db.approvalDao().getPendingActive().any { it.toolName == "remember" && it.details == details }
                     }
                     if (!existingPending) {
                         withContext(Dispatchers.IO) {
-                            db?.approvalDao()?.insert(
+                            db.approvalDao().insert(
                                 ApprovalEntity(
                                     toolName = "remember",
                                     details = details,
@@ -965,7 +989,7 @@ class ToolExecutor(
                 }
 
                 withContext(Dispatchers.IO) {
-                    db?.withTransaction {
+                    db.withTransaction {
                         if (existing != null) {
                             val histKey = "$key@${existing.updatedAt}"
                             db.memoryDao().upsert(
@@ -1022,6 +1046,15 @@ class ToolExecutor(
                             )
                         }
                     }
+                }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.e("ToolExecutor", "remember failed while reading or writing memory (key=$key)", e)
+                    return errorResult(
+                        "Không thể lưu thông tin vào bộ nhớ: ${e.message ?: e.javaClass.simpleName}",
+                        code = "memory_write_failed",
+                        retryable = true
+                    )
                 }
 
                 onMemoryChanged?.invoke()
@@ -1158,26 +1191,7 @@ class ToolExecutor(
         }
     }
 
-    suspend fun executeApproved(approvalId: Long, speakerScore: Float = 1.0f, isOwner: Boolean = true): ToolResult {
-        val approval = withContext(Dispatchers.IO) {
-            db?.approvalDao()?.getPendingActive()?.find { it.id == approvalId }
-        } ?: return errorResult("Yêu cầu phê duyệt không tồn tại hoặc đã hết hạn.")
-
-        val args = try { JSONObject(approval.details) } catch (e: Exception) { JSONObject() }
-        withContext(Dispatchers.IO) {
-            db?.approvalDao()?.updateStatus(approvalId, "APPROVED")
-        }
-
-        return execute(
-            name = approval.toolName,
-            args = args,
-            speakerScore = speakerScore,
-            isOwner = isOwner,
-            isSessionApproved = true
-        )
-    }
-
-    suspend fun executeLatestPendingApproval(speakerScore: Float = 1.0f, isOwner: Boolean = true): ToolResult? {
+    suspend fun executeLatestPendingApproval(speakerScore: Float = 1.0f, isOwner: Boolean = false): ToolResult? {
         val latest = withContext(Dispatchers.IO) {
             db?.approvalDao()?.getPendingActive()?.firstOrNull()
         } ?: return null
@@ -1364,7 +1378,11 @@ class ToolExecutor(
         )
     }
 
-    suspend fun executeApproved(approvalId: Long): ToolResult {
+    suspend fun executeApproved(
+        approvalId: Long,
+        speakerScore: Float = 1.0f,
+        isOwner: Boolean = false
+    ): ToolResult {
         val approval = withContext(Dispatchers.IO) {
             db?.approvalDao()?.getById(approvalId)
         } ?: return errorResult("Không tìm thấy yêu cầu phê duyệt #$approvalId.")
@@ -1383,14 +1401,18 @@ class ToolExecutor(
             JSONObject()
         }
 
-        withContext(Dispatchers.IO) {
-            db?.approvalDao()?.updateStatus(approvalId, "APPROVED")
+        val claimed = withContext(Dispatchers.IO) {
+            db?.approvalDao()?.claimPending(approvalId) ?: 0
+        }
+        if (claimed != 1) {
+            return errorResult("Yêu cầu #$approvalId đã được xử lý hoặc đã hết hạn.")
         }
 
         return execute(
             name = approval.toolName,
             args = parsedArgs,
-            isOwner = true,
+            speakerScore = speakerScore,
+            isOwner = isOwner,
             isSessionApproved = true
         )
     }

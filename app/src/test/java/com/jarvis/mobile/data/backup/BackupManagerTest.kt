@@ -41,13 +41,18 @@ class BackupManagerTest {
 
         assertEquals(null, err)
         assertNotNull(deserialized)
-        assertEquals(2, deserialized!!.todos!!.size)
-        assertEquals("Mua sữa", deserialized.todos!![0].title)
-        assertEquals(1, deserialized.notes!!.size)
-        assertEquals("Nội dung ghi chú", deserialized.notes!![0].content)
-        assertEquals(1, deserialized.memories!!.size)
-        assertEquals("Cà phê không đường", deserialized.memories!![0].value)
-        assertEquals(1, deserialized.logs!!.size)
+        val todos = requireNotNull(deserialized!!.todos)
+        val notes = requireNotNull(deserialized.notes)
+        val memories = requireNotNull(deserialized.memories)
+        val logs = requireNotNull(deserialized.logs)
+
+        assertEquals(2, todos.size)
+        assertEquals("Mua sữa", todos[0].title)
+        assertEquals(1, notes.size)
+        assertEquals("Nội dung ghi chú", notes[0].content)
+        assertEquals(1, memories.size)
+        assertEquals("Cà phê không đường", memories[0].value)
+        assertEquals(1, logs.size)
     }
 
     @Test
@@ -123,8 +128,9 @@ class BackupManagerTest {
         val (err, deserialized) = BackupSerializer.deserialize(format1Json)
         assertEquals(null, err)
         assertNotNull(deserialized)
-        assertEquals(1, deserialized!!.todos!!.size)
-        assertEquals("Thử nghiệm 1", deserialized.todos!![0].title)
+        val todos = requireNotNull(deserialized!!.todos)
+        assertEquals(1, todos.size)
+        assertEquals("Thử nghiệm 1", todos[0].title)
         assertEquals(null, deserialized.messages)
         assertEquals(null, deserialized.memoryEvents)
     }

@@ -1,9 +1,8 @@
-
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
@@ -49,19 +48,23 @@ val escapedApiKey = geminiApiKey
 
 android {
     namespace = "com.jarvis.mobile"
-    compileSdk = 35
+    compileSdk = 37
 
     sourceSets {
-        getByName("androidTest") {
-            assets.srcDirs("$projectDir/schemas", "src/androidTest/assets")
+        getByName("main") {
+            java.directories.addAll(listOf("src/main/java", "src/main/kotlin"))
         }
+    }
+
+    androidResources {
+        noCompress += "gguf"
     }
 
     defaultConfig {
         applicationId = "com.jarvis.mobile"
         testApplicationId = "com.jarvis.mobile.debug.test"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
 
         versionCode = 1
         versionName = "0.1.0"
@@ -72,7 +75,7 @@ android {
         buildConfigField(
             "String",
             "GEMINI_API_KEY",
-            "\"$escapedApiKey\""
+            "\"\""
         )
 
         buildConfigField(
@@ -116,6 +119,13 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            // Development-only credential. Release builds intentionally use
+            // the empty default above until a backend token exchange exists.
+            buildConfigField(
+                "String",
+                "GEMINI_API_KEY",
+                "\"$escapedApiKey\""
+            )
         }
         create("upgradeTest") {
             initWith(getByName("debug"))
@@ -146,12 +156,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlin {
-        compilerOptions {
-            jvmTarget.set(
-                org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
-            )
-        }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
@@ -160,6 +169,7 @@ ksp {
 }
 
 dependencies {
+    implementation("com.llamatik:core:2.5.2")
     val composeBom =
         platform("androidx.compose:compose-bom:2024.12.01")
 
@@ -185,7 +195,7 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
-    val roomVersion = "2.6.1"
+    val roomVersion = "2.8.5"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")

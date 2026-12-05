@@ -35,19 +35,19 @@ class MemoryGroundingTest {
         val policy = PolicyEngine()
         
         // recall is LEVEL_0_VIEW -> ALLOW
-        val recallDecision = policy.evaluate("recall")
+        val recallDecision = policy.evaluate("recall", isOwner = true)
         assertEquals(Decision.ALLOW, recallDecision)
 
         // remember is LEVEL_1_MILD -> ALLOW
-        val rememberDecision = policy.evaluate("remember")
+        val rememberDecision = policy.evaluate("remember", isOwner = true)
         assertEquals(Decision.ALLOW, rememberDecision)
 
         // forget_memory is LEVEL_2_SENSITIVE -> CONFIRM_REQUIRED if unconfirmed
-        val forgetUnconfirmed = policy.evaluate("forget_memory", isConfirmedArg = false)
+        val forgetUnconfirmed = policy.evaluate("forget_memory", isOwner = true, isConfirmedArg = false)
         assertEquals(Decision.CONFIRM_REQUIRED, forgetUnconfirmed)
 
         // forget_memory is LEVEL_2_SENSITIVE -> ALLOW if confirmed
-        val forgetConfirmed = policy.evaluate("forget_memory", isConfirmedArg = true, hasSessionConfirmation = true)
+        val forgetConfirmed = policy.evaluate("forget_memory", isOwner = true, isConfirmedArg = true, hasSessionConfirmation = true)
         assertEquals(Decision.ALLOW, forgetConfirmed)
     }
 

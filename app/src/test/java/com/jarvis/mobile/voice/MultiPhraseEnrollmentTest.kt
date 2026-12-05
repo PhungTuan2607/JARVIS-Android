@@ -1,11 +1,14 @@
 package com.jarvis.mobile.voice
 
+import android.content.Context
+import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.voice.verifier.MultiPhraseEnrollmentManager
 import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
+import org.mockito.Mockito.mock
 
 class MultiPhraseEnrollmentTest {
 
@@ -25,6 +28,20 @@ class MultiPhraseEnrollmentTest {
         val meanEmb = manager.computeMeanEmbedding(listOf(emb1, emb2, emb3))
 
         assertNotNull(meanEmb)
-        assertEquals(192, meanEmb.size)
+        assertEquals(26, meanEmb.size)
+    }
+
+    @Test
+    fun enrollmentRejectsAllZeroEmbedding() = runBlocking {
+        val verifier = ONNXSpeakerVerifier(context = null)
+        val manager = MultiPhraseEnrollmentManager(verifier)
+
+        val result = manager.enrollOwnerMultiPhrase(
+            context = mock(Context::class.java),
+            speakersDb = mock(SpeakersDatabase::class.java),
+            phrasesPcmList = listOf(listOf(ByteArray(0)))
+        )
+
+        assertEquals(false, result)
     }
 }

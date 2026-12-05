@@ -2,7 +2,6 @@ package com.jarvis.mobile.data.local
 
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.testing.MigrationTestHelper
-import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jarvis.mobile.data.security.DatabasePassphraseManager
@@ -20,8 +19,7 @@ class JarvisMigrationTest {
     @get:Rule
     val helper: MigrationTestHelper = MigrationTestHelper(
         InstrumentationRegistry.getInstrumentation(),
-        JarvisDatabase::class.java.canonicalName,
-        FrameworkSQLiteOpenHelperFactory()
+        JarvisDatabase::class.java
     )
 
     @Test

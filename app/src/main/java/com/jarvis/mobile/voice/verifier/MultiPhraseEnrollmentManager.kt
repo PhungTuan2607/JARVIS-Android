@@ -1,6 +1,8 @@
 package com.jarvis.mobile.voice.verifier
 
 import android.content.Context
+import android.util.Log
+import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.security.SpeakerCipher
@@ -63,6 +65,10 @@ class MultiPhraseEnrollmentManager(
         val phraseEmbeddings = mutableListOf<FloatArray>()
         for (phrasePcm in phrasesPcmList) {
             val emb = verifier.extractEmbedding(phrasePcm)
+            if (emb.all { it == 0f }) {
+                Log.w("EnrollmentManager", "Rejected enrollment phrase: extracted embedding is all zeros")
+                return@withContext false
+            }
             if (emb.isNotEmpty()) {
                 phraseEmbeddings.add(emb)
             }
@@ -74,14 +80,22 @@ class MultiPhraseEnrollmentManager(
         val embeddingBytes = verifier.floatArrayToBytes(meanEmbedding)
         val encryptedBytes = cipher.encrypt(embeddingBytes)
 
-        speakersDb.speakerDao().deleteOwnerSpeaker()
-        speakersDb.speakerDao().insertSpeaker(
-            SpeakerEntity(
-                name = speakerName,
-                embeddingBlob = encryptedBytes,
-                isOwner = true
-            )
-        )
+        try {
+            speakersDb.withTransaction {
+                speakersDb.speakerDao().deleteOwnerSpeaker()
+                speakersDb.speakerDao().insertSpeaker(
+                    SpeakerEntity(
+                        name = speakerName,
+                        embeddingBlob = encryptedBytes,
+                        isOwner = true
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.e("EnrollmentManager", "Failed to replace owner speaker profile", e)
+            return@withContext false
+        }
 
         true
     }

@@ -38,7 +38,9 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SensorsOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +55,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -66,6 +69,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -78,6 +82,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
+import com.jarvis.mobile.R
+import com.jarvis.mobile.BuildConfig
+import com.jarvis.mobile.presentation.HomeViewModel
 import androidx.compose.ui.unit.sp
 import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.ui.components.OrbState
@@ -123,7 +130,14 @@ private fun easeOut3(x: Float) = 1 - (1 - x).pow(3)
  * - Cảnh mở app chạy 1 lần khi mở app; chạm màn hình để bỏ qua.
  */
 @Composable
-fun JarvisHomeScreen(ui: HomeUiState, actions: HomeActions, modifier: Modifier = Modifier) {
+fun JarvisHomeScreen(
+    ui: HomeUiState,
+    actions: HomeActions,
+    isOwnerSessionActive: Boolean,
+    enrollmentState: HomeViewModel.EnrollmentUiState,
+    isOwnerVoiceEnrolled: Boolean,
+    modifier: Modifier = Modifier
+) {
     val orbState = ui.state.toOrbState()
     val tint by animateColorAsState(stateColor(orbState), tween(400), label = "stateTint")
     val scope = rememberCoroutineScope()
@@ -182,6 +196,7 @@ fun JarvisHomeScreen(ui: HomeUiState, actions: HomeActions, modifier: Modifier =
     }
     var panel by remember { mutableStateOf<HomePanel?>(null) }
     var shownPanel by remember { mutableStateOf<HomePanel?>(null) }
+    var dismissedApprovalIds by remember { mutableStateOf(emptySet<Long>()) }
     val pan = remember { Animatable(0f) }
     LaunchedEffect(panel) {
         if (panel != null) {
@@ -287,6 +302,11 @@ fun JarvisHomeScreen(ui: HomeUiState, actions: HomeActions, modifier: Modifier =
         val listHeight = (h - 24.dp - listTop).coerceAtLeast(0.dp)
         val wPx = with(density) { w.toPx() }
         val dp1 = density.density
+
+        OwnerSessionBadge(
+            isActive = isOwnerSessionActive,
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp)
+        )
 
         // Quầng sáng nền trong cảnh mở
         if (introRunning) {
@@ -459,9 +479,12 @@ fun JarvisHomeScreen(ui: HomeUiState, actions: HomeActions, modifier: Modifier =
                         s = ui.voice,
                         onChange = actions::onVoiceChange,
                         onAddVocabulary = actions::onAddVocabulary,
-                        onEnrollOwnerVoice = actions::onEnrollOwnerVoice
+                        onEnrollOwnerVoice = actions::onEnrollOwnerVoice,
+                        onCancelOwnerEnrollment = actions::onCancelOwnerEnrollment,
+                        enrollmentState = enrollmentState,
+                        isOwnerVoiceEnrolled = isOwnerVoiceEnrolled
                     )
-                    HomePanel.Keyboard -> KeyboardPanel(ui.messages, actions::onSend)
+                    HomePanel.Keyboard -> KeyboardPanel(ui.messages, ui.state, actions::onSend)
                     HomePanel.NewChat -> NewChatPanel(ui.currentSession, ui.messages.size) { actions.onNewSession(); closeAll() }
                     HomePanel.Log -> LogPanel(ui, actions, onResumed = ::closeAll)
                 }
@@ -550,6 +573,49 @@ fun JarvisHomeScreen(ui: HomeUiState, actions: HomeActions, modifier: Modifier =
         if (introRunning && ti < 9.2f) {
             Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { skipIntro() })
         }
+
+        val approval = ui.pendingApprovals.firstOrNull { it.id !in dismissedApprovalIds }
+        if (approval != null) {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Yêu cầu phê duyệt") },
+                text = {
+                    val action = approval.details.ifBlank { approval.toolName }
+                    Text("JARVIS xin phép thực hiện hành động $action. Bạn đồng ý không?")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        dismissedApprovalIds = dismissedApprovalIds + approval.id
+                        actions.onApproveAction(approval.id)
+                    }) { Text("Duyệt") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        dismissedApprovalIds = dismissedApprovalIds + approval.id
+                        actions.onRejectAction(approval.id)
+                    }) { Text("Từ chối") }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun OwnerSessionBadge(isActive: Boolean, modifier: Modifier = Modifier) {
+    val label = stringResource(
+        if (isActive) R.string.owner_session_active else R.string.owner_session_expired
+    )
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (isActive) Color(0xFF123B35) else Color(0xFF263244))
+            .border(1.dp, if (isActive) Color(0xFF36C99A) else Color(0xFF627087), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(Modifier.size(6.dp).background(if (isActive) Color(0xFF36C99A) else Color(0xFF8793A5), CircleShape))
+        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 

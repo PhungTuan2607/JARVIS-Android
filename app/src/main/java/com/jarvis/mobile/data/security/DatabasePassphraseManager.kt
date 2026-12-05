@@ -15,8 +15,10 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import java.io.IOException
 
 class DatabaseDecryptionException(message: String) : RuntimeException(message)
+class DatabaseCorruptedException(message: String) : Exception(message)
 
 /**
  * Manages Keystore-encrypted 32-byte passphrase for SQLCipher Room Database (Section 4.2 & 5.4).
@@ -48,6 +50,15 @@ object DatabasePassphraseManager {
             }
         }
 
+        val existingDatabases = listOf("jarvis_database", "speakers.db")
+            .map(context::getDatabasePath)
+            .filter { it.exists() && it.length() > 0L }
+        if (existingDatabases.isNotEmpty()) {
+            throw DatabaseCorruptedException(
+                "DB tồn tại nhưng passphrase mất. Không thể tạo passphrase mới."
+            )
+        }
+
         // Generate new 32-byte random ASCII passphrase
         val randomBytes = ByteArray(24)
         SecureRandom().nextBytes(randomBytes)
@@ -55,11 +66,17 @@ object DatabasePassphraseManager {
 
         try {
             val (encryptedBytes, iv) = encryptPassphrase(rawPassphrase)
-            prefs.edit()
+            val committed = prefs.edit()
                 .putString(KEY_ENCRYPTED_PASSPHRASE, Base64.encodeToString(encryptedBytes, Base64.DEFAULT))
                 .putString(KEY_GCM_IV, Base64.encodeToString(iv, Base64.DEFAULT))
-                .apply()
+                .commit()
+            if (!committed) {
+                val error = IOException("Không ghi được passphrase vào SharedPreferences")
+                Log.e(TAG, error.message ?: "SharedPreferences commit failed")
+                throw error
+            }
         } catch (e: Exception) {
+            if (e is IOException) throw e
             Log.e(TAG, "Error encrypting new database passphrase: ${e.message}", e)
         }
 

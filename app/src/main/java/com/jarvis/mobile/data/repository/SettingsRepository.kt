@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.jarvis.mobile.ui.home.VoiceSettings
 import com.jarvis.mobile.ui.home.WakeSettings
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "jarvis_settings")
@@ -30,6 +31,7 @@ class SettingsRepository(private val context: Context) {
         private val VOICE_VOLUME = floatPreferencesKey("voice_volume")
         private val VOICE_RATE = floatPreferencesKey("voice_rate")
         private val VOICE_ID = stringPreferencesKey("voice_id")
+        private val USE_LOCAL_FALLBACK = booleanPreferencesKey("use_local_fallback")
     }
 
     val wakeSettingsFlow: Flow<WakeSettings> = context.dataStore.data.map { prefs ->
@@ -51,6 +53,16 @@ class SettingsRepository(private val context: Context) {
             rate = prefs[VOICE_RATE] ?: 1.0f,
             voiceId = prefs[VOICE_ID] ?: ""
         )
+    }
+
+    val useLocalFallbackFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[USE_LOCAL_FALLBACK] ?: true
+    }
+
+    suspend fun isLocalFallbackEnabled(): Boolean = useLocalFallbackFlow.first()
+
+    suspend fun saveUseLocalFallback(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[USE_LOCAL_FALLBACK] = enabled }
     }
 
     suspend fun saveWakeSettings(settings: WakeSettings) {
