@@ -23,6 +23,7 @@ import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.repository.ChatRepository
 import com.jarvis.mobile.data.repository.SettingsRepository
 import com.jarvis.mobile.data.security.SpeakerCipher
+import com.jarvis.mobile.data.security.DatabaseCorruptedException
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.ui.home.ApprovalItem
@@ -45,6 +46,7 @@ import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -52,7 +54,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 import org.json.JSONObject
 import java.time.LocalDate
 
@@ -64,20 +69,43 @@ class HomeViewModel @JvmOverloads constructor(
     dbOverride: JarvisDatabase? = null,
     chatRepoOverride: ChatRepository? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val ownerSessionOverride: (() -> Boolean)? = null,
+    private val bindServiceToViewModel: Boolean = true
 ) : AndroidViewModel(application), HomeActions {
+
+    sealed interface EnrollmentUiState {
+        data object Idle : EnrollmentUiState
+        data class Recording(val phraseIndex: Int, val total: Int) : EnrollmentUiState
+        data object Processing : EnrollmentUiState
+        data class Success(val message: String) : EnrollmentUiState
+        data class Error(val message: String) : EnrollmentUiState
+    }
 
     companion object {
         private const val TAG = "HomeViewModel"
     }
 
     sealed class BackupEvent {
-        data class RequestExport(val defaultFileName: String) : BackupEvent()
-        data object RequestImport : BackupEvent()
+        data class RequestExport(val defaultFileName: String, val onComplete: () -> Unit) : BackupEvent()
+        data class RequestImport(val onComplete: () -> Unit) : BackupEvent()
         data class Message(val text: String) : BackupEvent()
     }
 
-    private val db: JarvisDatabase? = dbOverride ?: try { JarvisDatabase.getInstance(application) } catch (_: Exception) { null }
+    private var databaseInitializationFailed = false
+    private var databaseInitializationError = "Database not initialized"
+    private val db: JarvisDatabase? = dbOverride ?: try {
+        JarvisDatabase.getInstance(application)
+    } catch (e: DatabaseCorruptedException) {
+        databaseInitializationFailed = true
+        databaseInitializationError = "Không thể mở DB. Vui lòng khôi phục từ backup hoặc xoá dữ liệu app."
+        Log.e("DatabaseInit", databaseInitializationError, e)
+        null
+    } catch (e: Exception) {
+        databaseInitializationFailed = true
+        Log.e(TAG, "Database initialization failed", e)
+        null
+    }
     private val chatRepo = chatRepoOverride ?: db?.let { ChatRepository(it) }
     private val settingsRepo = try { SettingsRepository(application) } catch (_: Exception) { null }
 
@@ -90,7 +118,8 @@ class HomeViewModel @JvmOverloads constructor(
         apiKey = BuildConfig.GEMINI_API_KEY,
         model = BuildConfig.GEMINI_MODEL,
         thinkingLevel = BuildConfig.GEMINI_THINKING_LEVEL,
-        toolExecutor = toolExecutor
+        toolExecutor = toolExecutor,
+        settingsRepository = settingsRepo
     )
 
     private val voiceController: JarvisVoiceController =
@@ -98,11 +127,18 @@ class HomeViewModel @JvmOverloads constructor(
 
     private val _ui = MutableStateFlow(HomeUiState())
     val ui: StateFlow<HomeUiState> = _ui.asStateFlow()
+    private val _isOwner = MutableStateFlow(false)
+    val isOwner: StateFlow<Boolean> = _isOwner.asStateFlow()
+    private val _enrollmentState = MutableStateFlow<EnrollmentUiState>(EnrollmentUiState.Idle)
+    val enrollmentState: StateFlow<EnrollmentUiState> = _enrollmentState.asStateFlow()
+    private val _isOwnerVoiceEnrolled = MutableStateFlow(false)
+    val isOwnerVoiceEnrolled: StateFlow<Boolean> = _isOwnerVoiceEnrolled.asStateFlow()
 
     private val _backupEvents = MutableSharedFlow<BackupEvent>(extraBufferCapacity = 4)
     val backupEvents: SharedFlow<BackupEvent> = _backupEvents.asSharedFlow()
 
     private var sendMessageJob: Job? = null
+    private var ownerEnrollmentJob: Job? = null
     private var serviceStateJob: Job? = null
     private var serviceAudioJob: Job? = null
     private var serviceConvJob: Job? = null
@@ -154,11 +190,34 @@ class HomeViewModel @JvmOverloads constructor(
     }
 
     init {
+        if (databaseInitializationFailed) {
+            _ui.value = _ui.value.copy(state = JarvisState.Error(databaseInitializationError))
+        }
         chatRepo?.setBrain(brain)
         voiceController.initialize()
         observeSettings()
         loadInitialData()
-        bindJarvisService()
+        if (bindServiceToViewModel) bindJarvisService()
+        viewModelScope.launch(Dispatchers.IO) {
+            _isOwnerVoiceEnrolled.value = try {
+                SpeakersDatabase.getInstance(getApplication()).speakerDao().getOwnerSpeaker() != null
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to read owner voice enrollment status", e)
+                false
+            }
+        }
+        viewModelScope.launch {
+            while (isActive) {
+                _isOwner.value = isOwnerSessionAuthenticated()
+                delay(1_000)
+            }
+        }
+    }
+
+    private fun isOwnerSessionAuthenticated(): Boolean = try {
+        ownerSessionOverride?.invoke() ?: (boundService?.isOwnerSessionAuthenticated() == true)
+    } catch (_: Exception) {
+        false
     }
 
     private fun bindJarvisService() {
@@ -344,7 +403,17 @@ class HomeViewModel @JvmOverloads constructor(
                 val geminiStartTime = System.currentTimeMillis()
                 Log.i("JARVIS_TIMING", "2. GEMINI_START: $geminiStartTime")
 
-                val reply = brain.ask(UserInput(text = clean))
+                val isOwner = isOwnerSessionAuthenticated()
+                _isOwner.value = isOwner
+                Log.i(TAG, "Submitting text input (isOwner=$isOwner, serviceBound=$isServiceBound)")
+                val reply = withTimeout(15_000L) {
+                    brain.ask(
+                        UserInput(
+                            text = clean,
+                            isOwner = isOwner
+                        )
+                    )
+                }
                 val replyText = reply.text
                 val geminiEndTime = System.currentTimeMillis()
                 val geminiLatency = geminiEndTime - geminiStartTime
@@ -363,6 +432,7 @@ class HomeViewModel @JvmOverloads constructor(
                 val updatedMessages = chatRepo?.getActiveSessionMessages() ?: emptyList()
                 val updatedSessions = chatRepo?.getAllSessions(_ui.value.searchQuery) ?: emptyList()
                 val currentSummary = updatedSessions.firstOrNull { it.isCurrent }
+                val updatedMemories = db?.memoryDao()?.getAll() ?: _ui.value.memories
                 val updatedUsage = db?.apiUsageDao()?.getByDate(todayStr)?.toGeminiUsage() ?: _ui.value.usage
                 db?.approvalDao()?.expireOld()
                 val pendingApprovals = db?.approvalDao()?.getPendingActive()?.map {
@@ -371,16 +441,24 @@ class HomeViewModel @JvmOverloads constructor(
 
                 withContext(mainDispatcher) {
                     _ui.value = _ui.value.copy(
-                        state = JarvisState.Speaking(replyText),
+                        state = if (reply.isError) JarvisState.Error(replyText) else JarvisState.Speaking(replyText),
                         messages = updatedMessages,
                         sessions = updatedSessions,
                         currentSession = currentSummary,
+                        memories = updatedMemories,
                         usage = updatedUsage,
                         pendingApprovals = pendingApprovals
                     )
-                    if (_ui.value.voice.speak) {
+                    if (!reply.isError && _ui.value.voice.speak) {
                         voiceController.speak(replyText)
                     }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.w(TAG, "brain.ask timed out after 15000ms")
+                withContext(mainDispatcher) {
+                    _ui.value = _ui.value.copy(
+                        state = JarvisState.Error("Không thể kết nối, vui lòng thử lại")
+                    )
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "onSend error: ${e.message}", e)
@@ -437,12 +515,66 @@ class HomeViewModel @JvmOverloads constructor(
     }
 
     override fun onEnrollOwnerVoice(onResult: (String) -> Unit) {
-        // TODO (Bản 1.5): Triển khai luồng thu âm đa cụm từ trước khi gọi enrollOwnerMultiPhrase.
-        // Hiện tại chưa có UI thu âm mẫu → trả thông báo chưa hỗ trợ thay vì gọi với emptyList()
-        // để tránh enrollOwnerMultiPhrase luôn trả false và log lỗi confusing.
-        viewModelScope.launch(Dispatchers.Main) {
-            onResult("Tính năng đăng ký giọng chủ nhân sẽ có trong phiên bản tiếp theo. Vui lòng chờ cập nhật.")
+        if (ownerEnrollmentJob?.isActive == true) return
+        ownerEnrollmentJob = viewModelScope.launch(Dispatchers.Main) {
+            val service = boundService
+            if (service == null) {
+                val message = "Service chưa kết nối"
+                _enrollmentState.value = EnrollmentUiState.Error(message)
+                onResult(message)
+                return@launch
+            }
+
+            val phrases = mutableListOf<List<ByteArray>>()
+            try {
+                for (phraseIndex in 1..3) {
+                    _enrollmentState.value = EnrollmentUiState.Recording(phraseIndex, 3)
+                    phrases += service.captureEnrollmentPhrase(durationMs = 2500L)
+                }
+
+                _enrollmentState.value = EnrollmentUiState.Processing
+                val context = getApplication<Application>().applicationContext
+                val speakersDb = SpeakersDatabase.getInstance(context)
+                val verifier = ONNXSpeakerVerifier(
+                    context = context,
+                    speakersDb = speakersDb,
+                    cipher = SpeakerCipher()
+                )
+                val manager = MultiPhraseEnrollmentManager(verifier)
+                val enrolled = manager.enrollOwnerMultiPhrase(
+                    context = context,
+                    speakersDb = speakersDb,
+                    phrasesPcmList = phrases,
+                    speakerName = "Chủ nhân"
+                )
+
+                if (enrolled) {
+                    val message = "Đã đăng ký mẫu giọng chủ nhân"
+                    Log.i("EnrollmentManager", "Owner speaker profile saved")
+                    _isOwnerVoiceEnrolled.value = true
+                    _enrollmentState.value = EnrollmentUiState.Success(message)
+                    onResult(message)
+                } else {
+                    val message = "Đăng ký thất bại, vui lòng thử lại"
+                    _enrollmentState.value = EnrollmentUiState.Error(message)
+                    onResult(message)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                _enrollmentState.value = EnrollmentUiState.Idle
+                throw cancelled
+            } catch (e: Exception) {
+                val message = e.message?.takeIf { it.isNotBlank() } ?: "Không thể thu mẫu giọng"
+                Log.e(TAG, "Owner voice enrollment failed: $message", e)
+                _enrollmentState.value = EnrollmentUiState.Error(message)
+                onResult(message)
+            }
         }
+    }
+
+    override fun onCancelOwnerEnrollment() {
+        ownerEnrollmentJob?.cancel()
+        ownerEnrollmentJob = null
+        _enrollmentState.value = EnrollmentUiState.Idle
     }
 
     override fun onNewSession() {
@@ -548,21 +680,23 @@ class HomeViewModel @JvmOverloads constructor(
         )
     }
 
-    override fun onExportBackup() {
+    override fun onExportBackup(onComplete: () -> Unit) {
         val fileName = "jarvis_backup_${LocalDate.now()}.jvb"
-        _backupEvents.tryEmit(BackupEvent.RequestExport(fileName))
+        if (!_backupEvents.tryEmit(BackupEvent.RequestExport(fileName, onComplete))) onComplete()
     }
 
-    override fun onRestoreBackup() {
-        _backupEvents.tryEmit(BackupEvent.RequestImport)
+    override fun onRestoreBackup(onComplete: () -> Unit) {
+        if (!_backupEvents.tryEmit(BackupEvent.RequestImport(onComplete))) onComplete()
     }
 
-    fun exportBackupToUri(uri: Uri, password: String, includeLogs: Boolean = false) {
-        val database = db ?: return
+    fun exportBackupToUri(uri: Uri, password: String, includeLogs: Boolean = false, onComplete: () -> Unit = {}) {
+        val database = db ?: run { onComplete(); return }
         if (password.isBlank()) {
             _backupEvents.tryEmit(BackupEvent.Message("Mật khẩu sao lưu không được để trống."))
+            onComplete()
             return
         }
+        _ui.value = _ui.value.copy(isBackupProcessing = true)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val bytes = BackupManager(database).exportBackup(password, includeLogs)
@@ -573,16 +707,23 @@ class HomeViewModel @JvmOverloads constructor(
             } catch (e: Exception) {
                 Log.e(TAG, "exportBackupToUri error: ${e.message}", e)
                 _backupEvents.tryEmit(BackupEvent.Message("Lỗi xuất sao lưu: ${e.message}"))
+            } finally {
+                withContext(mainDispatcher) {
+                    _ui.value = _ui.value.copy(isBackupProcessing = false)
+                    onComplete()
+                }
             }
         }
     }
 
-    fun importBackupFromUri(uri: Uri, password: String) {
-        val database = db ?: return
+    fun importBackupFromUri(uri: Uri, password: String, onComplete: () -> Unit = {}) {
+        val database = db ?: run { onComplete(); return }
         if (password.isBlank()) {
             _backupEvents.tryEmit(BackupEvent.Message("Vui lòng nhập mật khẩu giải mã."))
+            onComplete()
             return
         }
+        _ui.value = _ui.value.copy(isBackupProcessing = true)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val input = getApplication<Application>().contentResolver.openInputStream(uri)
@@ -603,6 +744,11 @@ class HomeViewModel @JvmOverloads constructor(
             } catch (e: Exception) {
                 Log.e(TAG, "importBackupFromUri error: ${e.message}", e)
                 _backupEvents.tryEmit(BackupEvent.Message("Lỗi khôi phục: ${e.message}"))
+            } finally {
+                withContext(mainDispatcher) {
+                    _ui.value = _ui.value.copy(isBackupProcessing = false)
+                    onComplete()
+                }
             }
         }
     }
@@ -620,27 +766,34 @@ class HomeViewModel @JvmOverloads constructor(
         }
     }
 
-    override fun onApproveAction(id: Long) {
+    override fun onApproveAction(id: Long, onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val res = toolExecutor.executeApproved(id)
+                val res = toolExecutor.executeApproved(
+                    id,
+                    isOwner = isOwnerSessionAuthenticated()
+                )
                 val msg = res.data.optString("message", "Đã thực thi thao tác phê duyệt.")
                 _backupEvents.tryEmit(BackupEvent.Message(msg))
                 loadInitialData()
             } catch (e: Exception) {
                 Log.e(TAG, "onApproveAction error: ${e.message}", e)
                 _backupEvents.tryEmit(BackupEvent.Message("Lỗi phê duyệt: ${e.message}"))
+            } finally {
+                withContext(mainDispatcher) { onComplete() }
             }
         }
     }
 
-    override fun onRejectAction(id: Long) {
+    override fun onRejectAction(id: Long, onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 toolExecutor.rejectApproval(id)
                 loadInitialData()
             } catch (e: Exception) {
                 Log.e(TAG, "onRejectAction error: ${e.message}", e)
+            } finally {
+                withContext(mainDispatcher) { onComplete() }
             }
         }
     }

@@ -128,7 +128,7 @@ class AndroidSpeechToText(
                 ?.firstOrNull()
                 .orEmpty()
 
-            Log.i(TAG, "STT final: \"$text\"")
+            Log.i(TAG, "STT final result received (chars=${text.length})")
 
             if (text.isNotBlank()) {
                 scope.launch(Dispatchers.IO) {
@@ -150,7 +150,7 @@ class AndroidSpeechToText(
                 .orEmpty()
 
             if (text.isNotBlank()) {
-                Log.d(TAG, "STT partial: \"$text\"")
+                Log.d(TAG, "STT partial result received (chars=${text.length})")
                 listener?.onPartialResult(text)
             }
         }

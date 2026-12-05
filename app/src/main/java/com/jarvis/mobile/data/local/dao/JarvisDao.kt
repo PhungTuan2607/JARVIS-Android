@@ -231,6 +231,9 @@ interface ApprovalDao {
     @Query("UPDATE approvals SET status = :status WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String)
 
+    @Query("UPDATE approvals SET status = 'APPROVED' WHERE id = :id AND status = 'PENDING' AND expiresAt > :now")
+    suspend fun claimPending(id: Long, now: Long = System.currentTimeMillis()): Int
+
     @Query("SELECT * FROM approvals ORDER BY createdAt DESC")
     suspend fun getAll(): List<ApprovalEntity>
 

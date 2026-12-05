@@ -1,5 +1,6 @@
 package com.jarvis.mobile.voice.service
 
+import android.Manifest
 import android.R
 import android.annotation.SuppressLint
 import android.app.Notification
@@ -14,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -30,8 +32,10 @@ import com.jarvis.mobile.brain.Brain
 import com.jarvis.mobile.brain.LocalBrain
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.SpeakersDatabase
+import com.jarvis.mobile.data.security.DatabaseCorruptedException
 import com.jarvis.mobile.data.local.entity.LogEntity
 import com.jarvis.mobile.data.repository.ChatRepository
+import com.jarvis.mobile.data.repository.SettingsRepository
 import com.jarvis.mobile.data.security.SpeakerCipher
 import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.domain.model.UserInput
@@ -52,15 +56,23 @@ import com.jarvis.mobile.voice.wakeword.ClapDetector
 import com.jarvis.mobile.voice.wakeword.WakeWordDetector
 import com.jarvis.mobile.voice.wakeword.WakeWordDetectorFactory
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 
 /**
  * Centralized Android Foreground Service for J.A.R.V.I.S.
@@ -83,10 +95,11 @@ class JarvisService : Service() {
         const val ACTION_TOGGLE_WAKE = "com.jarvis.mobile.action.TOGGLE_WAKE"
 
         private const val TIMEOUT_LISTENING_NO_SPEECH_MS = 10000L
-        private const val TIMEOUT_THINKING_MS = 30000L
+        private const val TIMEOUT_THINKING_MS = 15000L
         private const val TTS_AUDIO_TAIL_DELAY_MS = 300L
         private const val MAX_HISTORY_MESSAGES = 10
         private const val SESSION_TIMEOUT_MS = 3 * 60 * 1000L
+        private const val OWNER_SESSION_TTL_MS = 15 * 60 * 1000L
 
         fun isSleepCommand(text: String): Boolean {
             val clean = text.lowercase(Locale.getDefault())
@@ -124,6 +137,60 @@ class JarvisService : Service() {
     }
 
     private val binder = LocalBinder()
+
+    /** True only during a short session following successful speaker verification. */
+    fun isOwnerSessionAuthenticated(): Boolean {
+        val verifiedAt = ownerVerifiedAtElapsedMs
+        val ageMs = SystemClock.elapsedRealtime() - verifiedAt
+        return lastSpeakerIsOwner && verifiedAt > 0L && ageMs in 0..OWNER_SESSION_TTL_MS
+    }
+
+    suspend fun captureEnrollmentPhrase(durationMs: Long = 2500L): List<ByteArray> {
+        require(durationMs > 0L) { "Thời lượng thu âm phải lớn hơn 0 ms" }
+
+        var resumeDetectors = false
+        try {
+            val pipeline = withContext(Dispatchers.Main.immediate) {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    throw IllegalStateException("Chưa được cấp quyền ghi âm")
+                }
+                if (_state.value !is JarvisState.Standby) {
+                    throw IllegalStateException("Dịch vụ chưa ở trạng thái chờ để thu mẫu giọng")
+                }
+                val activePipeline = audioPipeline
+                    ?: throw IllegalStateException("AudioPipeline chưa sẵn sàng")
+                if (!activePipeline.isRunning()) {
+                    throw IllegalStateException("AudioPipeline không thu âm; microphone có thể đang bận")
+                }
+
+                detector?.stopListening()
+                clapDetector?.stopListening()
+                resumeDetectors = true
+                activePipeline
+            }
+
+            val phraseChunks = mutableListOf<ByteArray>()
+            coroutineScope {
+                // SharedFlow is hot; UNDISPATCHED starts collection before the duration timer.
+                val collectJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                    pipeline.pcmFlow.collect { chunk -> phraseChunks.add(chunk.data.copyOf()) }
+                }
+                try {
+                    delay(durationMs)
+                } finally {
+                    collectJob.cancelAndJoin()
+                }
+            }
+            if (phraseChunks.isEmpty()) {
+                throw IllegalStateException("Không thu được audio từ microphone")
+            }
+            return phraseChunks
+        } finally {
+            if (resumeDetectors) {
+                withContext(NonCancellable + Dispatchers.Main.immediate) { transitionToStandby() }
+            }
+        }
+    }
 
     private val _state = MutableStateFlow<JarvisState>(JarvisState.Standby)
     val state: StateFlow<JarvisState> = _state.asStateFlow()
@@ -165,7 +232,10 @@ class JarvisService : Service() {
     private val sessionHistory = mutableListOf<ChatMessage>()
     private var lastInteractionTimeMs = 0L
     private var activeErrorSpeech = false
+    @Volatile
     private var lastSpeakerIsOwner = false
+    @Volatile
+    private var ownerVerifiedAtElapsedMs = 0L
     private var lastSpeakerVerifyScore = 0.0f
     private var lastSpeakerSource = "WAKE_WORD"
     private var geminiLiveEngine: GeminiLiveEngine? = null
@@ -184,7 +254,14 @@ class JarvisService : Service() {
         silentKeeper = SilentAudioKeeper()
         silentKeeper?.start()
 
-        db = JarvisDatabase.getInstance(this)
+        db = try {
+            JarvisDatabase.getInstance(this)
+        } catch (e: DatabaseCorruptedException) {
+            val message = "Không thể mở DB. Vui lòng khôi phục từ backup hoặc xoá dữ liệu app."
+            Log.e("DatabaseInit", message, e)
+            updateState(JarvisState.Error(message))
+            return
+        }
         val toolExecutor = ToolExecutor(db = db, context = this)
         policyEngine = PolicyEngine()
 
@@ -193,7 +270,8 @@ class JarvisService : Service() {
             model = BuildConfig.GEMINI_MODEL,
             fallbackModel = BuildConfig.GEMINI_FALLBACK_MODEL,
             thinkingLevel = BuildConfig.GEMINI_THINKING_LEVEL,
-            toolExecutor = toolExecutor
+            toolExecutor = toolExecutor,
+            settingsRepository = SettingsRepository(this)
         )
         chatRepo = db?.let { ChatRepository(it, brain) }
 
@@ -392,7 +470,7 @@ class JarvisService : Service() {
             }
 
             override fun onLiveTextReceived(text: String) {
-                Log.i(TAG, "Gemini Live Text: $text")
+                Log.i(TAG, "Gemini Live text received (chars=${text.length})")
             }
 
             override fun onLiveToolCallReceived(callId: String, toolName: String, args: JSONObject) {
@@ -402,7 +480,7 @@ class JarvisService : Service() {
                         UserInput(
                             text = task,
                             speakerScore = lastSpeakerVerifyScore,
-                            isOwner = lastSpeakerIsOwner,
+                            isOwner = isOwnerSessionAuthenticated(),
                             source = "LIVE"
                         )
                     )
@@ -546,6 +624,7 @@ class JarvisService : Service() {
 
             lastSpeakerVerifyScore = verifyScore
             lastSpeakerIsOwner = isOwner
+            ownerVerifiedAtElapsedMs = if (isOwner) SystemClock.elapsedRealtime() else 0L
 
             Log.i(TAG, "VERIFY score=$verifyScore time=${verifyTimeMs}ms decision=${if (isOwner) "ALLOW" else "PUBLIC_ONLY"}")
 
@@ -588,7 +667,7 @@ class JarvisService : Service() {
             }
 
             override fun onPartialResult(text: String) {
-                Log.d(TAG, "STT partial text=\"$text\"")
+                Log.d(TAG, "STT partial result received (chars=${text.length})")
                 if (_state.value is JarvisState.Listening) {
                     updateState(JarvisState.Listening(partialText = text))
                 }
@@ -605,7 +684,7 @@ class JarvisService : Service() {
                 sttEngine?.stopListening()
 
                 val cleanText = text.trim()
-                Log.i(TAG, "STT final text=\"$cleanText\"")
+                Log.i(TAG, "STT final result received (chars=${cleanText.length})")
 
                 if (cleanText.isBlank()) {
                     handleVoiceError(
@@ -666,16 +745,17 @@ class JarvisService : Service() {
         cancelTimeouts()
         _audioLevel.value = 0f
         updateState(JarvisState.Thinking(prompt = prompt))
-        Log.i(TAG, "Brain.ask request=\"$prompt\" (isOwner=$lastSpeakerIsOwner)")
+        val isOwner = isOwnerSessionAuthenticated()
+        Log.i(TAG, "Brain.ask request received (chars=${prompt.length}, isOwner=$isOwner)")
 
         // THÊM LOGIC KIỂM TRA NGƯỜI LẠ (Mục 6.1)
-        if (!lastSpeakerIsOwner) {
+        if (!isOwner) {
             val lowerPrompt = prompt.lowercase(Locale.getDefault())
             val isPublicQuery = lowerPrompt.contains("giờ") || lowerPrompt.contains("thời tiết") ||
                     lowerPrompt.contains("ngày mấy") || lowerPrompt.contains("thứ mấy")
 
             if (!isPublicQuery) {
-                Log.w(TAG, "Blocked guest command: \"$prompt\"")
+                Log.w(TAG, "Blocked guest command (chars=${prompt.length})")
                 handleVoiceError(
                     hudMessage = "Từ chối: Chưa xác minh giọng chủ nhân",
                     speakText = "Xin lỗi, tôi chỉ thực hiện lệnh này khi có chủ nhân."
@@ -707,16 +787,18 @@ class JarvisService : Service() {
                 val currentHistory = getActiveSessionHistory()
 
                 val reply = if (currentBrain != null) {
-                    withContext(Dispatchers.IO) {
-                        currentBrain.ask(
-                            UserInput(
-                                text = prompt,
-                                history = currentHistory,
-                                speakerScore = lastSpeakerVerifyScore,
-                                isOwner = lastSpeakerIsOwner,
-                                source = lastSpeakerSource
+                    withTimeout(15_000L) {
+                        withContext(Dispatchers.IO) {
+                            currentBrain.ask(
+                                UserInput(
+                                    text = prompt,
+                                    history = currentHistory,
+                                    speakerScore = lastSpeakerVerifyScore,
+                                    isOwner = isOwnerSessionAuthenticated(),
+                                    source = lastSpeakerSource
+                                )
                             )
-                        )
+                        }
                     }
                 } else {
                     null
@@ -729,7 +811,15 @@ class JarvisService : Service() {
 
                 cancelThinkingTimeout()
                 val replyText = reply?.text
-                Log.i(TAG, "Brain.ask response=\"$replyText\"")
+                Log.i(TAG, "Brain.ask response received (chars=${replyText?.length ?: 0})")
+
+                if (reply?.isError == true) {
+                    handleVoiceError(
+                        hudMessage = replyText ?: "Không thể kết nối, vui lòng thử lại",
+                        speakText = replyText ?: "Không thể kết nối, vui lòng thử lại"
+                    )
+                    return@launch
+                }
 
                 if (!replyText.isNullOrBlank()) {
                     recordSessionTurn(prompt, replyText)
@@ -750,6 +840,15 @@ class JarvisService : Service() {
                     handleVoiceError(
                         hudMessage = "Không nhận được phản hồi từ hệ thống",
                         speakText = "Đã xảy ra lỗi khi xử lý câu hỏi."
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                if (currentThinkingRequestId == requestId) {
+                    Log.w(TAG, "Brain.ask timeout after 15000ms")
+                    cancelThinkingTimeout()
+                    handleVoiceError(
+                        hudMessage = "Không thể kết nối, vui lòng thử lại",
+                        speakText = "Không thể kết nối, vui lòng thử lại"
                     )
                 }
             } catch (e: Exception) {
@@ -774,7 +873,7 @@ class JarvisService : Service() {
         bargeInJob = null
         _audioLevel.value = 0f
         updateState(JarvisState.Speaking(text = text))
-        Log.i(TAG, "TTS text=\"$text\"")
+        Log.i(TAG, "TTS started (chars=${text.length})")
 
         // MỤC 3.5: Kích hoạt Barge-in (Ngắt lời khi người dùng nói to)
         val pipeline = audioPipeline
@@ -808,7 +907,7 @@ class JarvisService : Service() {
         sttEngine?.stopListening()
         activeErrorSpeech = true
         updateState(JarvisState.Error(message = hudMessage))
-        Log.i(TAG, "TTS error feedback text=\"$speakText\"")
+        Log.i(TAG, "TTS error feedback started (chars=${speakText.length})")
         tts?.speak(speakText)
     }
 
@@ -866,7 +965,7 @@ class JarvisService : Service() {
 
         // Emergency Stop accepts commands from ANYONE (bypasses isOwner, per Spec 6.1)
         val speakText = "Đã thực thi dừng khẩn cấp."
-        Log.w(TAG, "Voice emergency stop command accepted: \"$text\"")
+        Log.w(TAG, "Voice emergency stop command accepted (chars=${text.length})")
 
         scope.launch(Dispatchers.IO) {
             try {

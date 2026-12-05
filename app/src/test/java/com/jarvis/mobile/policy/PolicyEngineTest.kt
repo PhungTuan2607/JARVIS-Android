@@ -21,40 +21,40 @@ class PolicyEngineTest {
 
     @Test
     fun level0ToolsAreAllowed() {
-        val weatherDecision = policyEngine.evaluate("get_weather")
+        val weatherDecision = policyEngine.evaluate("get_weather", isOwner = true)
         assertEquals(Decision.ALLOW, weatherDecision)
 
-        val listTodosDecision = policyEngine.evaluate("list_todos")
+        val listTodosDecision = policyEngine.evaluate("list_todos", isOwner = true)
         assertEquals(Decision.ALLOW, listTodosDecision)
 
-        val recallDecision = policyEngine.evaluate("recall")
+        val recallDecision = policyEngine.evaluate("recall", isOwner = true)
         assertEquals(Decision.ALLOW, recallDecision)
     }
 
     @Test
     fun level1ToolsAreAllowed() {
-        val addTodoDecision = policyEngine.evaluate("add_todo")
+        val addTodoDecision = policyEngine.evaluate("add_todo", isOwner = true)
         assertEquals(Decision.ALLOW, addTodoDecision)
 
-        val rememberDecision = policyEngine.evaluate("remember")
+        val rememberDecision = policyEngine.evaluate("remember", isOwner = true)
         assertEquals(Decision.ALLOW, rememberDecision)
     }
 
     @Test
     fun forgetMemoryWithoutConfirmationRequiresConfirmation() {
-        val decision = policyEngine.evaluate("forget_memory", isConfirmedArg = false, hasSessionConfirmation = false)
+        val decision = policyEngine.evaluate("forget_memory", isOwner = true, isConfirmedArg = false, hasSessionConfirmation = false)
         assertEquals(Decision.CONFIRM_REQUIRED, decision)
     }
 
     @Test
     fun forgetMemoryWithConfirmedTrueButNoSessionConfirmationRequiresConfirmation() {
-        val decision = policyEngine.evaluate("forget_memory", isConfirmedArg = true, hasSessionConfirmation = false)
+        val decision = policyEngine.evaluate("forget_memory", isOwner = true, isConfirmedArg = true, hasSessionConfirmation = false)
         assertEquals(Decision.CONFIRM_REQUIRED, decision)
     }
 
     @Test
     fun forgetMemoryWithConfirmedTrueAndSessionConfirmationIsAllowed() {
-        val decision = policyEngine.evaluate("forget_memory", isConfirmedArg = true, hasSessionConfirmation = true)
+        val decision = policyEngine.evaluate("forget_memory", isOwner = true, isConfirmedArg = true, hasSessionConfirmation = true)
         assertEquals(Decision.ALLOW, decision)
     }
 
@@ -89,6 +89,13 @@ class PolicyEngineTest {
             isOwner = false
         )
         assertEquals(Decision.DENY, addTodoDecision)
+    }
+
+    @Test
+    fun unauthenticatedDefaultsAreFailClosed() {
+        assertEquals(Decision.DENY, policyEngine.evaluate("list_notes"))
+        assertEquals(Decision.DENY, policyEngine.evaluate("add_todo"))
+        assertEquals(Decision.ALLOW, policyEngine.evaluate("get_weather"))
     }
 
     @Test

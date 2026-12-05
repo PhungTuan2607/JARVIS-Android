@@ -380,9 +380,9 @@ private fun SessionActionsSheet(s: SessionSummary, onDismiss: () -> Unit, onRena
 }
 
 @Composable
-private fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit, icon: (@Composable () -> Unit)? = null, color: Color = JC.BlueLight) {
+private fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit, icon: (@Composable () -> Unit)? = null, color: Color = JC.BlueLight, enabled: Boolean = true) {
     Row(
-        modifier.height(48.dp).border(1.dp, JC.Line, RoundedCornerShape(14.dp)).clickable(onClick = onClick),
+        modifier.height(48.dp).border(1.dp, JC.Line, RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) { icon(); Spacer(Modifier.width(8.dp)) }
@@ -393,6 +393,14 @@ private fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit,
 /** Tab Hệ thống (F4): chi phí Gemini, dừng khẩn cấp, sao lưu, nhật ký lệnh, xóa mẫu giọng. */
 @Composable
 private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
+    var isProcessing by remember { mutableStateOf(false) }
+
+    fun runProcessingAction(action: ((() -> Unit) -> Unit)) {
+        if (isProcessing) return
+        isProcessing = true
+        action { isProcessing = false }
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ui.usage?.let { u ->
             Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp)).padding(16.dp)) {
@@ -422,8 +430,8 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
             Text("DỪNG KHẨN CẤP", color = JC.Red, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlineAction("Xuất sao lưu", Modifier.weight(1f), actions::onExportBackup, { Icon(Icons.Filled.Upload, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) })
-            OutlineAction("Khôi phục", Modifier.weight(1f), actions::onRestoreBackup, { Icon(Icons.Filled.Download, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) })
+            OutlineAction("Xuất sao lưu", Modifier.weight(1f), { runProcessingAction(actions::onExportBackup) }, { Icon(Icons.Filled.Upload, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
+            OutlineAction("Khôi phục", Modifier.weight(1f), { runProcessingAction(actions::onRestoreBackup) }, { Icon(Icons.Filled.Download, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
         }
         if (ui.pendingApprovals.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.Amber.copy(alpha = 0.5f), RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -436,10 +444,14 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
                             Text(item.details, color = JC.IconDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                         }
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlineAction("Từ chối", Modifier.weight(1f), { actions.onRejectAction(item.id) }, color = JC.Red)
+                            OutlineAction("Từ chối", Modifier.weight(1f), {
+                                runProcessingAction { onComplete -> actions.onRejectAction(item.id, onComplete) }
+                            }, color = JC.Red, enabled = !isProcessing)
                             Box(
                                 Modifier.weight(1f).height(48.dp).background(JC.Blue, RoundedCornerShape(14.dp))
-                                    .clickable { actions.onApproveAction(item.id) },
+                                    .clickable(enabled = !isProcessing) {
+                                        runProcessingAction { onComplete -> actions.onApproveAction(item.id, onComplete) }
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) { Text("Duyệt", color = JC.OnBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
                         }

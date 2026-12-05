@@ -1,18 +1,24 @@
 package com.jarvis.mobile
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,55 +26,90 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.Constraints
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.jarvis.mobile.presentation.HomeViewModel
 import com.jarvis.mobile.ui.home.JarvisHomeScreen
 import com.jarvis.mobile.ui.theme.JarvisTheme
+import com.jarvis.mobile.voice.service.JarvisState
 import com.jarvis.mobile.work.CleanupWorker
+import com.jarvis.mobile.work.DatabaseBackupWorker
 import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
 
+    private var showMicPermissionRationale by mutableStateOf(false)
+    private var returningFromAppSettings = false
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ -> }
+    ) { results ->
+        showMicPermissionRationale = results[Manifest.permission.RECORD_AUDIO] != true
+    }
 
     private var onExportUriReady: ((Uri) -> Unit)? = null
     private var onImportUriReady: ((Uri) -> Unit)? = null
+    private var onExportCancelled: (() -> Unit)? = null
+    private var onImportCancelled: (() -> Unit)? = null
 
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        uri?.let { onExportUriReady?.invoke(it) }
+        if (uri != null) onExportUriReady?.invoke(uri) else onExportCancelled?.invoke()
     }
 
     private val importBackupLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        uri?.let { onImportUriReady?.invoke(it) }
+        if (uri != null) onImportUriReady?.invoke(uri) else onImportCancelled?.invoke()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestMissingPermissions()
         scheduleCleanupWorker()
+        scheduleDatabaseBackupWorker()
         setContent {
             JarvisTheme {
                 val vm: HomeViewModel = viewModel()
                 val uiState by vm.ui.collectAsState()
+                val isOwner by vm.isOwner.collectAsState()
+                val enrollmentState by vm.enrollmentState.collectAsState()
+                val isOwnerVoiceEnrolled by vm.isOwnerVoiceEnrolled.collectAsState()
                 var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
                 var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
                 var passwordInput by remember { mutableStateOf("") }
+                var pendingBackupCompletion by remember { mutableStateOf<(() -> Unit)?>(null) }
+                var backupResultMessage by remember { mutableStateOf<String?>(null) }
+
+                fun finishBackupRequest() {
+                    pendingBackupCompletion?.invoke()
+                    pendingBackupCompletion = null
+                    onExportCancelled = null
+                    onImportCancelled = null
+                }
+
+                LaunchedEffect(uiState.state) {
+                    val state = uiState.state
+                    if (state is JarvisState.Error && state.message.startsWith("Không thể mở DB.")) {
+                        Toast.makeText(this@MainActivity, state.message, Toast.LENGTH_LONG).show()
+                    }
+                }
 
                 onExportUriReady = { uri ->
+                    onExportCancelled = null
                     passwordInput = ""
                     pendingExportUri = uri
                 }
                 onImportUriReady = { uri ->
+                    onImportCancelled = null
                     passwordInput = ""
                     pendingImportUri = uri
                 }
@@ -76,17 +117,75 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(vm) {
                     vm.backupEvents.collect { event ->
                         when (event) {
-                            is HomeViewModel.BackupEvent.RequestExport ->
+                            is HomeViewModel.BackupEvent.RequestExport -> {
+                                pendingBackupCompletion = event.onComplete
+                                onExportCancelled = ::finishBackupRequest
                                 exportBackupLauncher.launch(event.defaultFileName)
-                            HomeViewModel.BackupEvent.RequestImport ->
+                            }
+                            is HomeViewModel.BackupEvent.RequestImport -> {
+                                pendingBackupCompletion = event.onComplete
+                                onImportCancelled = ::finishBackupRequest
                                 importBackupLauncher.launch(arrayOf("*/*"))
-                            is HomeViewModel.BackupEvent.Message ->
-                                Toast.makeText(this@MainActivity, event.text, Toast.LENGTH_LONG).show()
+                            }
+                            is HomeViewModel.BackupEvent.Message -> backupResultMessage = event.text
                         }
                     }
                 }
 
-                JarvisHomeScreen(ui = uiState, actions = vm)
+                JarvisHomeScreen(
+                    ui = uiState,
+                    actions = vm,
+                    isOwnerSessionActive = isOwner,
+                    enrollmentState = enrollmentState,
+                    isOwnerVoiceEnrolled = isOwnerVoiceEnrolled
+                )
+
+                if (showMicPermissionRationale) {
+                    AlertDialog(
+                        onDismissRequest = { showMicPermissionRationale = false },
+                        title = { Text("Quyền Micro") },
+                        text = { Text("JARVIS cần quyền Micro để nghe lệnh. Vui lòng cấp quyền trong Cài đặt.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showMicPermissionRationale = false
+                                returningFromAppSettings = true
+                                startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", packageName, null)
+                                    }
+                                )
+                            }) { Text("Mở Cài đặt") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showMicPermissionRationale = false }) { Text("Để sau") }
+                        }
+                    )
+                }
+
+                if (uiState.isBackupProcessing) {
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text("Sao lưu dữ liệu") },
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                CircularProgressIndicator()
+                                Text("Đang mã hóa và sao lưu...")
+                            }
+                        },
+                        confirmButton = {}
+                    )
+                }
+
+                if (!uiState.isBackupProcessing) backupResultMessage?.let { message ->
+                    AlertDialog(
+                        onDismissRequest = { backupResultMessage = null },
+                        title = { Text("Kết quả") },
+                        text = { Text(message) },
+                        confirmButton = {
+                            TextButton(onClick = { backupResultMessage = null }) { Text("Đóng") }
+                        }
+                    )
+                }
 
                 val exportUri = pendingExportUri
                 val importUri = pendingImportUri
@@ -96,6 +195,7 @@ class MainActivity : ComponentActivity() {
                         onDismissRequest = {
                             pendingExportUri = null
                             pendingImportUri = null
+                            finishBackupRequest()
                         },
                         title = { Text(if (isExport) "Mật khẩu sao lưu" else "Mật khẩu khôi phục") },
                         text = {
@@ -111,9 +211,9 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = {
                                 val pwd = passwordInput
                                 if (exportUri != null) {
-                                    vm.exportBackupToUri(exportUri, pwd)
+                                    vm.exportBackupToUri(exportUri, pwd, onComplete = ::finishBackupRequest)
                                 } else if (importUri != null) {
-                                    vm.importBackupFromUri(importUri, pwd)
+                                    vm.importBackupFromUri(importUri, pwd, onComplete = ::finishBackupRequest)
                                 }
                                 pendingExportUri = null
                                 pendingImportUri = null
@@ -125,6 +225,7 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = {
                                 pendingExportUri = null
                                 pendingImportUri = null
+                                finishBackupRequest()
                             }) {
                                 Text("Hủy")
                             }
@@ -132,6 +233,15 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (returningFromAppSettings) {
+            returningFromAppSettings = false
+            val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            showMicPermissionRationale = !micGranted
         }
     }
 
@@ -144,7 +254,31 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun scheduleDatabaseBackupWorker() {
+        val constraints = Constraints.Builder()
+            .setRequiresDeviceIdle(true)
+            .setRequiresBatteryNotLow(true)
+            .build()
+        val request = PeriodicWorkRequestBuilder<DatabaseBackupWorker>(24, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
+            "jarvis_database_backup",
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+
     private fun requestMissingPermissions() {
+        val preferences = getSharedPreferences("jarvis_permissions", MODE_PRIVATE)
+        val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val micPreviouslyRequested = preferences.getBoolean("record_audio_requested", false)
+
+        if (!micGranted && micPreviouslyRequested) {
+            showMicPermissionRationale = true
+            return
+        }
+
         val needed = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             add(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -153,10 +287,14 @@ class MainActivity : ComponentActivity() {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED &&
+                !(it == Manifest.permission.RECORD_AUDIO && micPreviouslyRequested)
         }
 
         if (needed.isNotEmpty()) {
+            if (Manifest.permission.RECORD_AUDIO in needed) {
+                preferences.edit().putBoolean("record_audio_requested", true).apply()
+            }
             permissionLauncher.launch(needed.toTypedArray())
         }
     }

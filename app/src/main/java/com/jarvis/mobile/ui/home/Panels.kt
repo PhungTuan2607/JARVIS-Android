@@ -30,6 +30,8 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -37,6 +39,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,7 +59,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.mobile.BuildConfig
+import com.jarvis.mobile.R
 import com.jarvis.mobile.domain.model.ChatMessage
+import com.jarvis.mobile.presentation.HomeViewModel
+import com.jarvis.mobile.voice.service.JarvisState
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -194,12 +201,20 @@ internal fun VoicePanel(
     s: VoiceSettings,
     onChange: (VoiceSettings) -> Unit,
     onAddVocabulary: (term: String, spokenForms: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> },
-    onEnrollOwnerVoice: (onResult: (String) -> Unit) -> Unit = {}
+    onEnrollOwnerVoice: (onResult: (String) -> Unit) -> Unit = {},
+    onCancelOwnerEnrollment: () -> Unit = {},
+    enrollmentState: HomeViewModel.EnrollmentUiState = HomeViewModel.EnrollmentUiState.Idle,
+    isOwnerVoiceEnrolled: Boolean = false
 ) {
     var vocabTerm by remember { mutableStateOf("") }
     var vocabForms by remember { mutableStateOf("") }
     var vocabMsg by remember { mutableStateOf<String?>(null) }
-    var enrollMsg by remember { mutableStateOf<String?>(null) }
+    var showEnrollmentDialog by remember { mutableStateOf(false) }
+
+    fun closeEnrollmentDialog() {
+        onCancelOwnerEnrollment()
+        showEnrollmentDialog = false
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 32.dp)) {
         PanelCard {
@@ -266,16 +281,75 @@ internal fun VoicePanel(
         SectionLabel("MẪU GIỌNG CHỦ NHÂN (MỤC 3.4/3.8)")
         PanelCard {
             Column(Modifier.padding(16.dp)) {
-                Text("Đăng ký mẫu giọng chủ nhân qua 3 câu thu âm", color = JC.TextBody, fontSize = 13.sp)
+                Text(
+                    stringResource(if (isOwnerVoiceEnrolled) R.string.owner_voice_enrolled else R.string.owner_voice_not_enrolled),
+                    color = JC.TextBody,
+                    fontSize = 13.sp
+                )
                 Spacer(Modifier.height(8.dp))
                 PrimaryButton("Đăng ký mẫu giọng mới", onClick = {
-                    onEnrollOwnerVoice { res -> enrollMsg = res }
+                    showEnrollmentDialog = true
                 })
-                enrollMsg?.let {
-                    Text(it, color = JC.Amber, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-                }
             }
         }
+    }
+
+    if (showEnrollmentDialog) {
+        val phraseIndex = (enrollmentState as? HomeViewModel.EnrollmentUiState.Recording)?.phraseIndex ?: 1
+        val phraseResource = when (phraseIndex) {
+            2 -> R.string.owner_enrollment_phrase_2
+            3 -> R.string.owner_enrollment_phrase_3
+            else -> R.string.owner_enrollment_phrase_1
+        }
+        val isRunning = enrollmentState is HomeViewModel.EnrollmentUiState.Recording ||
+            enrollmentState is HomeViewModel.EnrollmentUiState.Processing
+        val resultMessage = when (enrollmentState) {
+            is HomeViewModel.EnrollmentUiState.Success -> enrollmentState.message
+            is HomeViewModel.EnrollmentUiState.Error -> enrollmentState.message
+            else -> null
+        }
+
+        AlertDialog(
+            onDismissRequest = ::closeEnrollmentDialog,
+            title = { Text(stringResource(R.string.owner_enrollment_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when (val state = enrollmentState) {
+                        HomeViewModel.EnrollmentUiState.Idle -> {
+                            Text(stringResource(R.string.owner_enrollment_progress, 1, 3))
+                            Text(stringResource(phraseResource))
+                            Text(stringResource(R.string.owner_enrollment_start_hint), color = JC.TextDim, fontSize = 12.sp)
+                        }
+                        is HomeViewModel.EnrollmentUiState.Recording -> {
+                            Text(stringResource(R.string.owner_enrollment_progress, state.phraseIndex, state.total))
+                            Text(stringResource(phraseResource))
+                            Text(stringResource(R.string.owner_enrollment_recording_hint), color = JC.TextDim, fontSize = 12.sp)
+                        }
+                        HomeViewModel.EnrollmentUiState.Processing -> {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                Text(stringResource(R.string.owner_enrollment_processing))
+                            }
+                        }
+                        is HomeViewModel.EnrollmentUiState.Success,
+                        is HomeViewModel.EnrollmentUiState.Error -> Text(resultMessage.orEmpty())
+                    }
+                }
+            },
+            confirmButton = {
+                when {
+                    enrollmentState is HomeViewModel.EnrollmentUiState.Idle -> TextButton(
+                        onClick = { onEnrollOwnerVoice {} }
+                    ) { Text(stringResource(R.string.owner_enrollment_start)) }
+                    resultMessage != null -> TextButton(onClick = ::closeEnrollmentDialog) {
+                        Text(stringResource(R.string.owner_enrollment_close))
+                    }
+                }
+            },
+            dismissButton = if (isRunning || enrollmentState is HomeViewModel.EnrollmentUiState.Idle) {
+                { TextButton(onClick = ::closeEnrollmentDialog) { Text(stringResource(R.string.owner_enrollment_cancel)) } }
+            } else null
+        )
     }
 }
 
@@ -312,11 +386,12 @@ internal fun NewChatPanel(current: SessionSummary?, messageCount: Int, onNew: ()
 // ---------- Bàn phím (H5) ----------
 
 @Composable
-internal fun KeyboardPanel(messages: List<ChatMessage>, onSend: (String) -> Unit) {
+internal fun KeyboardPanel(messages: List<ChatMessage>, state: JarvisState, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val send = { text.trim().takeIf { it.isNotEmpty() }?.let { onSend(it); text = "" } }
+    val sendEnabled = text.isNotBlank() && state !is JarvisState.Thinking && state !is JarvisState.Speaking
+    val send = { if (sendEnabled) text.trim().takeIf { it.isNotEmpty() }?.let { onSend(it); text = "" } }
     Column(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
@@ -345,7 +420,7 @@ internal fun KeyboardPanel(messages: List<ChatMessage>, onSend: (String) -> Unit
                 modifier = Modifier.weight(1f).focusRequester(focus),
             )
             Spacer(Modifier.size(8.dp))
-            IconButton(onClick = { send() }, modifier = Modifier.size(48.dp).background(JC.Blue, CircleShape)) {
+            IconButton(enabled = sendEnabled, onClick = { send() }, modifier = Modifier.size(48.dp).background(JC.Blue, CircleShape)) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Gửi", tint = JC.OnBlue)
             }
         }

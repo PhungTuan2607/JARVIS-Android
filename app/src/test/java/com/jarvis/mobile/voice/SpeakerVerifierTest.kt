@@ -53,7 +53,8 @@ class SpeakerVerifierTest {
         // 1. High Score Owner (>= 0.75): Full access allowed
         val ownerDecision = policyEngine.evaluateWithSpeakerVerification(
             toolName = "list_notes",
-            similarityScore = 0.82f
+            similarityScore = 0.82f,
+            isOwner = true
         )
         assertEquals(Decision.ALLOW, ownerDecision)
 
@@ -61,6 +62,7 @@ class SpeakerVerifierTest {
         val moderatePersonalDecision = policyEngine.evaluateWithSpeakerVerification(
             toolName = "list_notes",
             similarityScore = 0.65f,
+            isOwner = true,
             isPinVerified = false
         )
         assertEquals(Decision.CONFIRM_REQUIRED, moderatePersonalDecision)
@@ -69,6 +71,7 @@ class SpeakerVerifierTest {
         val publicDecision = policyEngine.evaluateWithSpeakerVerification(
             toolName = "get_weather",
             similarityScore = 0.65f,
+            isOwner = true,
             isPinVerified = false
         )
         assertEquals(Decision.ALLOW, publicDecision)
@@ -77,6 +80,7 @@ class SpeakerVerifierTest {
         val pinVerifiedDecision = policyEngine.evaluateWithSpeakerVerification(
             toolName = "list_notes",
             similarityScore = 0.65f,
+            isOwner = true,
             isPinVerified = true
         )
         assertEquals(Decision.ALLOW, pinVerifiedDecision)

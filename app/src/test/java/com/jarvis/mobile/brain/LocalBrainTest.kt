@@ -1,6 +1,7 @@
 package com.jarvis.mobile.brain
 
 import com.jarvis.mobile.domain.model.UserInput
+import com.jarvis.mobile.tools.ToolExecutor
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -37,9 +38,9 @@ class LocalBrainTest {
     fun emptyApiKeyReturnsConfigurationErrorMessage() = runTest {
         val brain = LocalBrain(
             apiKey = "",
+            toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite",
-            fallbackModel = "gemini-3.1-flash-lite",
-            maxRetries = 0
+            fallbackModel = "gemini-3.1-flash-lite"
         )
 
         val reply = brain.ask(UserInput(text = "Thời tiết hôm nay"))
@@ -47,6 +48,7 @@ class LocalBrainTest {
     }
 
     @Test(timeout = 10_000L)
+    // Policy: fast-fail IOException; do not try model 2.
     fun networkFailureReturnsFriendlyErrorMessageWithoutCrashing() = runTest {
         val fakeClient = FakeGeminiHttpClient(
             responses = mutableListOf(
@@ -57,22 +59,22 @@ class LocalBrainTest {
 
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
+            toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite",
             fallbackModel = "gemini-3.1-flash-lite",
-            maxRetries = 0,
             httpClient = fakeClient
         )
 
         val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
         assertNotNull(reply.text)
         assertTrue(reply.text.contains("kết nối"))
-        assertEquals(2, fakeClient.requestedUrls.size)
+        assertEquals(1, fakeClient.requestedUrls.size)
         assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
-        assertTrue(fakeClient.requestedUrls[1].contains("gemini-3.1-flash-lite"))
     }
 
     @Test(timeout = 10_000L)
-    fun rateLimitPerDayCallsPrimaryOnceAndFallbackOnceWithoutDelay() = runTest {
+    // Policy: fast-fail 429; do not try secondary model.
+    fun rateLimitPerDayFastFailsWithoutTryingSecondaryModel() = runTest {
         val perDayBody = """
             {
               "error": {
@@ -96,6 +98,7 @@ class LocalBrainTest {
 
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
+            toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite",
             fallbackModel = "gemini-3.1-flash-lite",
             httpClient = fakeClient
@@ -103,13 +106,13 @@ class LocalBrainTest {
 
         val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
         assertTrue(reply.text.contains("giới hạn"))
-        assertEquals(2, fakeClient.requestedUrls.size)
+        assertEquals(1, fakeClient.requestedUrls.size)
         assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
-        assertTrue(fakeClient.requestedUrls[1].contains("gemini-3.1-flash-lite"))
     }
 
     @Test(timeout = 10_000L)
-    fun rateLimitPerMinuteCallsPrimaryOnceThenSucceedsOnFallback() = runTest {
+    // Policy: fast-fail 429; do not try model 2.
+    fun rateLimitPerMinuteFastFailsToUnavailableLocalFallback() = runTest {
         val perMinuteBody = """
             {
               "error": {
@@ -145,17 +148,16 @@ class LocalBrainTest {
 
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
+            toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite",
             fallbackModel = "gemini-3.1-flash-lite",
             httpClient = fakeClient
         )
 
         val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
-        assertTrue(reply.text.contains("Đang sử dụng bộ não dự phòng"))
-        assertTrue(reply.text.contains("Chào bạn, tôi là JARVIS."))
-        assertEquals(2, fakeClient.requestedUrls.size)
+        assertTrue(reply.text.contains("giới hạn"))
+        assertEquals(1, fakeClient.requestedUrls.size)
         assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
-        assertTrue(fakeClient.requestedUrls[1].contains("gemini-3.1-flash-lite"))
     }
 
     @Test(timeout = 10_000L)
@@ -181,6 +183,7 @@ class LocalBrainTest {
 
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
+            toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite",
             fallbackModel = "gemini-3.1-flash-lite",
             httpClient = fakeClient
@@ -196,6 +199,7 @@ class LocalBrainTest {
     fun testClearMemoryCacheMethod() {
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
+            toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite"
         )
         brain.clearMemoryCache()

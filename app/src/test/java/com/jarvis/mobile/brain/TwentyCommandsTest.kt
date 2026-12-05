@@ -27,33 +27,34 @@ class TwentyCommandsTest {
         val corrector = CustomVocabularyCorrector(db = null)
 
         // 1. Time
-        val timeRes = toolExecutor.execute("get_current_time", JSONObject())
+        val timeRes = toolExecutor.execute("get_current_time", JSONObject(), isOwner = true)
         assertTrue(timeRes.data.optBoolean("success"))
 
         // 2. Add & List & Complete & Delete Todo
-        val addTodoRes = toolExecutor.execute("add_todo", JSONObject().put("title", "Sửa lỗi VS Code"))
+        val addTodoRes = toolExecutor.execute("add_todo", JSONObject().put("title", "Sửa lỗi VS Code"), isOwner = true)
         assertTrue(addTodoRes.data.optBoolean("success"))
 
-        val listTodoRes = toolExecutor.execute("list_todos", JSONObject())
+        val listTodoRes = toolExecutor.execute("list_todos", JSONObject(), isOwner = true)
         assertTrue(listTodoRes.data.optBoolean("success"))
         assertTrue(listTodoRes.data.optJSONArray("todos")?.length() == 1)
 
         val todoId = listTodoRes.data.getJSONArray("todos").getJSONObject(0).getLong("id")
-        val completeRes = toolExecutor.execute("complete_todo", JSONObject().put("id", todoId))
+        val completeRes = toolExecutor.execute("complete_todo", JSONObject().put("id", todoId), isOwner = true)
         assertTrue(completeRes.data.optBoolean("success"))
 
-        val completeMissingRes = toolExecutor.execute("complete_todo", JSONObject().put("id", 99999L))
+        val completeMissingRes = toolExecutor.execute("complete_todo", JSONObject().put("id", 99999L), isOwner = true)
         assertFalse(completeMissingRes.data.optBoolean("success"))
 
         // 3. Delete Todo requires confirmation without isSessionApproved
-        toolExecutor.execute("add_todo", JSONObject().put("title", "Sửa lỗi VS Code"))
-        val deleteNeedsConfirm = toolExecutor.execute("delete_todo", JSONObject().put("title", "Sửa lỗi VS Code"))
+        toolExecutor.execute("add_todo", JSONObject().put("title", "Sửa lỗi VS Code"), isOwner = true)
+        val deleteNeedsConfirm = toolExecutor.execute("delete_todo", JSONObject().put("title", "Sửa lỗi VS Code"), isOwner = true)
         assertFalse(deleteNeedsConfirm.data.optBoolean("success"))
         assertTrue(deleteNeedsConfirm.data.optBoolean("requires_confirmation"))
 
         val deleteConfirmed = toolExecutor.execute(
             "delete_todo",
             JSONObject().put("title", "Sửa lỗi VS Code"),
+            isOwner = true,
             isSessionApproved = true
         )
         assertTrue(deleteConfirmed.data.optBoolean("success"))
@@ -61,11 +62,12 @@ class TwentyCommandsTest {
         // 4. Notes (in-memory fallback without Room db)
         val addNoteRes = toolExecutor.execute(
             "add_note",
-            JSONObject().put("title", "MySQL config").put("content", "Port 3306")
+            JSONObject().put("title", "MySQL config").put("content", "Port 3306"),
+            isOwner = true
         )
         assertTrue(addNoteRes.data.optBoolean("success"))
 
-        val listNotesRes = toolExecutor.execute("list_notes", JSONObject())
+        val listNotesRes = toolExecutor.execute("list_notes", JSONObject(), isOwner = true)
         assertTrue(listNotesRes.data.optBoolean("success"))
 
         // 7. Custom vocabulary STT correction

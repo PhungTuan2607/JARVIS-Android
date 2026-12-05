@@ -69,7 +69,7 @@ class PolicyEngine {
     fun evaluateWithSpeakerVerification(
         toolName: String,
         similarityScore: Float,
-        isOwner: Boolean = true,
+        isOwner: Boolean = false,
         isPinVerified: Boolean = false,
         isConfirmedArg: Boolean = false,
         hasSessionConfirmation: Boolean = false
@@ -109,13 +109,14 @@ class PolicyEngine {
 
     fun evaluate(
         toolName: String,
+        isOwner: Boolean = false,
         isConfirmedArg: Boolean = false,
         hasSessionConfirmation: Boolean = false
     ): Decision {
         return evaluateWithSpeakerVerification(
             toolName = toolName,
             similarityScore = 1.0f,
-            isOwner = true,
+            isOwner = isOwner,
             isConfirmedArg = isConfirmedArg,
             hasSessionConfirmation = hasSessionConfirmation
         )

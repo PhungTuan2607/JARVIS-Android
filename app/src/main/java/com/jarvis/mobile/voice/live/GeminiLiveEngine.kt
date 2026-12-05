@@ -236,7 +236,7 @@ class GeminiLiveEngine(
             webSocket?.send(responseObj.toString())
             Log.i(TAG, "Sent tool response for callId=$callId")
         } catch (e: Exception) {
-            Log.e(TAG, "Error sending tool response: ${e.message}", e)
+            Log.e(TAG, "Error sending Live tool response (details redacted)", e)
         }
     }
 
@@ -296,7 +296,7 @@ class GeminiLiveEngine(
                     val name = fc.optString("name")
                     val args = fc.optJSONObject("args") ?: JSONObject()
 
-                    Log.i(TAG, "Received Live tool call: id=$callId, name=$name, args=$args")
+                    Log.i(TAG, "Received Live tool call: id=$callId, name=$name (arguments redacted)")
                     postToMain {
                         listener?.onLiveToolCallReceived(callId, name, args)
                     }

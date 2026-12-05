@@ -80,6 +80,7 @@ data class HomeUiState(
     val usage: GeminiUsage? = null,
     val pendingApprovals: List<ApprovalItem> = emptyList(),
     val memories: List<MemoryEntity> = emptyList(),
+    val isBackupProcessing: Boolean = false,
 )
 
 /** Mọi thao tác người dùng trên màn hình chính. */
@@ -91,6 +92,7 @@ interface HomeActions {
     fun onVoiceChange(settings: VoiceSettings)
     fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}
+    fun onCancelOwnerEnrollment() {}
     fun onNewSession()
     fun onSearch(query: String)
     fun onOpenPreview(sessionId: Long)
@@ -99,11 +101,11 @@ interface HomeActions {
     fun onRenameSession(sessionId: Long, title: String)
     fun onDeleteSession(sessionId: Long)
     fun onEmergencyStop()
-    fun onExportBackup()
-    fun onRestoreBackup()
+    fun onExportBackup(onComplete: () -> Unit = {}) { onComplete() }
+    fun onRestoreBackup(onComplete: () -> Unit = {}) { onComplete() }
     fun onDeleteVoicePrint()
-    fun onApproveAction(id: Long) {}
-    fun onRejectAction(id: Long) {}
+    fun onApproveAction(id: Long, onComplete: () -> Unit = {}) { onComplete() }
+    fun onRejectAction(id: Long, onComplete: () -> Unit = {}) { onComplete() }
     fun onUpdateMemory(key: String, newValue: String, type: String, source: String) {}
     fun onDeleteMemory(key: String) {}
 }

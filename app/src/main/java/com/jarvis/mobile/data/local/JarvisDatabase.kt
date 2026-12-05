@@ -34,6 +34,8 @@ import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VocabularyEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
 import com.jarvis.mobile.data.security.DatabasePassphraseManager
+import com.jarvis.mobile.data.security.DatabaseCorruptedException
+import android.util.Log
 import net.sqlcipher.database.SupportFactory
 
 @Database(
@@ -193,30 +195,42 @@ abstract class JarvisDatabase : RoomDatabase() {
 
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
-                val passphrase = DatabasePassphraseManager.getOrCreatePassphrase(context)
-                DatabasePassphraseManager.migratePlaintextToEncryptedIfNeeded(context, "jarvis_database", passphrase)
-                val factory = SupportFactory(passphrase)
+                try {
+                    val passphrase = DatabasePassphraseManager.getOrCreatePassphrase(context)
+                    DatabasePassphraseManager.migratePlaintextToEncryptedIfNeeded(context, "jarvis_database", passphrase)
+                    val factory = SupportFactory(passphrase)
 
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    JarvisDatabase::class.java,
-                    "jarvis_database"
-                )
-                    .openHelperFactory(factory)
-                    .addMigrations(
-                        MIGRATION_1_2,
-                        MIGRATION_2_3,
-                        MIGRATION_3_4,
-                        MIGRATION_4_5,
-                        MIGRATION_5_6,
-                        MIGRATION_6_7,
-                        MIGRATION_7_8,
-                        MIGRATION_8_9,
-                        MIGRATION_9_10
+                    val instance = Room.databaseBuilder(
+                        context.applicationContext,
+                        JarvisDatabase::class.java,
+                        "jarvis_database"
                     )
-                    .build()
-                INSTANCE = instance
-                instance
+                        .openHelperFactory(factory)
+                        .addMigrations(
+                            MIGRATION_1_2,
+                            MIGRATION_2_3,
+                            MIGRATION_3_4,
+                            MIGRATION_4_5,
+                            MIGRATION_5_6,
+                            MIGRATION_6_7,
+                            MIGRATION_7_8,
+                            MIGRATION_8_9,
+                            MIGRATION_9_10
+                        )
+                        .build()
+                    runCatching {
+                        instance.openHelper.writableDatabase
+                            .query("PRAGMA wal_autocheckpoint = 1000")
+                            .close()
+                    }.onFailure { error ->
+                        Log.w("DatabaseInit", "Could not configure WAL auto-checkpoint", error)
+                    }
+                    INSTANCE = instance
+                    instance
+                } catch (e: DatabaseCorruptedException) {
+                    Log.e("DatabaseInit", "Main database exists but passphrase is missing", e)
+                    throw e
+                }
             }
         }
     }

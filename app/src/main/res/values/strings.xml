@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="owner_session_active">Phiên chủ nhân còn hạn</string>
+    <string name="owner_session_expired">Phiên chủ nhân hết hạn</string>
+    <string name="owner_voice_enrolled">Đã có mẫu owner</string>
+    <string name="owner_voice_not_enrolled">Chưa có mẫu owner</string>
+    <string name="owner_enrollment_title">Đăng ký mẫu giọng chủ nhân</string>
+    <string name="owner_enrollment_progress">Câu %1$d/%2$d</string>
+    <string name="owner_enrollment_phrase_1">Xin chào, tôi là chủ nhân của JARVIS</string>
+    <string name="owner_enrollment_phrase_2">Hôm nay trời đẹp và tôi cảm thấy khỏe</string>
+    <string name="owner_enrollment_phrase_3">Mở nhạc và kiểm tra thời tiết giúp tôi</string>
+    <string name="owner_enrollment_start_hint">Khi sẵn sàng, bấm Bắt đầu rồi đọc câu này trong lúc thu âm.</string>
+    <string name="owner_enrollment_recording_hint">Đang thu âm 2,5 giây. Hãy đọc câu hiển thị.</string>
+    <string name="owner_enrollment_processing">Đang xử lý...</string>
+    <string name="owner_enrollment_start">Bắt đầu</string>
+    <string name="owner_enrollment_cancel">Hủy</string>
+    <string name="owner_enrollment_close">Đóng</string>
+</resources>

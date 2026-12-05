@@ -7,11 +7,15 @@ data class UserInput(
     val text: String,
     val history: List<ChatMessage> = emptyList(),
     val speakerScore: Float = 1.0f,
-    val isOwner: Boolean = true,
+    // Authentication is established by the caller (for example, the voice
+    // verification/session layer). An input is never trusted as owner by
+    // default.
+    val isOwner: Boolean = false,
     val source: String = "UI"
 )
 
 data class BrainReply(
     val text: String,
-    val executedTools: List<String> = emptyList()
+    val executedTools: List<String> = emptyList(),
+    val isError: Boolean = false
 )

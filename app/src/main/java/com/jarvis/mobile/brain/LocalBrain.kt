@@ -1,6 +1,8 @@
 package com.jarvis.mobile.brain
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.data.local.entity.ApiUsageEntity
 import com.jarvis.mobile.data.local.entity.MemoryEntity
@@ -8,14 +10,18 @@ import com.jarvis.mobile.domain.model.BrainReply
 import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.tools.ToolExecutor
+import com.jarvis.mobile.data.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
@@ -53,7 +59,10 @@ interface GeminiHttpClient {
     ): GeminiHttpResponse
 }
 
-class DefaultGeminiHttpClient(private val timeoutMs: Int = 10_000) : GeminiHttpClient {
+class DefaultGeminiHttpClient(
+    private val connectTimeoutMs: Int = 3_000,
+    private val readTimeoutMs: Int = 5_000
+) : GeminiHttpClient {
     override suspend fun post(
         urlStr: String,
         apiKey: String,
@@ -63,8 +72,8 @@ class DefaultGeminiHttpClient(private val timeoutMs: Int = 10_000) : GeminiHttpC
         val connection = url.openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
-            connection.connectTimeout = timeoutMs
-            connection.readTimeout = timeoutMs
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = readTimeoutMs
             connection.doOutput = true
 
             connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -115,13 +124,14 @@ private class ModelRateLimiter(private val maxRequestsPerMinute: Int = 12) {
 
 class LocalBrain(
     private val apiKey: String,
+    private val toolExecutor: ToolExecutor,
     private val model: String = "gemini-3.5-flash-lite",
     private val fallbackModel: String = "gemini-3.1-flash-lite",
     private val thinkingLevel: String = "high",
-    private val toolExecutor: ToolExecutor = ToolExecutor(),
     private val clock: Clock = Clock.system(ZoneId.of("Asia/Ho_Chi_Minh")),
-    private val maxRetries: Int = 2,
-    private val httpClient: GeminiHttpClient = DefaultGeminiHttpClient()
+    private val httpClient: GeminiHttpClient = DefaultGeminiHttpClient(),
+    private val settingsRepository: SettingsRepository? = null,
+    private val localProviderOverride: LlmProvider? = null
 ) : Brain {
 
     companion object {
@@ -217,11 +227,6 @@ class LocalBrain(
         return isModelDailyQuotaExhausted(targetModel) || isModelInShortCooldown(targetModel)
     }
 
-    private fun getKeySuffix(key: String): String {
-        val trimmed = key.trim()
-        return if (trimmed.length >= 4) "..." + trimmed.takeLast(4) else "short"
-    }
-
     private fun sanitizePromptText(input: String, maxLength: Int = 200): String {
         if (input.isBlank()) return ""
         return input
@@ -310,16 +315,60 @@ class LocalBrain(
     }
 
     private val tools = createToolDeclarations()
+    private val toolDefinitions by lazy { toolDefsFromGeminiDeclarations(tools) }
+    private val localTools by lazy {
+        val allowedNames = setOf(
+            "add_todo", "list_todos", "complete_todo", "delete_todo",
+            "set_reminder", "list_reminders", "cancel_reminder", "add_note", "list_notes"
+        )
+        toolDefinitions.filter { it.name in allowedNames }
+    }
+    private val localProvider: LlmProvider by lazy {
+        localProviderOverride ?: toolExecutor.context?.let(LocalQwenLlmProvider::getInstance)
+            ?: object : LlmProvider {
+                override suspend fun generate(prompt: String, tools: List<ToolDef>) =
+                    throw IOException("Local model context unavailable")
+                override fun isReady() = false
+            }
+    }
 
     override suspend fun ask(input: UserInput): BrainReply {
-        if (apiKey.isBlank()) {
-            return BrainReply("Chưa cấu hình Gemini API key trong local.properties.")
+        val askStartedAt = System.currentTimeMillis()
+        Log.i(TAG, "ask start")
+        return try {
+            askInternal(input)
+        } finally {
+            Log.i(TAG, "ask end: ${System.currentTimeMillis() - askStartedAt}ms")
         }
+    }
 
+    private suspend fun askInternal(input: UserInput): BrainReply {
         val question = input.text.trim()
 
         if (question.isBlank()) {
-            return BrainReply("Nội dung câu hỏi đang trống.")
+            return BrainReply("Nội dung câu hỏi đang trống.", isError = true)
+        }
+
+        if (isOffline()) {
+            Log.i(TAG, "offline detected")
+            Log.i(TAG, "remote 3.5 skipped (offline)")
+            Log.i(TAG, "remote 3.1 skip (offline)")
+            Log.i(TAG, "local fallback start")
+            val localReply = tryLocalFallback(
+                question = buildLocalPrompt(
+                    SYSTEM_PROMPT + getCurrentTimePromptBlock() + getMemoryPromptBlock(question) + getVocabularyPromptBlock(),
+                    buildConversation(input.history, question)
+                ),
+                input = input,
+                executedTools = mutableListOf()
+            )
+            Log.i(TAG, "local fallback end")
+            val result = localReply ?: BrainReply("Không thể kết nối, vui lòng thử lại.", isError = true)
+            return result
+        }
+
+        if (apiKey.isBlank()) {
+            return BrainReply("Chưa cấu hình Gemini API key trong local.properties.", isError = true)
         }
 
         val zoneId = ZoneId.of("Asia/Ho_Chi_Minh")
@@ -372,97 +421,108 @@ class LocalBrain(
                     model
                 }
 
-                val response = try {
+                val result = try {
                     rateLimiter.acquire()
-                    generateContent(contents, effectiveSystemInstruction, targetModel)
+                    createGeminiProvider(contents, effectiveSystemInstruction, targetModel)
+                        .generate(question, toolDefinitions)
                 } catch (e: Exception) {
-                    Log.w(TAG, "Model '$targetModel' failed (${e.javaClass.simpleName}): ${e.message}")
-                    if (targetModel == model) {
+                    Log.w(TAG, "Gemini generation failed (${e.javaClass.simpleName})")
+                    Log.w(TAG, "remote $targetModel fail: ${e.javaClass.simpleName}")
+                    if (shouldSkipSecondaryModel(e)) {
+                        val skipReason = when {
+                            e is HttpException && e.statusCode == 503 -> "503"
+                            e is RateLimitException -> "429"
+                            else -> "IOException"
+                        }
+                        if (targetModel == model) {
+                            Log.w(TAG, "skip model 2 due to $skipReason")
+                        } else {
+                            Log.w(TAG, "skip remaining remote model due to $skipReason")
+                        }
+                        Log.i(TAG, "local fallback start")
+                        val localReply = tryLocalFallback(
+                            question = buildLocalPrompt(effectiveSystemInstruction, contents),
+                            input = input,
+                            executedTools = executedTools
+                        )
+                        Log.i(TAG, "local fallback end")
+                        if (localReply != null) return@withContext localReply
+                        return@withContext BrainReply(
+                            text = if (e is RateLimitException && e.isDailyQuota) {
+                                "Đã đạt giới hạn sử dụng hôm nay, vui lòng thử lại sau."
+                            } else if (e is RateLimitException) {
+                                "Hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau."
+                            } else {
+                                "JARVIS đang gặp sự cố kết nối, vui lòng thử lại sau."
+                            },
+                            executedTools = executedTools,
+                            isError = true
+                        )
+                    } else if (targetModel == model) {
                         try {
                             isFallbackUsed = true
                             rateLimiter.acquire()
-                            generateContent(contents, effectiveSystemInstruction, fallbackModel)
+                            createGeminiProvider(contents, effectiveSystemInstruction, fallbackModel)
+                                .generate(question, toolDefinitions)
                         } catch (fallbackError: Exception) {
-                            Log.e(TAG, "Fallback model '$fallbackModel' failed (${fallbackError.javaClass.simpleName}): ${fallbackError.message}")
-                            val isRateLimit = (e is RateLimitException) || (fallbackError is RateLimitException)
-                            val errorText = if (isRateLimit) {
-                                "Hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau."
-                            } else {
-                                "Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này."
+                            Log.w(TAG, "Gemini secondary model failed (${fallbackError.javaClass.simpleName})")
+                            if (!shouldUseLocalFallback(e) && !shouldUseLocalFallback(fallbackError)) {
+                                return@withContext BrainReply(
+                                    text = if (e is RateLimitException || fallbackError is RateLimitException) {
+                                        "Hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau."
+                                    } else "JARVIS đang gặp sự cố kết nối, vui lòng thử lại sau.",
+                                    executedTools = executedTools
+                                )
                             }
-                            return@withContext BrainReply(
-                                text = errorText,
+                            Log.i(TAG, "local fallback start")
+                            val localReply = tryLocalFallback(
+                                question = buildLocalPrompt(effectiveSystemInstruction, contents),
+                                input = input,
                                 executedTools = executedTools
+                            )
+                            Log.i(TAG, "local fallback end")
+                            if (localReply != null) return@withContext localReply
+                            return@withContext BrainReply(
+                                text = "JARVIS đang gặp sự cố kết nối, vui lòng thử lại sau.",
+                                executedTools = executedTools,
+                                isError = true
                             )
                         }
                     } else {
-                        val isRateLimit = e is RateLimitException
-                        val errorText = if (isRateLimit) {
-                            "Hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau."
-                        } else {
-                            "Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này."
+                        if (!shouldUseLocalFallback(e)) {
+                            return@withContext BrainReply(
+                                text = if (e is RateLimitException) {
+                                    "Hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau."
+                                } else "JARVIS đang gặp sự cố kết nối, vui lòng thử lại sau.",
+                                executedTools = executedTools
+                            )
                         }
-                        return@withContext BrainReply(
-                            text = errorText,
+                        Log.i(TAG, "local fallback start")
+                        val localReply = tryLocalFallback(
+                            question = buildLocalPrompt(effectiveSystemInstruction, contents),
+                            input = input,
                             executedTools = executedTools
+                        )
+                        Log.i(TAG, "local fallback end")
+                        if (localReply != null) return@withContext localReply
+                        return@withContext BrainReply(
+                            text = "JARVIS đang gặp sự cố kết nối, vui lòng thử lại sau.",
+                            executedTools = executedTools,
+                            isError = true
                         )
                     }
                 }
 
-                val candidate = try {
-                    getCandidate(response)
-                } catch (e: Exception) {
-                    // Kiểm tra xem có bị chặn bởi Safety Filter không
-                    val blockReason = response.optJSONObject("promptFeedback")?.optString("blockReason")
-                    val errorText = if (!blockReason.isNullOrBlank()) {
-                        "Yêu cầu của anh vi phạm chính sách an toàn của hệ thống AI. Tôi không thể thực hiện."
-                    } else {
-                        "Hệ thống AI không trả về kết quả hợp lệ. Vui lòng thử lại."
-                    }
-                    return@withContext BrainReply(text = errorText, executedTools = executedTools)
-                }
-
-                val candidateContent = candidate.optJSONObject("content")
-                if (candidateContent == null) {
+                val candidateContent = result.providerPayload
+                if (candidateContent == null && result.toolCalls.isNotEmpty()) {
                     return@withContext BrainReply(
-                        text = "Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",
+                        text = "Phản hồi AI không hợp lệ.",
                         executedTools = executedTools
                     )
                 }
 
-                val parts = candidateContent.optJSONArray("parts")
-                if (parts == null) {
-                    return@withContext BrainReply(
-                        text = "Hiện tại kết nối tới máy chủ AI đang gián đoạn, tôi chưa thể xử lý yêu cầu này.",
-                        executedTools = executedTools
-                    )
-                }
-
-                val functionCalls = mutableListOf<Pair<String, JSONObject>>()
-                val responseText = StringBuilder()
-
-                for (i in 0 until parts.length()) {
-                    val part = parts.optJSONObject(i) ?: continue
-
-                    if (part.optBoolean("thought", false)) {
-                        continue
-                    }
-
-                    val text = part.optString("text")
-                    if (text.isNotBlank()) {
-                        responseText.append(text)
-                    }
-
-                    val functionCall = part.optJSONObject("functionCall")
-                    if (functionCall != null) {
-                        val name = functionCall.optString("name")
-                        val args = functionCall.optJSONObject("args") ?: JSONObject()
-
-                        if (name.isNotBlank()) {
-                            functionCalls.add(name to args)
-                        }
-                    }
-                }
+                val functionCalls = result.toolCalls.map { it.name to it.arguments }
+                val responseText = StringBuilder(result.text)
 
                 // Không có yêu cầu gọi tool: trả kết quả cho ViewModel.
                 if (functionCalls.isEmpty()) {
@@ -498,7 +558,7 @@ class LocalBrain(
                 }
 
                 // Giữ nguyên nội dung phản hồi của model bao gồm functionCall
-                contents.put(candidateContent)
+                candidateContent?.let(contents::put)
 
                 val functionResponseParts = JSONArray()
                 val fastResultMessages = mutableListOf<String>()
@@ -557,6 +617,99 @@ class LocalBrain(
         }
     }
 
+    private fun isOffline(): Boolean {
+        val context = toolExecutor.context ?: return false
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = connectivity.activeNetwork ?: return true
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return true
+        return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun createGeminiProvider(
+        contents: JSONArray,
+        systemInstruction: String,
+        targetModel: String
+    ): LlmProvider = GeminiLlmProvider(
+        rawGenerate = { _, _ -> generateContent(contents, systemInstruction, targetModel) }
+    )
+
+    private suspend fun tryLocalFallback(
+        question: String,
+        input: UserInput,
+        executedTools: MutableList<String>
+    ): BrainReply? {
+        val enabled = runCatching { settingsRepository?.isLocalFallbackEnabled() ?: true }
+            .getOrDefault(true)
+        if (!enabled) return null
+
+        return try {
+            var prompt = question
+            for (round in 0 until MAX_TOOL_ROUNDS) {
+                val result = localProvider.generate(prompt, localTools)
+                if (result.toolCalls.isEmpty()) {
+                    val answer = result.text.trim()
+                    if (answer.isBlank()) return null
+                    return BrainReply("Đang sử dụng bộ não dự phòng. $answer", executedTools)
+                }
+
+                val toolOutput = JSONArray()
+                for (call in result.toolCalls) {
+                    if (localTools.none { it.name == call.name }) continue
+                    val execution = toolExecutor.execute(
+                        name = call.name,
+                        args = call.arguments,
+                        speakerScore = input.speakerScore,
+                        isOwner = input.isOwner
+                    )
+                    executedTools += call.name
+                    toolOutput.put(JSONObject().put("name", call.name).put("result", execution.data))
+                }
+                if (toolOutput.length() == 0) return null
+                if (round == MAX_TOOL_ROUNDS - 1) {
+                    return BrainReply(toolOutput.toString(), executedTools)
+                }
+                prompt = appendLocalToolResults(prompt, toolOutput)
+            }
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            Log.w(TAG, "Local fallback failed (${e.javaClass.simpleName})")
+            null
+        }
+    }
+
+    private fun buildLocalPrompt(systemInstruction: String, contents: JSONArray): String =
+        JSONObject()
+            .put("systemInstruction", systemInstruction)
+            .put("contents", contents)
+            .toString()
+
+    private fun appendLocalToolResults(prompt: String, toolResults: JSONArray): String =
+        runCatching {
+            JSONObject(prompt).put("toolResults", toolResults).toString()
+        }.getOrElse {
+            JSONObject().put("contents", prompt).put("toolResults", toolResults).toString()
+        }
+
+    private fun shouldUseLocalFallback(error: Throwable): Boolean = when (error) {
+        is HttpException -> error.statusCode == 503
+        is RateLimitException -> false
+        is TimeoutCancellationException -> true
+        is IOException -> true
+        else -> false
+    }
+
+    private fun shouldSkipSecondaryModel(error: Throwable): Boolean = when (error) {
+        is TimeoutCancellationException, is SocketTimeoutException -> false
+        is HttpException -> error.statusCode == 503
+        is RateLimitException -> true
+        is IOException -> true
+        else -> false
+    }
+
     private suspend fun generateContent(
         contents: JSONArray,
         systemInstructionText: String = SYSTEM_PROMPT,
@@ -601,7 +754,7 @@ class LocalBrain(
             .put("generationConfig", genConfig)
             .put("store", false)
 
-        Log.i("JARVIS_HTTP", "Requesting model='$targetModel', endpoint='$urlStr', keyEndingWith='${getKeySuffix(apiKey)}' (key length=${apiKey.length})")
+        Log.i("JARVIS_HTTP", "Requesting model='$targetModel' (API credential redacted)")
 
         val httpResponse = httpClient.post(
             urlStr = urlStr,
@@ -612,10 +765,10 @@ class LocalBrain(
         val status = httpResponse.statusCode
         val responseBody = httpResponse.body
 
-        Log.i("JARVIS_HTTP", "Response status=$status, body=${responseBody.take(300).replace("\n", " ")}")
+        Log.i("JARVIS_HTTP", "Response status=$status")
 
         if (status == 429) {
-            Log.e("JARVIS_HTTP", "HTTP 429 Rate Limit Error Details: $responseBody")
+            Log.e("JARVIS_HTTP", "HTTP 429 rate limit response received")
 
             val rateDetails = parseRateLimitDetails(responseBody)
 
@@ -628,22 +781,14 @@ class LocalBrain(
             }
 
             throw RateLimitException(
-                "HTTP 429 Rate Limit on '$targetModel'. Details: $responseBody",
+                "HTTP 429 Rate Limit on '$targetModel'. Response body redacted.",
                 retryDelayMs = rateDetails.retryDelaySeconds * 1000L,
                 isDailyQuota = rateDetails.isPerDay
             )
         }
 
             if (status !in 200..299) {
-                val message = try {
-                    JSONObject(responseBody)
-                        .optJSONObject("error")
-                        ?.optString("message")
-                } catch (_: Exception) {
-                    null
-                }
-
-                throw HttpException(status, "Gemini API HTTP $status: " + (message ?: responseBody.take(300)))
+                throw HttpException(status, "Gemini API HTTP $status (response body redacted)")
             }
 
             val responseJson = JSONObject(responseBody)
