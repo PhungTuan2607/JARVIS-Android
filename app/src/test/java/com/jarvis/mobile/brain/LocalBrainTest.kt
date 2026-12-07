@@ -2,6 +2,7 @@ package com.jarvis.mobile.brain
 
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.tools.ToolExecutor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -39,8 +40,7 @@ class LocalBrainTest {
         val brain = LocalBrain(
             apiKey = "",
             toolExecutor = ToolExecutor(),
-            model = "gemini-3.5-flash-lite",
-            fallbackModel = "gemini-3.1-flash-lite"
+            model = "gemini-3.5-flash-lite"
         )
 
         val reply = brain.ask(UserInput(text = "Thời tiết hôm nay"))
@@ -61,8 +61,8 @@ class LocalBrainTest {
             apiKey = "TEST_KEY",
             toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite",
-            fallbackModel = "gemini-3.1-flash-lite",
-            httpClient = fakeClient
+            httpClient = fakeClient,
+            ioDispatcher = Dispatchers.Unconfined
         )
 
         val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
@@ -100,8 +100,8 @@ class LocalBrainTest {
             apiKey = "TEST_KEY",
             toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite",
-            fallbackModel = "gemini-3.1-flash-lite",
-            httpClient = fakeClient
+            httpClient = fakeClient,
+            ioDispatcher = Dispatchers.Unconfined
         )
 
         val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
@@ -150,8 +150,8 @@ class LocalBrainTest {
             apiKey = "TEST_KEY",
             toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite",
-            fallbackModel = "gemini-3.1-flash-lite",
-            httpClient = fakeClient
+            httpClient = fakeClient,
+            ioDispatcher = Dispatchers.Unconfined
         )
 
         val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
@@ -185,8 +185,8 @@ class LocalBrainTest {
             apiKey = "TEST_KEY",
             toolExecutor = ToolExecutor(),
             model = "gemini-3.5-flash-lite",
-            fallbackModel = "gemini-3.1-flash-lite",
-            httpClient = fakeClient
+            httpClient = fakeClient,
+            ioDispatcher = Dispatchers.Unconfined
         )
 
         val reply = brain.ask(UserInput(text = "Xin chào"))

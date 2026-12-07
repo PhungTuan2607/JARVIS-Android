@@ -10,6 +10,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -130,6 +132,36 @@ class JarvisService : Service() {
             )
             return emergencyPhrases.contains(clean)
         }
+
+        fun isUserConfirming(text: String): Boolean {
+            if (isUserRejecting(text)) return false
+            val clean = text.lowercase(Locale.getDefault())
+                .replace(Regex("[.,!?]"), " ")
+                .trim()
+            val confirmPhrases = setOf(
+                "đồng ý", "ừ", "ừm", "uh", "ờ", "đúng rồi", "đúng", "có", "ok", "okay", "okie",
+                "duyệt", "phê duyệt", "chấp nhận", "xác nhận", "thực hiện đi", "làm đi", "gọi đi", "yes"
+            )
+            if (confirmPhrases.contains(clean)) return true
+            return confirmPhrases.any { phrase ->
+                clean.split(Regex("\\s+")).contains(phrase) || clean.contains(phrase)
+            }
+        }
+
+        fun isUserRejecting(text: String): Boolean {
+            val clean = text.lowercase(Locale.getDefault())
+                .replace(Regex("[.,!?]"), " ")
+                .trim()
+            val rejectPhrases = setOf(
+                "từ chối", "không", "ko", "k", "hủy", "huỷ", "hủy bỏ", "huỷ bỏ",
+                "thôi", "đừng", "bỏ đi", "không đồng ý", "không duyệt", "no", "cancel"
+            )
+            if (rejectPhrases.contains(clean)) return true
+            val words = clean.split(Regex("\\s+"))
+            return rejectPhrases.any { phrase ->
+                if (phrase.contains(" ")) clean.contains(phrase) else words.contains(phrase)
+            }
+        }
     }
 
     inner class LocalBinder : Binder() {
@@ -218,6 +250,7 @@ class JarvisService : Service() {
     private var sttEngine: SttEngine? = null
     private var tts: TextToSpeechEngine? = null
     private var brain: Brain? = null
+    private var toolExecutor: ToolExecutor? = null
     private var db: JarvisDatabase? = null
     private var verifier: SpeakerVerifier? = null
     private var policyEngine: PolicyEngine? = null
@@ -232,6 +265,10 @@ class JarvisService : Service() {
     private val sessionHistory = mutableListOf<ChatMessage>()
     private var lastInteractionTimeMs = 0L
     private var activeErrorSpeech = false
+    @Volatile
+    private var awaitingConfirmation = false
+    @Volatile
+    private var isListeningForConfirmation = false
     @Volatile
     private var lastSpeakerIsOwner = false
     @Volatile
@@ -262,15 +299,15 @@ class JarvisService : Service() {
             updateState(JarvisState.Error(message))
             return
         }
-        val toolExecutor = ToolExecutor(db = db, context = this)
+        val executor = ToolExecutor(db = db, context = this)
+        toolExecutor = executor
         policyEngine = PolicyEngine()
 
         brain = LocalBrain(
             apiKey = BuildConfig.GEMINI_API_KEY,
             model = BuildConfig.GEMINI_MODEL,
-            fallbackModel = BuildConfig.GEMINI_FALLBACK_MODEL,
             thinkingLevel = BuildConfig.GEMINI_THINKING_LEVEL,
-            toolExecutor = toolExecutor,
+            toolExecutor = executor,
             settingsRepository = SettingsRepository(this)
         )
         chatRepo = db?.let { ChatRepository(it, brain) }
@@ -348,17 +385,27 @@ class JarvisService : Service() {
             }
 
             override fun onSpeechCompleted() {
-                Log.d(TAG, "TTS speech completed. Tail delay ($TTS_AUDIO_TAIL_DELAY_MS ms) -> STANDBY")
+                Log.d(TAG, "TTS speech completed. Tail delay ($TTS_AUDIO_TAIL_DELAY_MS ms)")
                 activeErrorSpeech = false
                 _audioLevel.value = 0f
-                mainHandler.postDelayed({
-                    transitionToStandby()
-                }, TTS_AUDIO_TAIL_DELAY_MS)
+                if (awaitingConfirmation) {
+                    awaitingConfirmation = false
+                    isListeningForConfirmation = true
+                    mainHandler.postDelayed({
+                        transitionToListening(System.currentTimeMillis())
+                    }, TTS_AUDIO_TAIL_DELAY_MS)
+                } else {
+                    mainHandler.postDelayed({
+                        transitionToStandby()
+                    }, TTS_AUDIO_TAIL_DELAY_MS)
+                }
             }
 
             override fun onError(message: String) {
                 Log.e(TAG, "TTS error: $message")
                 activeErrorSpeech = false
+                awaitingConfirmation = false
+                isListeningForConfirmation = false
                 _audioLevel.value = 0f
                 transitionToStandby()
             }
@@ -476,15 +523,25 @@ class JarvisService : Service() {
             override fun onLiveToolCallReceived(callId: String, toolName: String, args: JSONObject) {
                 scope.launch(Dispatchers.IO) {
                     val task = args.optString("task", args.toString())
-                    val reply = brain?.ask(
-                        UserInput(
-                            text = task,
-                            speakerScore = lastSpeakerVerifyScore,
-                            isOwner = isOwnerSessionAuthenticated(),
-                            source = "LIVE"
-                        )
-                    )
-                    val responseJson = JSONObject().put("reply", reply?.text ?: "Đã thực thi tác vụ.")
+                    val responseJson = try {
+                        val reply = withTimeout(15_000L) {
+                            brain?.ask(
+                                UserInput(
+                                    text = task,
+                                    speakerScore = lastSpeakerVerifyScore,
+                                    isOwner = isOwnerSessionAuthenticated(),
+                                    source = "LIVE"
+                                )
+                            )
+                        }
+                        JSONObject().put("reply", reply?.text ?: "Đã thực thi tác vụ.")
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(TAG, "Live tool call timed out after 15000ms")
+                        JSONObject().put("error", "Hệ thống phản hồi quá chậm, vui lòng thử lại.")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Live tool call error: ${e.message}", e)
+                        JSONObject().put("error", "Không thể thực thi tác vụ lúc này.")
+                    }
                     geminiLiveEngine?.sendToolResponse(callId, responseJson)
                 }
             }
@@ -555,35 +612,53 @@ class JarvisService : Service() {
             pipeline = AudioPipeline()
             audioPipeline = pipeline
         }
-        if (!pipeline.isRunning()) {
-            pipeline.start()
+
+        val startPipelineAndDetectors = {
+            if (!_wakeWordOn.value && !isLiveModeEnabled) {
+                updateState(JarvisState.Muted)
+            } else {
+                if (!pipeline.isRunning()) {
+                    pipeline.start()
+                }
+                updateState(JarvisState.Standby)
+
+                if (_wakeWordOn.value) {
+                    detector?.startListening(pipeline, object : WakeWordDetector.Listener {
+                        override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
+                            val score = _kwsScore.value ?: 0f
+                            Log.i(TAG, "WAKE source=WAKE_WORD score=$score at timestamp=$detectedTimestampMs (start=$keywordStartTimestampMs)")
+                            transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "WAKE_WORD", score = score)
+                        }
+
+                        override fun onError(message: String) {
+                            Log.e(TAG, "Wake word detector error: $message")
+                        }
+                    })
+
+                    clapDetector?.startListening(pipeline, object : WakeWordDetector.Listener {
+                        override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
+                            Log.i(TAG, "WAKE source=CLAP score=1.0 at timestamp=$detectedTimestampMs")
+                            transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "CLAP", score = 1.0f)
+                        }
+
+                        override fun onError(message: String) {
+                            Log.e(TAG, "Clap detector error: $message")
+                        }
+                    })
+                }
+            }
         }
 
-        updateState(JarvisState.Standby)
-
-        if (_wakeWordOn.value) {
-            detector?.startListening(pipeline, object : WakeWordDetector.Listener {
-                override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
-                    val score = _kwsScore.value ?: 0f
-                    Log.i(TAG, "WAKE source=WAKE_WORD score=$score at timestamp=$detectedTimestampMs (start=$keywordStartTimestampMs)")
-                    transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "WAKE_WORD", score = score)
+        if (!pipeline.isRunning()) {
+            // Give the system 200ms to release microphone hardware after STT before restarting AudioRecord
+            updateState(JarvisState.Standby)
+            mainHandler.postDelayed({
+                if (_state.value is JarvisState.Standby) {
+                    startPipelineAndDetectors()
                 }
-
-                override fun onError(message: String) {
-                    Log.e(TAG, "Wake word detector error: $message")
-                }
-            })
-
-            clapDetector?.startListening(pipeline, object : WakeWordDetector.Listener {
-                override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
-                    Log.i(TAG, "WAKE source=CLAP score=1.0 at timestamp=$detectedTimestampMs")
-                    transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "CLAP", score = 1.0f)
-                }
-
-                override fun onError(message: String) {
-                    Log.e(TAG, "Clap detector error: $message")
-                }
-            })
+            }, 200L)
+        } else {
+            startPipelineAndDetectors()
         }
     }
 
@@ -642,18 +717,27 @@ class JarvisService : Service() {
         cancelTimeouts()
         val pipeline = audioPipeline ?: return
 
+        // Release Wake Word / AudioPipeline mic hardware before starting SpeechRecognizer
+        detector?.stopListening()
+        clapDetector?.stopListening()
+        pipeline.release()
+
         audioFocusManager?.requestFocus()
         updateState(JarvisState.Listening())
         Log.i(TAG, "STT start: listening session initiated")
 
-        // Setup 8s No Speech Timeout
+        // Setup 10s No Speech Timeout
         listeningTimeoutRunnable = Runnable {
-            Log.w(TAG, "STT error: Speech timeout (8s no speech heard)")
+            Log.w(TAG, "STT error: Speech timeout (10s no speech heard)")
             _audioLevel.value = 0f
-            handleVoiceError(
-                hudMessage = "Không nghe thấy câu lệnh (8s timeout)",
-                speakText = "Tôi không nghe thấy câu lệnh, vui lòng thử lại."
-            )
+            if (isListeningForConfirmation) {
+                onConfirmationTimeout()
+            } else {
+                handleVoiceError(
+                    hudMessage = "Không nghe thấy câu lệnh (10s timeout)",
+                    speakText = "Tôi không nghe thấy câu lệnh, vui lòng thử lại."
+                )
+            }
         }
         mainHandler.postDelayed(listeningTimeoutRunnable!!, TIMEOUT_LISTENING_NO_SPEECH_MS)
 
@@ -682,11 +766,18 @@ class JarvisService : Service() {
                 cancelListeningTimeout()
                 _audioLevel.value = 0f
                 sttEngine?.stopListening()
+                try {
+                    audioPipeline?.stop()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to pause AudioPipeline on STT result: ${e.message}")
+                }
 
                 val cleanText = text.trim()
                 Log.i(TAG, "STT final result received (chars=${cleanText.length})")
 
-                if (cleanText.isBlank()) {
+                if (isListeningForConfirmation) {
+                    onConfirmationResult(cleanText)
+                } else if (cleanText.isBlank()) {
                     handleVoiceError(
                         hudMessage = "Không nhận diện được nội dung",
                         speakText = "Tôi không nghe rõ câu lệnh."
@@ -705,10 +796,14 @@ class JarvisService : Service() {
                 _audioLevel.value = 0f
                 sttEngine?.stopListening()
                 Log.e(TAG, "STT error: $message")
-                handleVoiceError(
-                    hudMessage = message,
-                    speakText = "Tôi không nghe rõ câu lệnh, vui lòng thử lại."
-                )
+                if (isListeningForConfirmation) {
+                    onConfirmationTimeout()
+                } else {
+                    handleVoiceError(
+                        hudMessage = message,
+                        speakText = "Tôi không nghe rõ câu lệnh, vui lòng thử lại."
+                    )
+                }
             }
         })
     }
@@ -744,7 +839,13 @@ class JarvisService : Service() {
         thinkingJob?.cancel()
         cancelTimeouts()
         _audioLevel.value = 0f
+        try {
+            audioPipeline?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to pause AudioPipeline before Thinking: ${e.message}")
+        }
         updateState(JarvisState.Thinking(prompt = prompt))
+        playThinkingCue()
         val isOwner = isOwnerSessionAuthenticated()
         Log.i(TAG, "Brain.ask request received (chars=${prompt.length}, isOwner=$isOwner)")
 
@@ -752,7 +853,9 @@ class JarvisService : Service() {
         if (!isOwner) {
             val lowerPrompt = prompt.lowercase(Locale.getDefault())
             val isPublicQuery = lowerPrompt.contains("giờ") || lowerPrompt.contains("thời tiết") ||
-                    lowerPrompt.contains("ngày mấy") || lowerPrompt.contains("thứ mấy")
+                    lowerPrompt.contains("ngày mấy") || lowerPrompt.contains("thứ mấy") ||
+                    lowerPrompt.contains("giá vàng") || lowerPrompt.contains("tin tức") ||
+                    lowerPrompt.contains("hôm nay")
 
             if (!isPublicQuery) {
                 Log.w(TAG, "Blocked guest command (chars=${prompt.length})")
@@ -789,6 +892,7 @@ class JarvisService : Service() {
                 val reply = if (currentBrain != null) {
                     withTimeout(15_000L) {
                         withContext(Dispatchers.IO) {
+                            Log.d("BRAIN_DEBUG", "1. Bắt đầu gọi ask")
                             currentBrain.ask(
                                 UserInput(
                                     text = prompt,
@@ -818,6 +922,22 @@ class JarvisService : Service() {
                         hudMessage = replyText ?: "Không thể kết nối, vui lòng thử lại",
                         speakText = replyText ?: "Không thể kết nối, vui lòng thử lại"
                     )
+                    return@launch
+                }
+
+                if (reply?.requiresConfirmation == true) {
+                    val hasMicPermission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (hasMicPermission) {
+                        val actionName = reply.pendingActionName ?: "thực hiện thao tác"
+                        val confirmQuestion = "JARVIS xin phép: $actionName. Bạn đồng ý không?"
+                        awaitingConfirmation = true
+                        _conversationVersion.value += 1
+                        transitionToSpeaking(confirmQuestion)
+                    } else {
+                        _conversationVersion.value += 1
+                        transitionToSpeaking(replyText ?: "Thao tác yêu cầu phê duyệt từ chủ nhân.")
+                    }
                     return@launch
                 }
 
@@ -860,7 +980,76 @@ class JarvisService : Service() {
                         speakText = "Đã xảy ra lỗi khi kết nối bộ não."
                     )
                 }
+            } finally {
+                if (currentThinkingRequestId == requestId) {
+                    cancelThinkingTimeout()
+                    if (_state.value is JarvisState.Thinking) {
+                        transitionToStandby()
+                    }
+                }
             }
+        }
+    }
+
+    private fun onConfirmationResult(text: String) {
+        isListeningForConfirmation = false
+        if (text.isBlank()) {
+            onConfirmationTimeout()
+            return
+        }
+
+        when {
+            isUserConfirming(text) -> {
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        toolExecutor?.executeLatestPendingApproval(
+                            speakerScore = lastSpeakerVerifyScore,
+                            isOwner = isOwnerSessionAuthenticated()
+                        )
+                    }
+                    _conversationVersion.value += 1
+                    val rawMsg = res?.data?.optString("message").orEmpty().ifBlank { "Đã thực hiện." }
+                    val msg = if (res?.data?.optBoolean("success", false) == true) {
+                        val localBrain = brain as? LocalBrain
+                        if (localBrain != null) {
+                            withContext(Dispatchers.IO) {
+                                localBrain.rephraseToolResult("xác nhận thao tác", rawMsg)
+                            }
+                        } else {
+                            rawMsg
+                        }
+                    } else {
+                        rawMsg
+                    }
+                    transitionToSpeaking(msg)
+                }
+            }
+
+            isUserRejecting(text) -> {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        toolExecutor?.rejectLatestPendingApproval()
+                    }
+                    _conversationVersion.value += 1
+                    transitionToSpeaking("Đã hủy")
+                }
+            }
+
+            else -> {
+                onConfirmationTimeout()
+            }
+        }
+    }
+
+    private fun onConfirmationTimeout() {
+        isListeningForConfirmation = false
+        sttEngine?.stopListening()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                toolExecutor?.rejectLatestPendingApproval()
+            }
+            _conversationVersion.value += 1
+            transitionToSpeaking("Tôi không nghe rõ, đã hủy hành động")
         }
     }
 
@@ -927,6 +1116,23 @@ class JarvisService : Service() {
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to trigger haptic feedback: ${e.message}")
+        }
+    }
+
+    private fun playThinkingCue() {
+        triggerHapticFeedback()
+        try {
+            val toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 50)
+            toneGenerator.startTone(ToneGenerator.TONE_PROP_ACK, 80)
+            mainHandler.postDelayed({
+                try {
+                    toneGenerator.release()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to release ToneGenerator: ${e.message}")
+                }
+            }, 150L)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to play thinking cue: ${e.message}")
         }
     }
 

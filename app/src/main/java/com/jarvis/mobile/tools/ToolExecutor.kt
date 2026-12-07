@@ -1,16 +1,24 @@
 package com.jarvis.mobile.tools
 
+import android.Manifest
 import android.app.ActivityManager
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.location.Geocoder
 import android.location.LocationManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.ContactsContract
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.security.SensitiveDataFilter
@@ -28,6 +36,7 @@ import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.reminder.ReminderScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,6 +49,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
@@ -130,7 +140,7 @@ class ToolExecutor(
         pendingSessionConfirmations.add(key)
     }
 
-    private var currentExecutionIsOwner = true
+    private var currentExecutionIsOwner = false
 
     fun clearSessionConfirmations() {
         pendingSessionConfirmations.clear()
@@ -189,6 +199,9 @@ class ToolExecutor(
             val promptMsg = when (name) {
                 "forget_memory" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa mục ghi nhớ '$keyArg' không?"
                 "delete_todo" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa việc cần làm '${args.optString("title")}' không?"
+                "place_call" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn gọi tới số '${args.optString("phoneNumber")}' không?"
+                "create_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn tạo sự kiện '${args.optString("title")}' không?"
+                "delete_calendar_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn hủy sự kiện '${args.optString("title")}' không?"
                 else -> "Thao tác '$name' yêu cầu phê duyệt từ chủ nhân."
             }
 
@@ -205,6 +218,19 @@ class ToolExecutor(
         }
 
         return when (name) {
+            "web_search" -> {
+                val query = args.optString("query", "").trim()
+                if (query.isEmpty()) {
+                    val err = errorResult("Thiếu từ khóa tìm kiếm (query).")
+                    logAction("web_search", "", riskCode, "ERROR", err.data.toString())
+                    err
+                } else {
+                    val res = executeWebSearch(query)
+                    logAction("web_search", query, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                    res
+                }
+            }
+
             "get_current_time" -> {
                 val zoneId = ZoneId.of("Asia/Ho_Chi_Minh")
                 val now = ZonedDateTime.now(clock.withZone(zoneId))
@@ -454,6 +480,60 @@ class ToolExecutor(
                 }
             }
 
+            "find_contact" -> {
+                val contactName = args.optString("name").trim()
+                if (contactName.isBlank()) {
+                    val err = errorResult("Vui lòng cung cấp tên liên hệ cần tìm.")
+                    logAction("find_contact", args.toString(), riskCode, "ERROR", err.data.toString())
+                    return err
+                }
+                findContact(contactName, riskCode)
+            }
+
+            "place_call" -> {
+                val phoneNumber = args.optString("phoneNumber").trim()
+                if (phoneNumber.isBlank()) {
+                    val err = errorResult("Vui lòng cung cấp số điện thoại cần gọi.")
+                    logAction("place_call", args.toString(), riskCode, "ERROR", err.data.toString())
+                    return err
+                }
+                placeCall(phoneNumber, riskCode)
+            }
+
+            "get_events" -> {
+                val startTimeMs = args.optLong("startTimeMs", -1L)
+                val endTimeMs = args.optLong("endTimeMs", -1L)
+                if (startTimeMs <= 0L || endTimeMs <= 0L || endTimeMs < startTimeMs) {
+                    val err = errorResult("Khoảng thời gian Unix Timestamp (ms) không hợp lệ.")
+                    logAction("get_events", args.toString(), riskCode, "ERROR", err.data.toString())
+                    return err
+                }
+                getEvents(startTimeMs, endTimeMs, riskCode)
+            }
+
+            "create_event" -> {
+                val title = args.optString("title").trim()
+                val startTimeMs = args.optLong("startTimeMs", -1L)
+                val endTimeMs = args.optLong("endTimeMs", -1L)
+                if (title.isBlank() || startTimeMs <= 0L || endTimeMs <= 0L || endTimeMs < startTimeMs) {
+                    val err = errorResult("Thông tin tiêu đề hoặc thời gian sự kiện không hợp lệ.")
+                    logAction("create_event", args.toString(), riskCode, "ERROR", err.data.toString())
+                    return err
+                }
+                createEvent(title, startTimeMs, endTimeMs, riskCode)
+            }
+
+            "delete_calendar_event" -> {
+                val title = args.optString("title").trim()
+                val startTimeMs = args.optLong("startTimeMs", -1L)
+                if (title.isBlank() && startTimeMs <= 0L) {
+                    val err = errorResult("Vui lòng cung cấp tiêu đề hoặc thời gian sự kiện cần hủy.")
+                    logAction("delete_calendar_event", args.toString(), riskCode, "REJECTED", err.data.toString())
+                    return err
+                }
+                deleteCalendarEvent(title, startTimeMs, riskCode)
+            }
+
             "get_device_info" -> {
                 val ctx = context
                 val activityManager = ctx?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -625,34 +705,39 @@ class ToolExecutor(
                     else -> -1L
                 }
 
-                var deletedCount = 0
-                if (db != null) {
-                    withContext(Dispatchers.IO) {
-                        if (idLong > 0L) {
-                            deletedCount = db.todoDao().deleteById(idLong)
-                        } else if (title.isNotBlank()) {
-                            deletedCount = db.todoDao().deleteByTitle(title)
+                val res = try {
+                    var deletedCount = 0
+                    if (db != null) {
+                        withContext(Dispatchers.IO) {
+                            if (idLong > 0L) {
+                                deletedCount = db.todoDao().deleteById(idLong)
+                            } else if (title.isNotBlank()) {
+                                deletedCount = db.todoDao().deleteByTitle(title)
+                            }
                         }
+                    } else {
+                        val before = todos.size
+                        if (idLong > 0L) {
+                            todos.removeAll { it.id == idLong }
+                        } else if (title.isNotBlank()) {
+                            todos.removeAll { it.title.contains(title, ignoreCase = true) }
+                        }
+                        deletedCount = before - todos.size
                     }
-                } else {
-                    val before = todos.size
-                    if (idLong > 0L) {
-                        todos.removeAll { it.id == idLong }
-                    } else if (title.isNotBlank()) {
-                        todos.removeAll { it.title.contains(title, ignoreCase = true) }
-                    }
-                    deletedCount = before - todos.size
-                }
 
-                val res = if (deletedCount > 0) {
-                    ToolResult(
-                        JSONObject()
-                            .put("success", true)
-                            .put("deletedCount", deletedCount)
-                            .put("message", "Đã xóa việc cần làm khỏi danh sách.")
-                    )
-                } else {
-                    errorResult("Không tìm thấy việc cần làm để xóa.")
+                    if (deletedCount > 0) {
+                        ToolResult(
+                            JSONObject()
+                                .put("success", true)
+                                .put("deletedCount", deletedCount)
+                                .put("title", title)
+                                .put("message", "Đã xóa việc cần làm khỏi danh sách.")
+                        )
+                    } else {
+                        errorResult("Không tìm thấy việc cần làm để xóa.")
+                    }
+                } catch (e: Exception) {
+                    errorResult("Lỗi khi xóa việc cần làm: ${e.message}")
                 }
 
                 logAction("delete_todo", "id=$idLong, title=$title", riskCode, "ALLOWED", res.data.toString())
@@ -827,32 +912,71 @@ class ToolExecutor(
 
             "cancel_reminder" -> {
                 val idLong = args.optLong("id", -1L)
-                var cancelled = false
+                val title = args.optString("title").trim().takeIf { it.isNotBlank() }
+                val timeMs = args.optLong("timeMs", -1L).takeIf { it > 0L }
 
-                withContext(Dispatchers.IO) {
-                    if (idLong > 0L) {
-                        val pendingList = db?.reminderDao()?.getPending()
-                        val item = pendingList?.firstOrNull { it.id == idLong }
-                        if (item != null) {
-                            ReminderScheduler(context, clock).cancelReminder(item.id)
-                            db.reminderDao().markCompleted(item.id)
-                            cancelled = true
+                val res = try {
+                    var cancelledItem: ReminderEntity? = null
+                    withContext(Dispatchers.IO) {
+                        val pendingList = db?.reminderDao()?.getPending().orEmpty()
+                        val match = when {
+                            idLong > 0L -> pendingList.firstOrNull { it.id == idLong }
+                            timeMs != null && title != null -> {
+                                val toleranceMs = 5 * 60_000L
+                                pendingList
+                                    .filter {
+                                        kotlin.math.abs(it.targetEpochMillis - timeMs) <= toleranceMs &&
+                                            it.title.contains(title, ignoreCase = true)
+                                    }
+                                    .minByOrNull { kotlin.math.abs(it.targetEpochMillis - timeMs) }
+                                    ?: pendingList
+                                        .filter { kotlin.math.abs(it.targetEpochMillis - timeMs) <= toleranceMs }
+                                        .minByOrNull { kotlin.math.abs(it.targetEpochMillis - timeMs) }
+                                    ?: pendingList.firstOrNull { it.title.contains(title, ignoreCase = true) }
+                            }
+                            timeMs != null -> {
+                                val toleranceMs = 5 * 60_000L
+                                pendingList
+                                    .filter { kotlin.math.abs(it.targetEpochMillis - timeMs) <= toleranceMs }
+                                    .minByOrNull { kotlin.math.abs(it.targetEpochMillis - timeMs) }
+                            }
+                            title != null -> {
+                                pendingList.firstOrNull { it.title.contains(title, ignoreCase = true) }
+                            }
+                            else -> null
+                        }
+
+                        if (match != null) {
+                            ReminderScheduler(context, clock).cancelReminder(match.id)
+                            db?.reminderDao()?.deleteById(match.id)
+                            cancelledItem = match
                         }
                     }
+
+                    val item = cancelledItem
+                    if (item != null) {
+                        ToolResult(
+                            JSONObject()
+                                .put("success", true)
+                                .put("id", item.id)
+                                .put("title", item.title)
+                                .put("targetEpochMillis", item.targetEpochMillis)
+                                .put("message", "Đã hủy '${item.title}' thành công.")
+                        )
+                    } else {
+                        errorResult("Không tìm thấy nhắc việc hoặc báo thức phù hợp để hủy.")
+                    }
+                } catch (e: Exception) {
+                    errorResult("Lỗi khi hủy nhắc việc/báo thức: ${e.message}")
                 }
 
-                val res = if (cancelled) {
-                    ToolResult(
-                        JSONObject()
-                            .put("success", true)
-                            .put("id", idLong)
-                            .put("message", "Đã hủy nhắc việc thành công.")
-                    )
-                } else {
-                    errorResult("Không tìm thấy nhắc việc để hủy.")
-                }
-
-                logAction("cancel_reminder", "id=$idLong", riskCode, "ALLOWED", res.data.toString())
+                logAction(
+                    "cancel_reminder",
+                    "id=$idLong, title=${title.orEmpty()}, timeMs=${timeMs ?: -1L}",
+                    riskCode,
+                    "ALLOWED",
+                    res.data.toString()
+                )
                 res
             }
 
@@ -889,7 +1013,7 @@ class ToolExecutor(
 
             "list_notes" -> {
                 val notesList = withContext(Dispatchers.IO) {
-                    db?.noteDao()?.getAll()?.map {
+                    db?.noteDao()?.getAll()?.first()?.map {
                         JSONObject()
                             .put("id", it.id)
                             .put("title", it.title)
@@ -1198,6 +1322,13 @@ class ToolExecutor(
         return executeApproved(latest.id, speakerScore, isOwner)
     }
 
+    suspend fun rejectLatestPendingApproval() {
+        val latest = withContext(Dispatchers.IO) {
+            db?.approvalDao()?.getPendingActive()?.firstOrNull()
+        } ?: return
+        rejectApproval(latest.id)
+    }
+
     private suspend fun logAction(
         action: String,
         details: String,
@@ -1210,8 +1341,15 @@ class ToolExecutor(
             withContext(Dispatchers.IO) {
                 val actualUserId = if (currentExecutionIsOwner) "owner" else "unknown"
                 val isPersonal = policyEngine.isPersonalDataTool(action) || action == "get_current_location"
-                val safeDetails = if (isPersonal) "[REDACTED_PERSONAL_DATA]" else details
-                val safeResult = if (isPersonal) "[REDACTED_PERSONAL_DATA]" else result
+                var safeDetails = if (isPersonal) "[REDACTED_PERSONAL_DATA]" else details
+                var safeResult = if (isPersonal) "[REDACTED_PERSONAL_DATA]" else result
+
+                if (SensitiveDataFilter.isSensitiveData(safeDetails)) {
+                    safeDetails = "[REDACTED_SENSITIVE]"
+                }
+                if (SensitiveDataFilter.isSensitiveData(safeResult)) {
+                    safeResult = "[REDACTED_SENSITIVE]"
+                }
 
                 db?.logDao()?.insert(
                     LogEntity(
@@ -1364,6 +1502,418 @@ class ToolExecutor(
         }
     }
 
+    private suspend fun findContact(name: String, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để truy cập danh bạ.")
+            logAction("find_contact", name, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val hasPermission = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+            val err = errorResult("Chưa được cấp quyền đọc danh bạ (READ_CONTACTS).")
+            logAction("find_contact", name, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val contacts = withContext(Dispatchers.IO) {
+            val results = mutableListOf<Pair<String, String>>()
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
+            val selectionArgs = arrayOf("%$name%")
+            val sortOrder = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+
+            ctx.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                sortOrder
+            )?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numberIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext() && results.size < 3) {
+                    val displayName = if (nameIndex >= 0) cursor.getString(nameIndex).orEmpty().trim() else ""
+                    val number = if (numberIndex >= 0) cursor.getString(numberIndex).orEmpty().trim() else ""
+                    if (displayName.isNotEmpty() && number.isNotEmpty()) {
+                        results.add(displayName to number)
+                    }
+                }
+            }
+            results
+        }
+
+        if (contacts.isEmpty()) {
+            val err = errorResult("Không tìm thấy liên hệ")
+            logAction("find_contact", name, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val contactsJson = JSONArray()
+        contacts.forEach { (displayName, number) ->
+            contactsJson.put(
+                JSONObject()
+                    .put("name", displayName)
+                    .put("phoneNumber", number)
+            )
+        }
+        val summary = contacts.joinToString("; ") { "${it.first}: ${it.second}" }
+        val res = ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("contacts", contactsJson)
+                .put("message", "Tìm thấy ${contacts.size} liên hệ: $summary")
+        )
+        logAction("find_contact", name, riskCode, "ALLOWED", res.data.toString())
+        return res
+    }
+
+    private suspend fun placeCall(phoneNumber: String, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để thực hiện cuộc gọi.")
+            logAction("place_call", phoneNumber, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val hasPermission = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+            val err = errorResult("Chưa được cấp quyền gọi điện (CALL_PHONE). Vui lòng cấp quyền cho ứng dụng.")
+            logAction("place_call", phoneNumber, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        return try {
+            val intent = Intent(Intent.ACTION_CALL).apply {
+                data = Uri.parse("tel:$phoneNumber")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("phoneNumber", phoneNumber)
+                    .put("message", "Đang thực hiện cuộc gọi tới $phoneNumber.")
+            )
+            logAction("place_call", phoneNumber, riskCode, "ALLOWED", res.data.toString())
+            res
+        } catch (e: SecurityException) {
+            val err = errorResult("Không có quyền thực hiện cuộc gọi: ${e.message}")
+            logAction("place_call", phoneNumber, riskCode, "ERROR", err.data.toString())
+            err
+        } catch (e: Exception) {
+            val err = errorResult("Lỗi khi thực hiện cuộc gọi: ${e.message}")
+            logAction("place_call", phoneNumber, riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private suspend fun getEvents(startTimeMs: Long, endTimeMs: Long, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để truy cập lịch.")
+            logAction("get_events", "$startTimeMs-$endTimeMs", riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val hasPermission = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+            val err = errorResult("Chưa được cấp quyền đọc Lịch (READ_CALENDAR). Vui lòng cấp quyền cho ứng dụng.")
+            logAction("get_events", "$startTimeMs-$endTimeMs", riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        return try {
+            val events = withContext(Dispatchers.IO) {
+                val results = mutableListOf<Pair<String, Long>>()
+                val projection = arrayOf(
+                    CalendarContract.Events.TITLE,
+                    CalendarContract.Events.DTSTART
+                )
+                val selection =
+                    "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?"
+                val selectionArgs = arrayOf(startTimeMs.toString(), endTimeMs.toString())
+                val sortOrder = "${CalendarContract.Events.DTSTART} ASC"
+
+                ctx.contentResolver.query(
+                    CalendarContract.Events.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    sortOrder
+                )?.use { cursor ->
+                    val titleIndex = cursor.getColumnIndex(CalendarContract.Events.TITLE)
+                    val dtStartIndex = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
+                    while (cursor.moveToNext() && results.size < 5) {
+                        val eventTitle = if (titleIndex >= 0) {
+                            cursor.getString(titleIndex).orEmpty().trim().ifBlank { "Không có tiêu đề" }
+                        } else {
+                            "Không có tiêu đề"
+                        }
+                        val dtStart = if (dtStartIndex >= 0) cursor.getLong(dtStartIndex) else 0L
+                        if (dtStart > 0L) {
+                            results.add(eventTitle to dtStart)
+                        }
+                    }
+                }
+                results
+            }
+
+            if (events.isEmpty()) {
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("events", JSONArray())
+                        .put("message", "Không có lịch hẹn nào trong thời gian này")
+                )
+                logAction("get_events", "$startTimeMs-$endTimeMs", riskCode, "ALLOWED", res.data.toString())
+                return res
+            }
+
+            val formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+                .withZone(ZoneId.of("Asia/Ho_Chi_Minh"))
+            val eventsJson = JSONArray()
+            val formattedList = events.map { (eventTitle, dtStart) ->
+                val timeStr = formatter.format(Instant.ofEpochMilli(dtStart))
+                eventsJson.put(
+                    JSONObject()
+                        .put("title", eventTitle)
+                        .put("startTime", timeStr)
+                        .put("startTimeMs", dtStart)
+                )
+                "$eventTitle - $timeStr"
+            }
+
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("events", eventsJson)
+                    .put("message", formattedList.joinToString("\n"))
+            )
+            logAction("get_events", "$startTimeMs-$endTimeMs", riskCode, "ALLOWED", res.data.toString())
+            res
+        } catch (e: SecurityException) {
+            val err = errorResult("Chưa được cấp quyền đọc Lịch (READ_CALENDAR): ${e.message}")
+            logAction("get_events", "$startTimeMs-$endTimeMs", riskCode, "ERROR", err.data.toString())
+            err
+        } catch (e: Exception) {
+            val err = errorResult("Lỗi khi đọc lịch hẹn: ${e.message}")
+            logAction("get_events", "$startTimeMs-$endTimeMs", riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private suspend fun createEvent(
+        title: String,
+        startTimeMs: Long,
+        endTimeMs: Long,
+        riskCode: Int
+    ): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để tạo sự kiện lịch.")
+            logAction("create_event", title, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val hasReadPermission = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasWritePermission = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.WRITE_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasReadPermission || !hasWritePermission) {
+            val err = errorResult("Chưa được cấp quyền đọc/ghi Lịch (READ_CALENDAR, WRITE_CALENDAR). Vui lòng cấp quyền cho ứng dụng.")
+            logAction("create_event", title, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        return try {
+            val calendarId = withContext(Dispatchers.IO) {
+                var selectedId: Long? = null
+                val projection = arrayOf(
+                    CalendarContract.Calendars._ID,
+                    CalendarContract.Calendars.IS_PRIMARY
+                )
+                val selection =
+                    "${CalendarContract.Calendars.VISIBLE} = 1 AND ${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?"
+                val selectionArgs = arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString())
+                val sortOrder = "${CalendarContract.Calendars.IS_PRIMARY} DESC, ${CalendarContract.Calendars._ID} ASC"
+
+                ctx.contentResolver.query(
+                    CalendarContract.Calendars.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    sortOrder
+                )?.use { cursor ->
+                    val idIndex = cursor.getColumnIndex(CalendarContract.Calendars._ID)
+                    if (cursor.moveToFirst() && idIndex >= 0) {
+                        selectedId = cursor.getLong(idIndex)
+                    }
+                }
+                selectedId
+            }
+
+            if (calendarId == null) {
+                val err = errorResult("Không tìm thấy lịch khả dụng để ghi sự kiện.")
+                logAction("create_event", title, riskCode, "ERROR", err.data.toString())
+                return err
+            }
+
+            val insertedUri = withContext(Dispatchers.IO) {
+                val values = ContentValues().apply {
+                    put(CalendarContract.Events.CALENDAR_ID, calendarId)
+                    put(CalendarContract.Events.TITLE, title)
+                    put(CalendarContract.Events.DTSTART, startTimeMs)
+                    put(CalendarContract.Events.DTEND, endTimeMs)
+                    put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+                }
+                ctx.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
+            }
+
+            if (insertedUri == null) {
+                val err = errorResult("Không thể lưu sự kiện '$title' vào lịch.")
+                logAction("create_event", title, riskCode, "ERROR", err.data.toString())
+                return err
+            }
+
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("eventUri", insertedUri.toString())
+                    .put("calendarId", calendarId)
+                    .put("title", title)
+                    .put("startTimeMs", startTimeMs)
+                    .put("endTimeMs", endTimeMs)
+                    .put("message", "Đã tạo sự kiện '$title' vào lịch thành công.")
+            )
+            logAction("create_event", title, riskCode, "ALLOWED", res.data.toString())
+            res
+        } catch (e: SecurityException) {
+            val err = errorResult("Chưa được cấp quyền Lịch (READ_CALENDAR / WRITE_CALENDAR): ${e.message}")
+            logAction("create_event", title, riskCode, "ERROR", err.data.toString())
+            err
+        } catch (e: Exception) {
+            val err = errorResult("Lỗi khi tạo sự kiện lịch: ${e.message}")
+            logAction("create_event", title, riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private suspend fun deleteCalendarEvent(
+        title: String,
+        startTimeMs: Long,
+        riskCode: Int
+    ): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để hủy sự kiện lịch.")
+            logAction("delete_calendar_event", title, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val hasReadPermission = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasWritePermission = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.WRITE_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasReadPermission || !hasWritePermission) {
+            val err = errorResult("Chưa được cấp quyền đọc/ghi Lịch (READ_CALENDAR, WRITE_CALENDAR). Vui lòng cấp quyền cho ứng dụng.")
+            logAction("delete_calendar_event", title, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        return try {
+            val deletedEvent: Pair<Long, String>? = withContext(Dispatchers.IO) {
+                val projection = arrayOf(
+                    CalendarContract.Events._ID,
+                    CalendarContract.Events.TITLE,
+                    CalendarContract.Events.DTSTART
+                )
+                val selectionParts = mutableListOf("${CalendarContract.Events.DELETED} != 1")
+                val selectionArgs = mutableListOf<String>()
+                if (title.isNotBlank()) {
+                    selectionParts.add("${CalendarContract.Events.TITLE} LIKE ?")
+                    selectionArgs.add("%$title%")
+                }
+                if (startTimeMs > 0L) {
+                    val windowMs = 15 * 60_000L
+                    selectionParts.add("${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?")
+                    selectionArgs.add((startTimeMs - windowMs).toString())
+                    selectionArgs.add((startTimeMs + windowMs).toString())
+                }
+
+                var matchedId: Long? = null
+                var matchedTitle: String? = null
+                ctx.contentResolver.query(
+                    CalendarContract.Events.CONTENT_URI,
+                    projection,
+                    selectionParts.joinToString(" AND "),
+                    selectionArgs.toTypedArray(),
+                    "${CalendarContract.Events.DTSTART} ASC"
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(CalendarContract.Events._ID)
+                    val titleIdx = cursor.getColumnIndex(CalendarContract.Events.TITLE)
+                    if (cursor.moveToFirst() && idIdx >= 0) {
+                        matchedId = cursor.getLong(idIdx)
+                        matchedTitle = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else title
+                    }
+                }
+
+                if (matchedId != null) {
+                    val deleteUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, matchedId)
+                    val rows = ctx.contentResolver.delete(deleteUri, null, null)
+                    if (rows > 0) Pair(matchedId, matchedTitle.orEmpty().ifBlank { title }) else null
+                } else {
+                    null
+                }
+            }
+
+            if (deletedEvent == null) {
+                val err = errorResult("Không tìm thấy sự kiện lịch phù hợp để hủy.")
+                logAction("delete_calendar_event", "title=$title, startTimeMs=$startTimeMs", riskCode, "ERROR", err.data.toString())
+                return err
+            }
+
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("eventId", deletedEvent.first)
+                    .put("title", deletedEvent.second)
+                    .put("message", "Đã hủy sự kiện '${deletedEvent.second}' khỏi lịch thành công.")
+            )
+            logAction("delete_calendar_event", deletedEvent.second, riskCode, "ALLOWED", res.data.toString())
+            res
+        } catch (e: SecurityException) {
+            val err = errorResult("Chưa được cấp quyền Lịch (READ_CALENDAR / WRITE_CALENDAR): ${e.message}")
+            logAction("delete_calendar_event", title, riskCode, "ERROR", err.data.toString())
+            err
+        } catch (e: Exception) {
+            val err = errorResult("Lỗi khi hủy sự kiện lịch: ${e.message}")
+            logAction("delete_calendar_event", title, riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
     private fun errorResult(message: String, code: String = "invalid_params", retryable: Boolean = false): ToolResult {
         val errObj = JSONObject()
             .put("code", code)
@@ -1425,5 +1975,82 @@ class ToolExecutor(
 
     fun getTodos(): List<Todo> {
         return todos.toList()
+    }
+
+    private val tavilyClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
+    private suspend fun executeWebSearch(query: String): ToolResult = withContext(Dispatchers.IO) {
+        val apiKey = com.jarvis.mobile.BuildConfig.TAVILY_API_KEY.trim()
+        if (apiKey.isEmpty()) {
+            return@withContext errorResult("Lỗi API Key Tavily: Chưa cấu hình TAVILY_API_KEY trong local.properties", code = "missing_api_key")
+        }
+
+        try {
+            val payload = JSONObject()
+                .put("api_key", apiKey)
+                .put("query", query)
+                .put("search_depth", "basic")
+                .put("include_answer", true)
+
+            val mediaType = with(okhttp3.MediaType.Companion) { "application/json; charset=utf-8".toMediaType() }
+            val requestBody = with(okhttp3.RequestBody.Companion) { payload.toString().toRequestBody(mediaType) }
+            val request = okhttp3.Request.Builder()
+                .url("https://api.tavily.com/search")
+                .post(requestBody)
+                .addHeader("Accept", "application/json")
+                .build()
+
+            tavilyClient.newCall(request).execute().use { response ->
+                val code = response.code
+                val body = response.body?.string().orEmpty()
+
+                if (code == 401 || code == 403) {
+                    Log.w("ToolExecutor", "Tavily API Key Error HTTP $code")
+                    return@withContext errorResult("Lỗi API Key Tavily (HTTP $code)", code = "http_$code")
+                }
+
+                if (code == 429 || !response.isSuccessful) {
+                    Log.w("ToolExecutor", "Tavily API error HTTP $code")
+                    return@withContext errorResult("Lỗi kết nối Tavily API (HTTP $code)", code = "http_$code")
+                }
+
+                val json = JSONObject(body)
+                val answer = json.optString("answer", "").trim()
+                val summary = if (answer.isNotEmpty()) {
+                    answer
+                } else {
+                    val results = json.optJSONArray("results")
+                    if (results != null && results.length() > 0) {
+                        results.optJSONObject(0)?.optString("content", "").orEmpty().trim()
+                    } else {
+                        ""
+                    }
+                }
+
+                if (summary.isEmpty()) {
+                    return@withContext errorResult("Không tìm thấy kết quả phù hợp cho \"$query\".")
+                }
+
+                ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("query", query)
+                        .put("answer", summary)
+                        .put("message", summary)
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ToolExecutor", "Tavily web_search error: ${e.message}")
+            errorResult("Không thể tìm kiếm lúc này", code = "network_error")
+        }
     }
 }

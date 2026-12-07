@@ -155,10 +155,9 @@ fun JarvisHomeScreen(
     val introRunning = ti < INTRO_END
     val introText = remember { buildIntroText() }
     fun skipIntro() {
-        if (!introRunning || ti >= 9.2f) return
+        if (!introRunning) return
         scope.launch {
-            intro.snapTo(9.2f)
-            intro.animateTo(INTRO_END, tween(2000, easing = LinearEasing))
+            intro.snapTo(INTRO_END)
             IntroGate.played = true
         }
     }
@@ -244,7 +243,7 @@ fun JarvisHomeScreen(
 
     fun onOrbTap() {
         if (introRunning) { skipIntro(); return }
-        if (pull.value > 0f) return
+        if (pull.value > 0.01f) return
         if (orbState == OrbState.Speaking && !menuOpen) { actions.onStopSpeaking(); return }
         menuOpen = !menuOpen
     }
@@ -330,7 +329,7 @@ fun JarvisHomeScreen(
                     alpha = (1 - pe) * iO
                 }
                 .clickable(
-                    enabled = !menuOpen && panel == null && p == 0f,
+                    enabled = !menuOpen && panel == null && p < 0.01f,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClickLabel = "Mở menu",
@@ -478,6 +477,7 @@ fun JarvisHomeScreen(
                     HomePanel.Voice -> VoicePanel(
                         s = ui.voice,
                         onChange = actions::onVoiceChange,
+                        onVoiceProfileSelected = actions::onVoiceProfileSelected,
                         onAddVocabulary = actions::onAddVocabulary,
                         onEnrollOwnerVoice = actions::onEnrollOwnerVoice,
                         onCancelOwnerEnrollment = actions::onCancelOwnerEnrollment,
@@ -513,7 +513,9 @@ fun JarvisHomeScreen(
                     onClick = { onSatellite(k) },
                     modifier = Modifier
                         .offset {
-                            val t = clock()
+                            // Read the frame clock in the placement lambda so the
+                            // satellite position can update without recomposing its parent.
+                            val t = (frameNanos - startNanos).coerceAtLeast(0L) / 1e9f
                             val cyPx = cy.toPx()
                             val a0 = (-PI / 2 + i * 2 * PI / 5).toFloat()
                             var x: Float; var y: Float
@@ -574,8 +576,9 @@ fun JarvisHomeScreen(
             Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { skipIntro() })
         }
 
+        val isVoiceActive = ui.state !is JarvisState.Standby && ui.state !is JarvisState.Muted
         val approval = ui.pendingApprovals.firstOrNull { it.id !in dismissedApprovalIds }
-        if (approval != null) {
+        if (approval != null && !isVoiceActive) {
             AlertDialog(
                 onDismissRequest = {},
                 title = { Text("Yêu cầu phê duyệt") },

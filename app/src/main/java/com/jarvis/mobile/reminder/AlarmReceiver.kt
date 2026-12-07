@@ -6,17 +6,30 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.voice.audio.AudioFocusManager
+import com.jarvis.mobile.voice.audio.BluetoothAudioRouter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AlarmReceiver : BroadcastReceiver() {
 
     companion object {
-        const val CHANNEL_ID = "jarvis_reminders_channel"
+        const val CHANNEL_ID = "jarvis_reminders_channel_v2"
         const val CHANNEL_NAME = "Nhắc nhở & Báo thức JARVIS"
         const val EXTRA_ID = "extra_reminder_id"
         const val EXTRA_TITLE = "extra_reminder_title"
@@ -43,6 +56,12 @@ class AlarmReceiver : BroadcastReceiver() {
 
         val notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val alarmAudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -52,6 +71,7 @@ class AlarmReceiver : BroadcastReceiver() {
             ).apply {
                 description = "Kênh thông báo nhắc nhở và báo thức từ JARVIS"
                 enableVibration(true)
+                setSound(alarmSound, alarmAudioAttributes)
             }
             notificationManager.createNotificationChannel(channel)
         }
@@ -60,13 +80,85 @@ class AlarmReceiver : BroadcastReceiver() {
             .setSmallIcon(R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
             .setContentText(message)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSound(alarmSound, AudioManager.STREAM_ALARM)
+            .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
             .setAutoCancel(true)
             .build()
 
         try {
             notificationManager.notify((System.currentTimeMillis() % 100000).toInt(), notification)
         } catch (_: SecurityException) {
+        }
+
+        speakReminder(context, message)
+    }
+
+    private fun speakReminder(context: Context, message: String) {
+        val pendingResult = goAsync()
+        val handler = Handler(Looper.getMainLooper())
+        val finished = AtomicBoolean(false)
+        val audioFocusManager = AudioFocusManager(context)
+        val bluetoothAudioRouter = BluetoothAudioRouter(context)
+        var tts: TextToSpeech? = null
+
+        val finishSpeech = {
+            if (finished.compareAndSet(false, true)) {
+                handler.removeCallbacksAndMessages(null)
+                bluetoothAudioRouter.restoreNormalRouting()
+                audioFocusManager.abandonFocus()
+                tts?.stop()
+                tts?.shutdown()
+                pendingResult.finish()
+            }
+        }
+
+        handler.postDelayed(finishSpeech, 45_000L)
+        try {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                if (finished.get()) return@TextToSpeech
+                if (status != TextToSpeech.SUCCESS) {
+                    finishSpeech()
+                    return@TextToSpeech
+                }
+
+                val engine = tts ?: run {
+                    finishSpeech()
+                    return@TextToSpeech
+                }
+                engine.setLanguage(Locale.forLanguageTag("vi-VN"))
+                engine.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onDone(utteranceId: String?) = finishSpeech()
+                    override fun onError(utteranceId: String?) = finishSpeech()
+                    override fun onError(utteranceId: String?, errorCode: Int) = finishSpeech()
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) = finishSpeech()
+                })
+
+                val utterance = "Thưa ngài, đã đến giờ: $message"
+                audioFocusManager.requestFocus(AudioAttributes.USAGE_MEDIA)
+                bluetoothAudioRouter.routeToBluetoothIfAvailable()
+
+                val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val maxVolumeIndex = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, maxVolumeIndex, 0)
+
+                val ttsParams = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                }
+                val result = engine.speak(utterance, TextToSpeech.QUEUE_FLUSH, ttsParams, UUID.randomUUID().toString())
+                if (result == TextToSpeech.ERROR) finishSpeech()
+            }
+        } catch (_: Exception) {
+            finishSpeech()
         }
     }
 }

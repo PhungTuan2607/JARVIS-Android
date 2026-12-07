@@ -1,6 +1,9 @@
 package com.jarvis.mobile.ui.home
 
 import com.jarvis.mobile.data.local.entity.MemoryEntity
+import com.jarvis.mobile.data.local.entity.NoteEntity
+import com.jarvis.mobile.data.local.entity.ReminderEntity
+import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.voice.service.JarvisState
 
@@ -55,6 +58,7 @@ data class VoiceSettings(
     val speak: Boolean = true,        // false = JARVIS chỉ trả lời bằng chữ
     val volume: Float = 0.7f,         // 0..1
     val rate: Float = 1.0f,           // 0.5..2.0
+    val pitch: Float = 1.0f,          // 0.5..2.0
     val voiceId: String = "",
     val voices: List<VoiceOption> = emptyList(),
 )
@@ -80,6 +84,9 @@ data class HomeUiState(
     val usage: GeminiUsage? = null,
     val pendingApprovals: List<ApprovalItem> = emptyList(),
     val memories: List<MemoryEntity> = emptyList(),
+    val todos: List<TodoEntity> = emptyList(),
+    val notes: List<NoteEntity> = emptyList(),
+    val reminders: List<ReminderEntity> = emptyList(),
     val isBackupProcessing: Boolean = false,
 )
 
@@ -90,6 +97,7 @@ interface HomeActions {
     fun onSend(text: String)
     fun onWakeChange(settings: WakeSettings)
     fun onVoiceChange(settings: VoiceSettings)
+    fun onVoiceProfileSelected(profileId: String) {}
     fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}
     fun onCancelOwnerEnrollment() {}
@@ -108,4 +116,6 @@ interface HomeActions {
     fun onRejectAction(id: Long, onComplete: () -> Unit = {}) { onComplete() }
     fun onUpdateMemory(key: String, newValue: String, type: String, source: String) {}
     fun onDeleteMemory(key: String) {}
+    fun onCompleteTodo(id: Long) {}
+    fun onDeleteTodo(id: Long) {}
 }

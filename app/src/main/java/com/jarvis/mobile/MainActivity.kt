@@ -31,11 +31,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.lifecycleScope
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.Constraints
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.jarvis.mobile.presentation.HomeViewModel
+import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.reminder.ReminderScheduler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.jarvis.mobile.ui.home.JarvisHomeScreen
 import com.jarvis.mobile.ui.theme.JarvisTheme
 import com.jarvis.mobile.voice.service.JarvisState
@@ -242,6 +248,40 @@ class MainActivity : ComponentActivity() {
             returningFromAppSettings = false
             val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             showMicPermissionRationale = !micGranted
+        }
+        reschedulePendingReminders()
+    }
+
+    private fun reschedulePendingReminders() {
+        val scheduler = ReminderScheduler(applicationContext)
+        if (!scheduler.canScheduleExactAlarms()) return
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val reminders = JarvisDatabase.getInstance(applicationContext).reminderDao().getPending()
+                val now = System.currentTimeMillis()
+                var failedCount = 0
+                reminders.filter { it.targetEpochMillis > now }.forEach { reminder ->
+                    if (!scheduler.scheduleReminder(
+                            id = reminder.id,
+                            title = reminder.title,
+                            targetEpochMillis = reminder.targetEpochMillis,
+                            isAlarm = reminder.isAlarm
+                        )
+                    ) {
+                        failedCount++
+                    }
+                }
+                if (failedCount > 0) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(this@MainActivity, "Một số lời nhắc chưa thể đặt báo thức.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Không thể khôi phục các lời nhắc đã lưu.", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 

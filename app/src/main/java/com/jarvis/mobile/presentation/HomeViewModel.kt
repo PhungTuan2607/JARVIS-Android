@@ -19,7 +19,11 @@ import com.jarvis.mobile.data.backup.BackupResult
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.ApiUsageEntity
+import com.jarvis.mobile.data.local.entity.NoteEntity
+import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
+import com.jarvis.mobile.data.local.entity.TodoEntity
+import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
 import com.jarvis.mobile.data.repository.ChatRepository
 import com.jarvis.mobile.data.repository.SettingsRepository
 import com.jarvis.mobile.data.security.SpeakerCipher
@@ -32,6 +36,7 @@ import com.jarvis.mobile.ui.home.HomeActions
 import com.jarvis.mobile.ui.home.HomeUiState
 import com.jarvis.mobile.ui.home.SessionPreview
 import com.jarvis.mobile.ui.home.ToolLogItem
+import com.jarvis.mobile.ui.home.VoiceOption
 import com.jarvis.mobile.ui.home.VoiceSettings
 import com.jarvis.mobile.ui.home.WakeSettings
 import com.jarvis.mobile.voice.VoiceManager
@@ -41,6 +46,7 @@ import com.jarvis.mobile.voice.service.JarvisService
 import com.jarvis.mobile.voice.service.JarvisState
 import com.jarvis.mobile.voice.stt.AndroidSpeechToText
 import com.jarvis.mobile.voice.tts.AndroidTextToSpeech
+import com.jarvis.mobile.voice.tts.VoiceProfileManager
 import com.jarvis.mobile.voice.verifier.MultiPhraseEnrollmentManager
 import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
 import kotlinx.coroutines.CoroutineDispatcher
@@ -133,6 +139,12 @@ class HomeViewModel @JvmOverloads constructor(
     val enrollmentState: StateFlow<EnrollmentUiState> = _enrollmentState.asStateFlow()
     private val _isOwnerVoiceEnrolled = MutableStateFlow(false)
     val isOwnerVoiceEnrolled: StateFlow<Boolean> = _isOwnerVoiceEnrolled.asStateFlow()
+    private val _todos = MutableStateFlow<List<TodoEntity>>(emptyList())
+    val todos: StateFlow<List<TodoEntity>> = _todos.asStateFlow()
+    private val _notes = MutableStateFlow<List<NoteEntity>>(emptyList())
+    val notes: StateFlow<List<NoteEntity>> = _notes.asStateFlow()
+    private val _reminders = MutableStateFlow<List<ReminderEntity>>(emptyList())
+    val reminders: StateFlow<List<ReminderEntity>> = _reminders.asStateFlow()
 
     private val _backupEvents = MutableSharedFlow<BackupEvent>(extraBufferCapacity = 4)
     val backupEvents: SharedFlow<BackupEvent> = _backupEvents.asSharedFlow()
@@ -155,11 +167,7 @@ class HomeViewModel @JvmOverloads constructor(
             serviceStateJob?.cancel()
             serviceStateJob = viewModelScope.launch {
                 s.state.collect { svcState ->
-                    if (svcState !is JarvisState.Standby && svcState !is JarvisState.Muted) {
-                        _ui.value = _ui.value.copy(state = svcState)
-                    } else if (_ui.value.state !is JarvisState.Thinking && _ui.value.state !is JarvisState.Speaking) {
-                        _ui.value = _ui.value.copy(state = svcState)
-                    }
+                    _ui.value = _ui.value.copy(state = svcState)
                 }
             }
 
@@ -197,6 +205,7 @@ class HomeViewModel @JvmOverloads constructor(
         voiceController.initialize()
         observeSettings()
         loadInitialData()
+        observeTasks()
         if (bindServiceToViewModel) bindJarvisService()
         viewModelScope.launch(Dispatchers.IO) {
             _isOwnerVoiceEnrolled.value = try {
@@ -231,6 +240,12 @@ class HomeViewModel @JvmOverloads constructor(
     }
 
     private fun observeSettings() {
+        val availableProfiles = VoiceProfileManager.getAvailableProfiles().map {
+            VoiceOption(it.id, it.name)
+        }
+        _ui.value = _ui.value.copy(
+            voice = _ui.value.voice.copy(voices = availableProfiles)
+        )
         settingsRepo?.let { repo ->
             viewModelScope.launch {
                 repo.wakeSettingsFlow.collect { wake ->
@@ -239,8 +254,10 @@ class HomeViewModel @JvmOverloads constructor(
             }
             viewModelScope.launch {
                 repo.voiceSettingsFlow.collect { voice ->
-                    _ui.value = _ui.value.copy(voice = voice)
-                    voiceController.setVoiceProfile(voice.rate, 1.0f)
+                    _ui.value = _ui.value.copy(
+                        voice = voice.copy(voices = availableProfiles)
+                    )
+                    voiceController.setVoiceProfile(voice.rate, voice.pitch)
                 }
             }
         }
@@ -293,6 +310,28 @@ class HomeViewModel @JvmOverloads constructor(
                     pendingApprovals = pendingApprovals,
                     memories = memories
                 )
+            }
+        }
+    }
+
+    private fun observeTasks() {
+        val database = db ?: return
+        viewModelScope.launch {
+            database.todoDao().getAll().collect { list ->
+                _todos.value = list
+                _ui.value = _ui.value.copy(todos = list)
+            }
+        }
+        viewModelScope.launch {
+            database.noteDao().getAll().collect { list ->
+                _notes.value = list
+                _ui.value = _ui.value.copy(notes = list)
+            }
+        }
+        viewModelScope.launch {
+            database.reminderDao().getAll().collect { list ->
+                _reminders.value = list
+                _ui.value = _ui.value.copy(reminders = list)
             }
         }
     }
@@ -406,6 +445,7 @@ class HomeViewModel @JvmOverloads constructor(
                 val isOwner = isOwnerSessionAuthenticated()
                 _isOwner.value = isOwner
                 Log.i(TAG, "Submitting text input (isOwner=$isOwner, serviceBound=$isServiceBound)")
+                Log.d("BRAIN_DEBUG", "1. Bắt đầu gọi ask")
                 val reply = withTimeout(15_000L) {
                     brain.ask(
                         UserInput(
@@ -467,6 +507,12 @@ class HomeViewModel @JvmOverloads constructor(
                         state = JarvisState.Error(e.message ?: "Lỗi xử lý tin nhắn")
                     )
                 }
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable + mainDispatcher) {
+                    if (_ui.value.state is JarvisState.Thinking) {
+                        _ui.value = _ui.value.copy(state = JarvisState.Standby)
+                    }
+                }
             }
         }
     }
@@ -494,8 +540,22 @@ class HomeViewModel @JvmOverloads constructor(
         _ui.value = _ui.value.copy(voice = settings)
         viewModelScope.launch {
             settingsRepo?.saveVoiceSettings(settings)
-            voiceController.setVoiceProfile(settings.rate, 1.0f)
+            voiceController.setVoiceProfile(settings.rate, settings.pitch)
         }
+    }
+
+    override fun onVoiceProfileSelected(profileId: String) {
+        applyVoiceProfile(profileId)
+    }
+
+    fun applyVoiceProfile(profileId: String) {
+        val profile = VoiceProfileManager.getAvailableProfiles().find { it.id == profileId } ?: return
+        val newVoiceSettings = _ui.value.voice.copy(
+            voiceId = profile.id,
+            rate = profile.speed,
+            pitch = profile.pitch
+        )
+        onVoiceChange(newVoiceSettings)
     }
 
     override fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {
@@ -762,6 +822,26 @@ class HomeViewModel @JvmOverloads constructor(
                 Log.i(TAG, "Owner voice print deleted")
             } catch (e: Exception) {
                 Log.e(TAG, "Error deleting voice print: ${e.message}", e)
+            }
+        }
+    }
+
+    override fun onCompleteTodo(id: Long) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.todoDao()?.markCompleted(id)
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to complete Todo $id", e)
+            }
+        }
+    }
+
+    override fun onDeleteTodo(id: Long) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.todoDao()?.deleteById(id)
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to delete Todo $id", e)
             }
         }
     }

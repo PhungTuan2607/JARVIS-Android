@@ -30,6 +30,7 @@ class SettingsRepository(private val context: Context) {
         private val VOICE_SPEAK = booleanPreferencesKey("voice_speak")
         private val VOICE_VOLUME = floatPreferencesKey("voice_volume")
         private val VOICE_RATE = floatPreferencesKey("voice_rate")
+        private val VOICE_PITCH = floatPreferencesKey("voice_pitch")
         private val VOICE_ID = stringPreferencesKey("voice_id")
         private val USE_LOCAL_FALLBACK = booleanPreferencesKey("use_local_fallback")
     }
@@ -51,6 +52,7 @@ class SettingsRepository(private val context: Context) {
             speak = prefs[VOICE_SPEAK] ?: true,
             volume = prefs[VOICE_VOLUME] ?: 0.7f,
             rate = prefs[VOICE_RATE] ?: 1.0f,
+            pitch = prefs[VOICE_PITCH] ?: 1.0f,
             voiceId = prefs[VOICE_ID] ?: ""
         )
     }
@@ -82,6 +84,7 @@ class SettingsRepository(private val context: Context) {
             prefs[VOICE_SPEAK] = settings.speak
             prefs[VOICE_VOLUME] = settings.volume
             prefs[VOICE_RATE] = settings.rate
+            prefs[VOICE_PITCH] = settings.pitch
             prefs[VOICE_ID] = settings.voiceId
         }
     }

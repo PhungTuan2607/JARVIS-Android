@@ -44,11 +44,11 @@ class ServiceSttEngine(
 
         Log.d(TAG, "Starting STT listening session from timestamp=$startTimestampMs")
 
-        // 1. Pause AudioPipeline to release microphone hardware for SpeechRecognizer
+        // 1. Release AudioPipeline to free AudioRecord hardware for SpeechRecognizer
         try {
-            audioPipeline.stop()
+            audioPipeline.release()
         } catch (e: Exception) {
-            Log.w(TAG, "Error stopping AudioPipeline prior to STT: ${e.message}")
+            Log.w(TAG, "Error releasing AudioPipeline prior to STT: ${e.message}")
         }
 
         listener.onReady()

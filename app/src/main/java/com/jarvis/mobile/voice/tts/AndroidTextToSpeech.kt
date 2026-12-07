@@ -2,9 +2,12 @@ package com.jarvis.mobile.voice.tts
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.jarvis.mobile.voice.audio.AudioFocusManager
+import com.jarvis.mobile.voice.audio.BluetoothAudioRouter
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -20,6 +23,7 @@ class AndroidTextToSpeech(
 
     private val appContext = context.applicationContext
     private val audioFocusManager = AudioFocusManager(appContext)
+    private val bluetoothAudioRouter = BluetoothAudioRouter(appContext)
     private val voiceProfileManager = VoiceProfileManager(appContext)
 
     private var engine: TextToSpeech? = null
@@ -44,7 +48,7 @@ class AndroidTextToSpeech(
                         result != TextToSpeech.LANG_NOT_SUPPORTED
 
                 val attributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
                 engine?.setAudioAttributes(attributes)
@@ -58,6 +62,7 @@ class AndroidTextToSpeech(
 
                         override fun onDone(utteranceId: String?) {
                             if (utteranceId == lastQueuedUtteranceId) {
+                                bluetoothAudioRouter.restoreNormalRouting()
                                 audioFocusManager.abandonFocus()
                                 this@AndroidTextToSpeech.listener?.onSpeechCompleted()
                             }
@@ -66,12 +71,14 @@ class AndroidTextToSpeech(
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
                             // FIX: Luôn nhả AudioFocus nếu có lỗi, bất kể là câu thứ mấy
+                            bluetoothAudioRouter.restoreNormalRouting()
                             audioFocusManager.abandonFocus()
                             this@AndroidTextToSpeech.listener?.onError("TTS playback failed")
                         }
 
                         override fun onError(utteranceId: String?, errorCode: Int) {
                             // FIX: Tương tự cho hàm onError có errorCode
+                            bluetoothAudioRouter.restoreNormalRouting()
                             audioFocusManager.abandonFocus()
                             this@AndroidTextToSpeech.listener?.onError("TTS error: $errorCode")
                         }
@@ -123,7 +130,16 @@ class AndroidTextToSpeech(
         }
 
         // Request Audio Focus to pause YouTube/TikTok/Spotify before speaking
-        audioFocusManager.requestFocus()
+        audioFocusManager.requestFocus(AudioAttributes.USAGE_MEDIA)
+        bluetoothAudioRouter.routeToBluetoothIfAvailable()
+
+        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val maxVolumeIndex = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxVolumeIndex, 0)
+
+        val ttsParams = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
 
         var lastId: String? = null
         var hasError = false
@@ -136,7 +152,7 @@ class AndroidTextToSpeech(
             val result = engine?.speak(
                 sentence,
                 queueMode,
-                null,
+                ttsParams,
                 utteranceId
             )
 
@@ -148,6 +164,7 @@ class AndroidTextToSpeech(
         lastQueuedUtteranceId = lastId
 
         if (hasError && lastId == null) {
+            bluetoothAudioRouter.restoreNormalRouting()
             audioFocusManager.abandonFocus()
             listener?.onError("Không thể phát giọng nói")
         }
@@ -163,11 +180,13 @@ class AndroidTextToSpeech(
 
     override fun stop() {
         lastQueuedUtteranceId = null
+        bluetoothAudioRouter.restoreNormalRouting()
         audioFocusManager.abandonFocus()
         engine?.stop()
     }
 
     override fun shutdown() {
+        bluetoothAudioRouter.restoreNormalRouting()
         audioFocusManager.abandonFocus()
         engine?.stop()
         engine?.shutdown()

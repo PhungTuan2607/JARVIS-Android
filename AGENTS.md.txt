@@ -1,0 +1,5 @@
+# JARVIS Android - Agent Guidelines
+- **Ngôn ngữ:** Kotlin, Jetpack Compose.
+- **Kiến trúc:** MVVM, Clean Architecture.
+- **Quy tắc:** Không sửa file trong `build/`. Mọi thay đổi DB phải có Migration. Luôn chạy `./gradlew :app:assembleDebug` sau khi sửa code.
+- **Context:** Dự án đang trong giai đoạn Cluster 1.5. Các file quan trọng: `JarvisService.kt`, `ToolExecutor.kt`, `HomeViewModel.kt`.

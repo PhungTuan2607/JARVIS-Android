@@ -40,6 +40,8 @@ class VoiceProfileManager(
             pitch = 1.0f,
             isDefault = false
         )
+
+        fun getAvailableProfiles(): List<VoiceProfileEntity> = listOf(BUTLER_MALE, NIGHT_MODE, ALERT_MODE)
     }
 
     private fun safeLog(msg: String) {

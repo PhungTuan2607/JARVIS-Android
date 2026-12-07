@@ -17,6 +17,15 @@ val localProperties = Properties().apply {
     }
 }
 
+val tavilyApiKey = localProperties.getProperty(
+    "TAVILY_API_KEY",
+    ""
+)
+
+val escapedTavilyApiKey = tavilyApiKey
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 val geminiApiKey = localProperties.getProperty(
     "GEMINI_API_KEY",
     ""
@@ -71,6 +80,12 @@ android {
 
         testInstrumentationRunner =
             "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField(
+            "String",
+            "TAVILY_API_KEY",
+            "\"$escapedTavilyApiKey\""
+        )
 
         buildConfigField(
             "String",
@@ -170,6 +185,7 @@ ksp {
 
 dependencies {
     implementation("com.llamatik:core:2.5.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     val composeBom =
         platform("androidx.compose:compose-bom:2024.12.01")
 

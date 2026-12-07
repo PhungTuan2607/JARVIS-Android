@@ -35,7 +35,7 @@ data class BackupData(
 object BackupSerializer {
 
     const val CURRENT_BACKUP_FORMAT = 3
-    const val CURRENT_ROOM_SCHEMA_VERSION = 8
+    const val CURRENT_ROOM_SCHEMA_VERSION = 10
 
     fun serialize(backupData: BackupData, includeLogs: Boolean = false): String {
         val root = JSONObject()

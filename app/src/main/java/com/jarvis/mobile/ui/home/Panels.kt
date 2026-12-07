@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +38,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -46,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -196,10 +202,12 @@ internal fun WakePanel(s: WakeSettings, onChange: (WakeSettings) -> Unit) {
 
 // ---------- Giọng JARVIS (H4) ----------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VoicePanel(
     s: VoiceSettings,
     onChange: (VoiceSettings) -> Unit,
+    onVoiceProfileSelected: (String) -> Unit = {},
     onAddVocabulary: (term: String, spokenForms: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> },
     onEnrollOwnerVoice: (onResult: (String) -> Unit) -> Unit = {},
     onCancelOwnerEnrollment: () -> Unit = {},
@@ -224,20 +232,34 @@ internal fun VoicePanel(
         PanelCard { Spacer(Modifier.height(4.dp)); JarvisSlider(s.volume, { onChange(s.copy(volume = it)) }); Spacer(Modifier.height(6.dp)) }
         SectionLabel("TỐC ĐỘ ĐỌC", String.format(Locale.US, "%.1f×", s.rate))
         PanelCard { Spacer(Modifier.height(4.dp)); JarvisSlider(s.rate, { onChange(s.copy(rate = (it * 10).roundToInt() / 10f)) }, 0.5f..2f); Spacer(Modifier.height(6.dp)) }
+        SectionLabel("CAO ĐỘ (PITCH)", String.format(Locale.US, "%.1f×", s.pitch))
+        PanelCard { Spacer(Modifier.height(4.dp)); JarvisSlider(s.pitch, { onChange(s.copy(pitch = (it * 10).roundToInt() / 10f)) }, 0.5f..2f); Spacer(Modifier.height(6.dp)) }
         if (s.voices.isNotEmpty()) {
-            SectionLabel("GIỌNG")
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("GIỌNG (VOICE PROFILE)")
+            FlowRow(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 s.voices.forEach { v ->
                     val on = v.id == s.voiceId
                     Box(
                         Modifier
-                            .height(34.dp)
                             .background(if (on) JC.ChipOn else Color.Transparent, RoundedCornerShape(17.dp))
                             .border(1.dp, if (on) JC.Blue else JC.Line, RoundedCornerShape(17.dp))
-                            .clickable { onChange(s.copy(voiceId = v.id)) }
-                            .padding(horizontal = 14.dp),
+                            .clickable {
+                                onVoiceProfileSelected(v.id)
+                            }
+                            .padding(vertical = 8.dp, horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
-                    ) { Text(v.label, color = if (on) JC.TextMain else JC.BlueLight, fontSize = 13.sp) }
+                    ) {
+                        Text(
+                            v.label,
+                            color = if (on) JC.TextMain else JC.BlueLight,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }
@@ -385,19 +407,61 @@ internal fun NewChatPanel(current: SessionSummary?, messageCount: Int, onNew: ()
 
 // ---------- Bàn phím (H5) ----------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun KeyboardPanel(messages: List<ChatMessage>, state: JarvisState, onSend: (String) -> Unit) {
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val sendEnabled = text.isNotBlank() && state !is JarvisState.Thinking && state !is JarvisState.Speaking
     val send = { if (sendEnabled) text.trim().takeIf { it.isNotEmpty() }?.let { onSend(it); text = "" } }
+    val quickPrompts = remember {
+        listOf(
+            "Thời tiết hôm nay thế nào?",
+            "Đặt báo thức 7h sáng mai",
+            "Thêm việc cần làm: Mua sữa",
+            "Giá vàng hôm nay",
+        )
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
             reverseLayout = true,
         ) {
             items(messages.asReversed(), key = { it.id }) { ChatBubbleStatic(it) }
+        }
+        if (messages.isEmpty()) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                quickPrompts.forEach { prompt ->
+                    SuggestionChip(
+                        onClick = {
+                            text = prompt
+                            runCatching { focus.requestFocus() }
+                        },
+                        label = {
+                            Text(
+                                text = prompt,
+                                color = JC.BlueLight,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        shape = RoundedCornerShape(17.dp),
+                        colors = SuggestionChipDefaults.suggestionChipColors(
+                            containerColor = JC.Bg,
+                        ),
+                        border = SuggestionChipDefaults.suggestionChipBorder(
+                            enabled = true,
+                            borderColor = JC.Line,
+                        ),
+                    )
+                }
+            }
         }
         RowDivider()
         Row(

@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,7 +35,14 @@ class LocalQwenLlmProvider(
 
     override suspend fun generate(prompt: String, tools: List<ToolDef>): LlmResult {
         return withContext(Dispatchers.IO) {
-            mutex.withLock {
+            val acquired = withTimeoutOrNull(2000L) {
+                mutex.lock()
+                true
+            } ?: false
+            if (!acquired) {
+                return@withContext LlmResult(text = "Hệ thống đang bận xử lý câu trước, ngài vui lòng đợi trong giây lát.")
+            }
+            try {
                 loadIfNeeded()
                 unloadJob?.cancel()
                 val toolJson = JSONArray().apply {
@@ -60,9 +68,22 @@ TOOLS: $toolJson"""
                 val templated = LlamaBridge.applyChatTemplate(messages, true)
                     ?: "<|im_start|>system\n$systemPrompt<|im_end|>\n" +
                         "<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n"
-                val output = LlamaBridge.generate(templated)
+                val generationStartedAt = System.currentTimeMillis()
+                Log.d("BRAIN_DEBUG", "3. Chuyển sang Local LLM")
+                val output = withTimeoutOrNull(20_000L) {
+                    LlamaBridge.generate(templated)
+                }
+                if (output == null) {
+                    Log.w(TAG, "Local LLM generation timed out after 20000ms")
+                    scheduleUnload()
+                    return@withContext LlmResult(text = "Mô hình ngôn ngữ cục bộ đang phản hồi chậm, ngài có thể thử lại sau.")
+                }
+                val generationDurationMs = System.currentTimeMillis() - generationStartedAt
+                Log.i(TIMING_TAG, "Prefill + Generate took $generationDurationMs ms")
                 scheduleUnload()
                 parseOutput(output, tools)
+            } finally {
+                mutex.unlock()
             }
         }
     }
@@ -92,14 +113,14 @@ TOOLS: $toolJson"""
         check(modelFile.isFile && modelFile.length() > 0L) { "Qwen model asset unavailable" }
         LlamaBridge.updateGenerateParams(
             temperature = 0.4f,
-            maxTokens = 512,
+            maxTokens = 128,
             topP = 0.9f,
             topK = 40,
             repeatPenalty = 1.1f,
             contextLength = CONTEXT_LENGTH,
             numThreads = THREAD_COUNT,
             useMmap = true,
-            flashAttention = false,
+            flashAttention = true,
             batchSize = 256,
             gpuLayers = 0
         )
@@ -155,8 +176,9 @@ TOOLS: $toolJson"""
     companion object {
         const val MODEL_ASSET = "models/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
         private const val TAG = "LocalQwenProvider"
-        private const val CONTEXT_LENGTH = 4096
-        private const val THREAD_COUNT = 4
+        private const val TIMING_TAG = "LocalLLM_Timing"
+        private const val CONTEXT_LENGTH = 2048
+        private val THREAD_COUNT = (Runtime.getRuntime().availableProcessors() - 2).coerceAtLeast(1)
         private const val IDLE_UNLOAD_MS = 5 * 60 * 1000L
 
         @Volatile private var sharedInstance: LocalQwenLlmProvider? = null

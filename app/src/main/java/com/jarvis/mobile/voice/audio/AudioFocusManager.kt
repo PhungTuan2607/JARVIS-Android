@@ -36,16 +36,16 @@ class AudioFocusManager(context: Context) {
         }
     }
 
-    fun requestFocus(): Boolean {
+    fun requestFocus(usage: Int = AudioAttributes.USAGE_ASSISTANT): Boolean {
         if (hasFocus) return true
 
         val attributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setUsage(usage)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
         val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                 .setAudioAttributes(attributes)
                 .setAcceptsDelayedFocusGain(false)
                 .setWillPauseWhenDucked(true)
@@ -58,7 +58,7 @@ class AudioFocusManager(context: Context) {
             audioManager.requestAudioFocus(
                 focusChangeListener,
                 AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
             )
         }
 

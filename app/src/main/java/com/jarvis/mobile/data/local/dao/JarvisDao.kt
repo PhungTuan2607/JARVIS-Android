@@ -15,6 +15,7 @@ import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VocabularyEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TodoDao {
@@ -25,7 +26,7 @@ interface TodoDao {
     suspend fun getPending(): List<TodoEntity>
 
     @Query("SELECT * FROM todos ORDER BY createdAt DESC")
-    suspend fun getAll(): List<TodoEntity>
+    fun getAll(): Flow<List<TodoEntity>>
 
     @Query("UPDATE todos SET isCompleted = 1 WHERE id = :id")
     suspend fun markCompleted(id: Long): Int
@@ -46,7 +47,7 @@ interface NoteDao {
     suspend fun insert(note: NoteEntity): Long
 
     @Query("SELECT * FROM notes ORDER BY createdAt DESC")
-    suspend fun getAll(): List<NoteEntity>
+    fun getAll(): Flow<List<NoteEntity>>
 
     @Query("DELETE FROM notes")
     suspend fun clearAll()
@@ -202,7 +203,7 @@ interface ReminderDao {
     suspend fun getPending(): List<ReminderEntity>
 
     @Query("SELECT * FROM reminders ORDER BY targetEpochMillis DESC")
-    suspend fun getAll(): List<ReminderEntity>
+    fun getAll(): Flow<List<ReminderEntity>>
 
     @Query("UPDATE reminders SET isCompleted = 1 WHERE id = :id")
     suspend fun markCompleted(id: Long)

@@ -17,5 +17,7 @@ data class UserInput(
 data class BrainReply(
     val text: String,
     val executedTools: List<String> = emptyList(),
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val requiresConfirmation: Boolean = false,
+    val pendingActionName: String? = null
 )

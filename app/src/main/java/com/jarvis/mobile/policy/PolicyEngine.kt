@@ -22,6 +22,7 @@ class PolicyEngine {
 
     companion object {
         private val TOOL_RISK_MAP = mapOf(
+            "web_search" to RiskLevel.LEVEL_0_VIEW,
             "get_weather" to RiskLevel.LEVEL_0_VIEW,
             "get_current_time" to RiskLevel.LEVEL_0_VIEW,
             "get_current_location" to RiskLevel.LEVEL_0_VIEW,
@@ -42,8 +43,13 @@ class PolicyEngine {
             "set_alarm" to RiskLevel.LEVEL_1_MILD,
             "toggle_flashlight" to RiskLevel.LEVEL_1_MILD,
             "set_voice" to RiskLevel.LEVEL_1_MILD,
+            "find_contact" to RiskLevel.LEVEL_1_MILD,
+            "get_events" to RiskLevel.LEVEL_1_MILD,
             "forget_memory" to RiskLevel.LEVEL_2_SENSITIVE,
-            "delete_todo" to RiskLevel.LEVEL_2_SENSITIVE
+            "delete_todo" to RiskLevel.LEVEL_2_SENSITIVE,
+            "place_call" to RiskLevel.LEVEL_2_SENSITIVE,
+            "create_event" to RiskLevel.LEVEL_2_SENSITIVE,
+            "delete_calendar_event" to RiskLevel.LEVEL_2_SENSITIVE
         )
 
         private val PERSONAL_DATA_TOOLS = setOf(
