@@ -1,5 +1,4 @@
-
-package com.jarvis.mobile.brain
+package com.jarvis.mobile.domain.brain
 
 import com.jarvis.mobile.domain.model.BrainReply
 import com.jarvis.mobile.domain.model.UserInput

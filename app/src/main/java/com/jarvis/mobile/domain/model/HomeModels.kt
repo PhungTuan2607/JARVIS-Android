@@ -1,10 +1,9 @@
-package com.jarvis.mobile.ui.home
+package com.jarvis.mobile.domain.model
 
 import com.jarvis.mobile.data.local.entity.MemoryEntity
 import com.jarvis.mobile.data.local.entity.NoteEntity
 import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
-import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.voice.service.JarvisState
 
 /** Một đoạn chat (session) trong Nhật ký. */

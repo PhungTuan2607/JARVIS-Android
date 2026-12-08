@@ -19,7 +19,7 @@ import kotlinx.coroutines.withContext
 class ServiceSttEngine(
     private val context: Context,
     private val maxUtteranceDurationMs: Long = 15000L,
-    private val speechToTextFallback: SpeechToTextEngine = AndroidSpeechToText(context)
+    private val speechToTextFallback: SttEngine = AndroidSpeechToText(context)
 ) : SttEngine {
 
     companion object {
@@ -54,7 +54,7 @@ class ServiceSttEngine(
         listener.onReady()
 
         // 2. Delegate recognition session to SpeechRecognizer
-        speechToTextFallback.startListening(object : SpeechToTextEngine.Listener {
+        speechToTextFallback.startListening(object : SttEngine.Listener {
             override fun onReady() {
                 listener.onReady()
             }

@@ -18,5 +18,7 @@ data class MemoryEntity(
     val tier: String = "archive",      // core | archive
     val importance: Float = 0.5f,      // 0.0 .. 1.0
     val supersededBy: String = "",     // Pointer to superseding memory key if updated
+    val provenance: String = "user_stated",
+    val provenanceDetail: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 )

@@ -5,7 +5,7 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.jarvis.mobile.data.local.JarvisDatabase
-import com.jarvis.mobile.data.repository.ChatRepository
+import com.jarvis.mobile.data.repository.ChatRepositoryImpl
 
 class CleanupWorker(
     appContext: Context,
@@ -19,7 +19,7 @@ class CleanupWorker(
     override suspend fun doWork(): Result {
         return try {
             val db = JarvisDatabase.getInstance(applicationContext)
-            val chatRepo = ChatRepository(db)
+            val chatRepo = ChatRepositoryImpl(db)
             val (deletedSessions, deletedQuickCalls) = chatRepo.cleanupExpiredData()
             Log.i(TAG, "Cleanup completed: $deletedSessions sessions removed, $deletedQuickCalls quick calls removed.")
             Result.success()

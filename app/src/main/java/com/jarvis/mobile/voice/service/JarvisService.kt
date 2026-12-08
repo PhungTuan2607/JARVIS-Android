@@ -29,18 +29,21 @@ import java.util.Locale
 import androidx.core.app.NotificationCompat
 import androidx.media.session.MediaButtonReceiver
 import com.jarvis.mobile.BuildConfig
-import com.jarvis.mobile.MainActivity
-import com.jarvis.mobile.brain.Brain
+import com.jarvis.mobile.core.navigation.LauncherIntentFactory
 import com.jarvis.mobile.brain.LocalBrain
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.security.DatabaseCorruptedException
 import com.jarvis.mobile.data.local.entity.LogEntity
-import com.jarvis.mobile.data.repository.ChatRepository
-import com.jarvis.mobile.data.repository.SettingsRepository
+import com.jarvis.mobile.data.repository.ChatRepositoryImpl
+import com.jarvis.mobile.data.repository.MemoryRepositoryImpl
+import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
+import com.jarvis.mobile.data.repository.UsageRepositoryImpl
 import com.jarvis.mobile.data.security.SpeakerCipher
+import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.domain.model.UserInput
+import com.jarvis.mobile.domain.repository.ChatRepository
 import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.voice.audio.AudioFocusManager
@@ -308,9 +311,11 @@ class JarvisService : Service() {
             model = BuildConfig.GEMINI_MODEL,
             thinkingLevel = BuildConfig.GEMINI_THINKING_LEVEL,
             toolExecutor = executor,
-            settingsRepository = SettingsRepository(this)
+            settingsRepository = SettingsRepositoryImpl(this),
+            memoryRepository = db?.let { MemoryRepositoryImpl(it) },
+            usageRepository = db?.let { UsageRepositoryImpl(it) }
         )
-        chatRepo = db?.let { ChatRepository(it, brain) }
+        chatRepo = db?.let { ChatRepositoryImpl(it) }
 
         val speakersDb = SpeakersDatabase.getInstance(this)
         val cipher = SpeakerCipher()
@@ -1284,9 +1289,7 @@ class JarvisService : Service() {
     }
 
     private fun buildNotification(state: JarvisState): Notification {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
+        val intent = LauncherIntentFactory.createOpenAppIntent(this)
         val pendingIntent = PendingIntent.getActivity(
             this,
             0,
@@ -1312,6 +1315,9 @@ class JarvisService : Service() {
             is JarvisState.Speaking -> "Đang trả lời..."
             is JarvisState.Muted -> "Tạm dừng thu âm (MUTED)"
             is JarvisState.Error -> "Lỗi: ${state.message}"
+            is JarvisState.Offline -> "Mất kết nối mạng (OFFLINE)"
+            is JarvisState.LocalOnly -> "Đang dùng Local LLM"
+            is JarvisState.WaitingApproval -> "Đang chờ duyệt lệnh"
         }
 
         val muteActionTitle = if (state is JarvisState.Muted) "Bật lại / Unmute" else "Tắt / Mute"

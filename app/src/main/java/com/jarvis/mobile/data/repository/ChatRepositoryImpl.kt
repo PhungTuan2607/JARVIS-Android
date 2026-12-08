@@ -1,6 +1,6 @@
 package com.jarvis.mobile.data.repository
 
-import com.jarvis.mobile.brain.Brain
+import android.util.Log
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.entity.ChatMessageEntity
 import com.jarvis.mobile.data.local.entity.MemoryEntity
@@ -8,31 +8,26 @@ import com.jarvis.mobile.data.local.entity.MemoryEventEntity
 import com.jarvis.mobile.data.local.entity.QuickCallEntity
 import com.jarvis.mobile.data.local.entity.SessionEntity
 import com.jarvis.mobile.domain.model.ChatMessage
-import com.jarvis.mobile.domain.model.UserInput
-import com.jarvis.mobile.ui.home.QuickCall
-import com.jarvis.mobile.ui.home.SessionPreview
-import com.jarvis.mobile.ui.home.SessionSummary
+import com.jarvis.mobile.domain.model.QuickCall
+import com.jarvis.mobile.domain.model.SessionPreview
+import com.jarvis.mobile.domain.model.SessionSummary
+import com.jarvis.mobile.domain.repository.ChatRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class ChatRepository(
-    private val db: JarvisDatabase,
-    private var brain: Brain? = null
-) {
+class ChatRepositoryImpl(
+    private val db: JarvisDatabase
+) : ChatRepository {
     companion object {
-        const val SESSION_INACTIVITY_MS = 30L * 60 * 1000 // 30 minutes
-        const val THIRTY_DAYS_MS = 30L * 24 * 60 * 60 * 1000 // 30 days
-        const val TWENTY_FOUR_HOURS_MS = 24L * 60 * 60 * 1000 // 24 hours
+        const val SESSION_INACTIVITY_MS = ChatRepository.SESSION_INACTIVITY_MS
+        const val THIRTY_DAYS_MS = ChatRepository.THIRTY_DAYS_MS
+        const val TWENTY_FOUR_HOURS_MS = ChatRepository.TWENTY_FOUR_HOURS_MS
     }
 
     @Volatile
     private var activeSessionId: Long? = null
 
-    fun setBrain(brain: Brain) {
-        this.brain = brain
-    }
-
-    suspend fun getOrCreateActiveSession(now: Long = System.currentTimeMillis()): SessionEntity = withContext(Dispatchers.IO) {
+    override suspend fun getOrCreateActiveSession(now: Long): SessionEntity = withContext(Dispatchers.IO) {
         activeSessionId?.let { id ->
             val existing = db.chatDao().getSessionById(id)
             if (existing != null && (now - existing.lastAt) < SESSION_INACTIVITY_MS) {
@@ -62,7 +57,7 @@ class ChatRepository(
         created
     }
 
-    suspend fun startNewSession(): SessionSummary = withContext(Dispatchers.IO) {
+    override suspend fun startNewSession(): SessionSummary = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val newSession = SessionEntity(
             title = "Đoạn chat mới",
@@ -85,11 +80,11 @@ class ChatRepository(
         )
     }
 
-    suspend fun addMessageOrQuickCall(
+    override suspend fun addMessageOrQuickCall(
         question: String,
         answer: String,
         isForeground: Boolean,
-        now: Long = System.currentTimeMillis()
+        now: Long
     ) = withContext(Dispatchers.IO) {
         if (!isForeground) {
             // Wake word in background -> quick_calls table
@@ -123,38 +118,20 @@ class ChatRepository(
             )
         )
 
-        val count = db.chatDao().getMessageCountForSession(sessionId)
         var newTitle = session.title
-        var titleGen = session.titleGenerated
-
-        if (!titleGen) {
-            if (count >= 4 && brain != null) {
-                try {
-                    val prompt = "Hãy tóm tắt chủ đề chính của câu hỏi sau thành một tiêu đề ngắn dưới 6 từ bằng tiếng Việt. Không dùng dấu ngoặc hay ký tự đặc biệt: \"$question\""
-                    val reply = brain?.ask(UserInput(text = prompt))
-                    val generated = reply?.text?.trim()?.removeSurrounding("\"")
-                    if (!generated.isNullOrBlank() && generated.length <= 40) {
-                        newTitle = generated
-                        titleGen = true
-                    }
-                } catch (_: Exception) {
-                    newTitle = if (question.length > 25) question.take(25) + "..." else question
-                }
-            } else {
-                newTitle = if (question.length > 25) question.take(25) + "..." else question
-            }
+        if (!session.titleGenerated) {
+            newTitle = if (question.length > 25) question.take(25) + "..." else question
         }
 
         val updatedSession = session.copy(
             title = newTitle,
             lastAt = now + 1,
-            expiresAt = (now + 1) + THIRTY_DAYS_MS,
-            titleGenerated = titleGen
+            expiresAt = (now + 1) + THIRTY_DAYS_MS
         )
         db.chatDao().updateSession(updatedSession)
     }
 
-    suspend fun getActiveSessionMessages(): List<ChatMessage> = withContext(Dispatchers.IO) {
+    override suspend fun getActiveSessionMessages(): List<ChatMessage> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val session = getOrCreateActiveSession(now)
         val entities = db.chatDao().getMessagesForSession(session.id)
@@ -168,7 +145,7 @@ class ChatRepository(
         }
     }
 
-    suspend fun getAllSessions(searchQuery: String = ""): List<SessionSummary> = withContext(Dispatchers.IO) {
+    override suspend fun getAllSessions(searchQuery: String): List<SessionSummary> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val currentSession = getOrCreateActiveSession(now)
         val entities = if (searchQuery.isBlank()) {
@@ -198,14 +175,14 @@ class ChatRepository(
         }
     }
 
-    suspend fun getRecentQuickCalls(): List<QuickCall> = withContext(Dispatchers.IO) {
+    override suspend fun getRecentQuickCalls(): List<QuickCall> = withContext(Dispatchers.IO) {
         val entities = db.chatDao().getRecentQuickCalls()
         entities.map {
             QuickCall(id = it.id, question = it.question, answer = it.answer, at = it.at)
         }
     }
 
-    suspend fun getSessionPreview(sessionId: Long): SessionPreview? = withContext(Dispatchers.IO) {
+    override suspend fun getSessionPreview(sessionId: Long): SessionPreview? = withContext(Dispatchers.IO) {
         val session = db.chatDao().getSessionById(sessionId) ?: return@withContext null
         val count = db.chatDao().getMessageCountForSession(sessionId)
         val lastMsg = db.chatDao().getLastMessageForSession(sessionId)
@@ -232,7 +209,7 @@ class ChatRepository(
         SessionPreview(session = summary, messages = messages)
     }
 
-    suspend fun resumeSession(sessionId: Long): List<ChatMessage> = withContext(Dispatchers.IO) {
+    override suspend fun resumeSession(sessionId: Long): List<ChatMessage> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val session = db.chatDao().getSessionById(sessionId) ?: return@withContext emptyList()
         val updated = session.copy(
@@ -248,7 +225,7 @@ class ChatRepository(
         }
     }
 
-    suspend fun renameSession(sessionId: Long, newTitle: String) = withContext(Dispatchers.IO) {
+    override suspend fun renameSession(sessionId: Long, newTitle: String) = withContext(Dispatchers.IO) {
         val session = db.chatDao().getSessionById(sessionId) ?: return@withContext
         val updated = session.copy(
             title = newTitle.trim(),
@@ -257,20 +234,24 @@ class ChatRepository(
         db.chatDao().updateSession(updated)
     }
 
-    suspend fun deleteSession(sessionId: Long) = withContext(Dispatchers.IO) {
+    override suspend fun deleteSession(sessionId: Long) = withContext(Dispatchers.IO) {
         db.chatDao().deleteSession(sessionId)
         if (activeSessionId == sessionId) {
             activeSessionId = null
         }
     }
 
-    suspend fun cleanupExpiredData(now: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
+    override suspend fun cleanupExpiredData(now: Long) = withContext(Dispatchers.IO) {
+        val thirtyDaysAgo = now - (30L * 24 * 60 * 60 * 1000L)
         val deletedSessions = db.chatDao().deleteExpiredSessions(now)
         val deletedQuickCalls = db.chatDao().deleteOldQuickCalls(now - TWENTY_FOUR_HOURS_MS)
+        val deletedMessages = db.chatDao().deleteOldMessages(thirtyDaysAgo)
+        val deletedLogs = db.logDao().deleteOldLogs(thirtyDaysAgo)
+        Log.i("ChatRepository", "Cleanup: $deletedSessions sessions, $deletedQuickCalls quick calls, $deletedMessages messages, $deletedLogs logs removed.")
         deletedSessions to deletedQuickCalls
     }
 
-    suspend fun updateMemory(key: String, newValue: String, type: String = "fact", source: String = "user_stated") = withContext(Dispatchers.IO) {
+    override suspend fun updateMemory(key: String, newValue: String, type: String, source: String) = withContext(Dispatchers.IO) {
         val existing = db.memoryDao().getByKey(key)
         db.memoryEventDao().insert(
             MemoryEventEntity(
@@ -285,12 +266,13 @@ class ChatRepository(
                 value = newValue,
                 type = type,
                 source = source,
+                provenance = if (source == "inferred") "inferred" else "user_stated",
                 updatedAt = System.currentTimeMillis()
             )
         )
     }
 
-    suspend fun deleteMemory(key: String, reason: String = "Xóa từ giao diện quản lý trí nhớ") = withContext(Dispatchers.IO) {
+    override suspend fun deleteMemory(key: String, reason: String) = withContext(Dispatchers.IO) {
         db.memoryEventDao().insert(
             MemoryEventEntity(
                 memoryKey = key,

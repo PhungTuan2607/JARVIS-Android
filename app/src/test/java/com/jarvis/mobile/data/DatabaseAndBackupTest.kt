@@ -72,6 +72,41 @@ class DatabaseAndBackupTest {
     }
 
     @Test
+    fun backupSerializerPreservesMemoryProvenanceAndDefaultsOldBackups() {
+        val webMemory = MemoryEntity(
+            key = "web_fact",
+            value = "Information from web",
+            provenance = "web",
+            provenanceDetail = "https://example.com/info"
+        )
+        val originalData = BackupData(memories = listOf(webMemory))
+        val json = BackupSerializer.serialize(originalData)
+        val (error, deserialized) = BackupSerializer.deserialize(json)
+
+        assertNull(error)
+        assertNotNull(deserialized)
+        assertEquals("web", deserialized!!.memories!![0].provenance)
+        assertEquals("https://example.com/info", deserialized.memories!![0].provenanceDetail)
+
+        // Legacy format / version 10 backup without provenance
+        val oldBackupJson = """
+            {
+              "backupFormat": 3,
+              "roomSchemaVersion": 10,
+              "exportedAt": "2026-11-25T20:00:00Z",
+              "data": {
+                "memories": [{"key": "legacyKey", "value": "legacyVal", "updatedAt": 6000}]
+              }
+            }
+        """.trimIndent()
+        val (oldError, oldDeserialized) = BackupSerializer.deserialize(oldBackupJson)
+        assertNull(oldError)
+        assertNotNull(oldDeserialized)
+        assertEquals("user_stated", oldDeserialized!!.memories!![0].provenance)
+        assertEquals("", oldDeserialized.memories!![0].provenanceDetail)
+    }
+
+    @Test
     fun policyEngineEvaluatesConfirmationsCorrectly() {
         val engine = PolicyEngine()
 

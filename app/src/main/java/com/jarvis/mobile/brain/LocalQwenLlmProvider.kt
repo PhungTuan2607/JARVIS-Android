@@ -2,6 +2,11 @@ package com.jarvis.mobile.brain
 
 import android.content.Context
 import android.util.Log
+import com.jarvis.mobile.domain.brain.LlmProvider
+import com.jarvis.mobile.domain.brain.LlmResult
+import com.jarvis.mobile.domain.brain.LlmToolCall
+import com.jarvis.mobile.domain.brain.ModelTier
+import com.jarvis.mobile.domain.brain.ToolDef
 import com.llamatik.core.platform.LlamaBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +30,8 @@ class LocalQwenLlmProvider(
     private val modelAsset: String = MODEL_ASSET,
     private val idleUnloadMs: Long = IDLE_UNLOAD_MS
 ) : LlmProvider {
+    override val id: String = "local-qwen"
+    override val tier: ModelTier = ModelTier.LOCAL
     private val appContext = context.applicationContext
     private val mutex = Mutex()
     private val loaded = AtomicBoolean(false)

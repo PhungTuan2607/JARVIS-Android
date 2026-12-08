@@ -12,7 +12,6 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jarvis.mobile.BuildConfig
-import com.jarvis.mobile.brain.Brain
 import com.jarvis.mobile.brain.LocalBrain
 import com.jarvis.mobile.data.backup.BackupManager
 import com.jarvis.mobile.data.backup.BackupResult
@@ -24,21 +23,26 @@ import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
-import com.jarvis.mobile.data.repository.ChatRepository
-import com.jarvis.mobile.data.repository.SettingsRepository
+import com.jarvis.mobile.data.repository.ChatRepositoryImpl
+import com.jarvis.mobile.data.repository.MemoryRepositoryImpl
+import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
+import com.jarvis.mobile.data.repository.UsageRepositoryImpl
+import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.data.security.SpeakerCipher
 import com.jarvis.mobile.data.security.DatabaseCorruptedException
+import com.jarvis.mobile.domain.model.ApprovalItem
+import com.jarvis.mobile.domain.model.GeminiUsage
+import com.jarvis.mobile.domain.model.HomeActions
+import com.jarvis.mobile.domain.model.HomeUiState
+import com.jarvis.mobile.domain.model.SessionPreview
+import com.jarvis.mobile.domain.model.ToolLogItem
 import com.jarvis.mobile.domain.model.UserInput
+import com.jarvis.mobile.domain.model.VoiceOption
+import com.jarvis.mobile.domain.model.VoiceSettings
+import com.jarvis.mobile.domain.model.WakeSettings
+import com.jarvis.mobile.domain.repository.ChatRepository
+import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.tools.ToolExecutor
-import com.jarvis.mobile.ui.home.ApprovalItem
-import com.jarvis.mobile.ui.home.GeminiUsage
-import com.jarvis.mobile.ui.home.HomeActions
-import com.jarvis.mobile.ui.home.HomeUiState
-import com.jarvis.mobile.ui.home.SessionPreview
-import com.jarvis.mobile.ui.home.ToolLogItem
-import com.jarvis.mobile.ui.home.VoiceOption
-import com.jarvis.mobile.ui.home.VoiceSettings
-import com.jarvis.mobile.ui.home.WakeSettings
 import com.jarvis.mobile.voice.VoiceManager
 import com.jarvis.mobile.voice.model.VoiceState
 import com.jarvis.mobile.voice.model.VoiceStatus
@@ -112,8 +116,10 @@ class HomeViewModel @JvmOverloads constructor(
         Log.e(TAG, "Database initialization failed", e)
         null
     }
-    private val chatRepo = chatRepoOverride ?: db?.let { ChatRepository(it) }
-    private val settingsRepo = try { SettingsRepository(application) } catch (_: Exception) { null }
+    private val chatRepo: ChatRepository? = chatRepoOverride ?: db?.let { ChatRepositoryImpl(it) }
+    private val settingsRepo: SettingsRepository? = try { SettingsRepositoryImpl(application) } catch (_: Exception) { null }
+    private val memoryRepo = db?.let { MemoryRepositoryImpl(it) }
+    private val usageRepo = db?.let { UsageRepositoryImpl(it) }
 
     private val toolExecutor = toolExecutorOverride ?: ToolExecutor(
         db = db,
@@ -125,7 +131,9 @@ class HomeViewModel @JvmOverloads constructor(
         model = BuildConfig.GEMINI_MODEL,
         thinkingLevel = BuildConfig.GEMINI_THINKING_LEVEL,
         toolExecutor = toolExecutor,
-        settingsRepository = settingsRepo
+        settingsRepository = settingsRepo,
+        memoryRepository = memoryRepo,
+        usageRepository = usageRepo
     )
 
     private val voiceController: JarvisVoiceController =
@@ -201,7 +209,6 @@ class HomeViewModel @JvmOverloads constructor(
         if (databaseInitializationFailed) {
             _ui.value = _ui.value.copy(state = JarvisState.Error(databaseInitializationError))
         }
-        chatRepo?.setBrain(brain)
         voiceController.initialize()
         observeSettings()
         loadInitialData()
@@ -469,6 +476,22 @@ class HomeViewModel @JvmOverloads constructor(
                     isForeground = true
                 )
 
+                val activeSession = chatRepo?.getOrCreateActiveSession()
+                if (activeSession != null && !activeSession.titleGenerated) {
+                    val msgCount = chatRepo.getActiveSessionMessages().size
+                    if (msgCount >= 4) {
+                        try {
+                            val titlePrompt = "Hãy tóm tắt chủ đề chính của câu hỏi sau thành một tiêu đề ngắn dưới 6 từ bằng tiếng Việt. Không dùng dấu ngoặc hay ký tự đặc biệt: \"$clean\""
+                            val titleReply = brain.ask(UserInput(text = titlePrompt))
+                            val generatedTitle = titleReply.text.trim().removeSurrounding("\"")
+                            if (generatedTitle.isNotBlank() && generatedTitle.length <= 40) {
+                                chatRepo.renameSession(activeSession.id, generatedTitle)
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+
                 val updatedMessages = chatRepo?.getActiveSessionMessages() ?: emptyList()
                 val updatedSessions = chatRepo?.getAllSessions(_ui.value.searchQuery) ?: emptyList()
                 val currentSummary = updatedSessions.firstOrNull { it.isCurrent }
@@ -479,9 +502,17 @@ class HomeViewModel @JvmOverloads constructor(
                     ApprovalItem(it.id, it.toolName, it.details, it.createdAt, it.expiresAt)
                 } ?: emptyList()
 
+                val targetState = when {
+                    reply.requiresConfirmation -> JarvisState.WaitingApproval(reply.pendingActionName.orEmpty(), replyText)
+                    reply.isError && (replyText.contains("kết nối") || replyText.contains("Offline") || replyText.contains("mạng")) -> JarvisState.Offline
+                    reply.isError -> JarvisState.Error(replyText)
+                    replyText.contains("bộ não dự phòng") || replyText.contains("Local LLM") -> JarvisState.LocalOnly(replyText)
+                    else -> JarvisState.Speaking(replyText)
+                }
+
                 withContext(mainDispatcher) {
                     _ui.value = _ui.value.copy(
-                        state = if (reply.isError) JarvisState.Error(replyText) else JarvisState.Speaking(replyText),
+                        state = targetState,
                         messages = updatedMessages,
                         sessions = updatedSessions,
                         currentSession = currentSummary,

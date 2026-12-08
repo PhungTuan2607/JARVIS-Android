@@ -3,11 +3,11 @@ package com.jarvis.mobile.voice
 
 import com.jarvis.mobile.voice.model.VoiceState
 import com.jarvis.mobile.voice.model.VoiceStatus
-import com.jarvis.mobile.voice.stt.SpeechToTextEngine
+import com.jarvis.mobile.voice.stt.SttEngine
 import com.jarvis.mobile.voice.tts.TextToSpeechEngine
 
 class VoiceManager(
-    private val stt: SpeechToTextEngine,
+    private val stt: SttEngine,
     private val tts: TextToSpeechEngine,
     private val onStateChanged: (VoiceState) -> Unit,
     private val onTextRecognized: (String) -> Unit,
@@ -73,7 +73,7 @@ class VoiceManager(
             VoiceState(status = VoiceStatus.LISTENING)
         )
 
-        stt.startListening(object : SpeechToTextEngine.Listener {
+        stt.startListening(object : SttEngine.Listener {
 
             override fun onReady() {
                 updateState(

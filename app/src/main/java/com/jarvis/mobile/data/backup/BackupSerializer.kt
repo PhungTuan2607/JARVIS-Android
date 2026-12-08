@@ -35,7 +35,7 @@ data class BackupData(
 object BackupSerializer {
 
     const val CURRENT_BACKUP_FORMAT = 3
-    const val CURRENT_ROOM_SCHEMA_VERSION = 10
+    const val CURRENT_ROOM_SCHEMA_VERSION = 11
 
     fun serialize(backupData: BackupData, includeLogs: Boolean = false): String {
         val root = JSONObject()
@@ -92,6 +92,8 @@ object BackupSerializer {
                         .put("tier", it.tier)
                         .put("importance", it.importance.toDouble())
                         .put("supersededBy", it.supersededBy)
+                        .put("provenance", it.provenance)
+                        .put("provenanceDetail", it.provenanceDetail)
                         .put("updatedAt", it.updatedAt)
                 )
             }
@@ -315,6 +317,8 @@ object BackupSerializer {
                                 tier = item.optString("tier", "core").ifBlank { "core" },
                                 importance = item.optDouble("importance", 0.5).toFloat().coerceIn(0f, 1f),
                                 supersededBy = item.optString("supersededBy", ""),
+                                provenance = item.optString("provenance", "user_stated").ifBlank { "user_stated" },
+                                provenanceDetail = item.optString("provenanceDetail", ""),
                                 updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
                             )
                         )

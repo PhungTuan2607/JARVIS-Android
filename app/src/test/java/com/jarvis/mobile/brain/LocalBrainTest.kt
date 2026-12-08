@@ -1,16 +1,44 @@
 package com.jarvis.mobile.brain
 
+import com.jarvis.mobile.domain.brain.LlmProvider
+import com.jarvis.mobile.domain.brain.LlmResult
 import com.jarvis.mobile.domain.model.UserInput
+import com.jarvis.mobile.domain.repository.MemoryRepository
+import com.jarvis.mobile.domain.repository.SettingsRepository
+import com.jarvis.mobile.domain.repository.UsageRepository
 import com.jarvis.mobile.tools.ToolExecutor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
 import java.io.IOException
 
 class LocalBrainTest {
+
+    private val memoryRepository: MemoryRepository = mock()
+    private val usageRepository: UsageRepository = mock()
+    private val settingsRepository: SettingsRepository = mock()
+    private val localProvider: LlmProvider = mock()
+
+    @Before
+    fun setUp() {
+        runBlocking {
+            whenever(memoryRepository.getCoreMemories()).thenReturn(emptyList())
+            whenever(memoryRepository.search(any())).thenReturn(emptyList())
+            whenever(usageRepository.getCallsToday(any())).thenReturn(0)
+            whenever(settingsRepository.isLocalFallbackEnabled()).thenReturn(true)
+            whenever(localProvider.generate(any(), any())).thenReturn(
+                LlmResult("Phản hồi giả lập từ LlmProvider cục bộ")
+            )
+        }
+    }
 
     private class FakeGeminiHttpClient(
         private val responses: MutableList<(url: String) -> GeminiHttpResponse>
@@ -39,8 +67,13 @@ class LocalBrainTest {
     fun emptyApiKeyReturnsConfigurationErrorMessage() = runTest {
         val brain = LocalBrain(
             apiKey = "",
-            toolExecutor = ToolExecutor(),
-            model = "gemini-3.5-flash-lite"
+            toolExecutor = ToolExecutor(ioDispatcher = Dispatchers.Unconfined),
+            model = "gemini-3.5-flash-lite",
+            memoryRepository = memoryRepository,
+            usageRepository = usageRepository,
+            settingsRepository = settingsRepository,
+            localProviderOverride = localProvider,
+            ioDispatcher = Dispatchers.Unconfined
         )
 
         val reply = brain.ask(UserInput(text = "Thời tiết hôm nay"))
@@ -57,11 +90,18 @@ class LocalBrainTest {
             )
         )
 
+        val unavailableLocalProvider: LlmProvider = mock()
+        whenever(unavailableLocalProvider.generate(any(), any())).thenThrow(RuntimeException("Local unavailable"))
+
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
-            toolExecutor = ToolExecutor(),
+            toolExecutor = ToolExecutor(ioDispatcher = Dispatchers.Unconfined),
             model = "gemini-3.5-flash-lite",
             httpClient = fakeClient,
+            memoryRepository = memoryRepository,
+            usageRepository = usageRepository,
+            settingsRepository = settingsRepository,
+            localProviderOverride = unavailableLocalProvider,
             ioDispatcher = Dispatchers.Unconfined
         )
 
@@ -96,11 +136,18 @@ class LocalBrainTest {
             )
         )
 
+        val unavailableLocalProvider: LlmProvider = mock()
+        whenever(unavailableLocalProvider.generate(any(), any())).thenThrow(RuntimeException("Local unavailable"))
+
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
-            toolExecutor = ToolExecutor(),
+            toolExecutor = ToolExecutor(ioDispatcher = Dispatchers.Unconfined),
             model = "gemini-3.5-flash-lite",
             httpClient = fakeClient,
+            memoryRepository = memoryRepository,
+            usageRepository = usageRepository,
+            settingsRepository = settingsRepository,
+            localProviderOverride = unavailableLocalProvider,
             ioDispatcher = Dispatchers.Unconfined
         )
 
@@ -146,11 +193,18 @@ class LocalBrainTest {
             )
         )
 
+        val unavailableLocalProvider: LlmProvider = mock()
+        whenever(unavailableLocalProvider.generate(any(), any())).thenThrow(RuntimeException("Local unavailable"))
+
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
-            toolExecutor = ToolExecutor(),
+            toolExecutor = ToolExecutor(ioDispatcher = Dispatchers.Unconfined),
             model = "gemini-3.5-flash-lite",
             httpClient = fakeClient,
+            memoryRepository = memoryRepository,
+            usageRepository = usageRepository,
+            settingsRepository = settingsRepository,
+            localProviderOverride = unavailableLocalProvider,
             ioDispatcher = Dispatchers.Unconfined
         )
 
@@ -183,9 +237,13 @@ class LocalBrainTest {
 
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
-            toolExecutor = ToolExecutor(),
+            toolExecutor = ToolExecutor(ioDispatcher = Dispatchers.Unconfined),
             model = "gemini-3.5-flash-lite",
             httpClient = fakeClient,
+            memoryRepository = memoryRepository,
+            usageRepository = usageRepository,
+            settingsRepository = settingsRepository,
+            localProviderOverride = localProvider,
             ioDispatcher = Dispatchers.Unconfined
         )
 
@@ -200,7 +258,11 @@ class LocalBrainTest {
         val brain = LocalBrain(
             apiKey = "TEST_KEY",
             toolExecutor = ToolExecutor(),
-            model = "gemini-3.5-flash-lite"
+            model = "gemini-3.5-flash-lite",
+            memoryRepository = memoryRepository,
+            usageRepository = usageRepository,
+            settingsRepository = settingsRepository,
+            localProviderOverride = localProvider
         )
         brain.clearMemoryCache()
     }

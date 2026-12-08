@@ -8,15 +8,16 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.jarvis.mobile.ui.home.VoiceSettings
-import com.jarvis.mobile.ui.home.WakeSettings
+import com.jarvis.mobile.domain.model.VoiceSettings
+import com.jarvis.mobile.domain.model.WakeSettings
+import com.jarvis.mobile.domain.repository.SettingsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "jarvis_settings")
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepositoryImpl(private val context: Context) : SettingsRepository {
 
     companion object {
         private val WAKE_ENABLED = booleanPreferencesKey("wake_enabled")
@@ -35,7 +36,7 @@ class SettingsRepository(private val context: Context) {
         private val USE_LOCAL_FALLBACK = booleanPreferencesKey("use_local_fallback")
     }
 
-    val wakeSettingsFlow: Flow<WakeSettings> = context.dataStore.data.map { prefs ->
+    override val wakeSettingsFlow: Flow<WakeSettings> = context.dataStore.data.map { prefs ->
         WakeSettings(
             enabled = prefs[WAKE_ENABLED] ?: true,
             background = prefs[WAKE_BACKGROUND] ?: true,
@@ -47,7 +48,7 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
-    val voiceSettingsFlow: Flow<VoiceSettings> = context.dataStore.data.map { prefs ->
+    override val voiceSettingsFlow: Flow<VoiceSettings> = context.dataStore.data.map { prefs ->
         VoiceSettings(
             speak = prefs[VOICE_SPEAK] ?: true,
             volume = prefs[VOICE_VOLUME] ?: 0.7f,
@@ -57,17 +58,17 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
-    val useLocalFallbackFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    override val useLocalFallbackFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[USE_LOCAL_FALLBACK] ?: true
     }
 
-    suspend fun isLocalFallbackEnabled(): Boolean = useLocalFallbackFlow.first()
+    override suspend fun isLocalFallbackEnabled(): Boolean = useLocalFallbackFlow.first()
 
-    suspend fun saveUseLocalFallback(enabled: Boolean) {
+    override suspend fun saveUseLocalFallback(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[USE_LOCAL_FALLBACK] = enabled }
     }
 
-    suspend fun saveWakeSettings(settings: WakeSettings) {
+    override suspend fun saveWakeSettings(settings: WakeSettings) {
         context.dataStore.edit { prefs ->
             prefs[WAKE_ENABLED] = settings.enabled
             prefs[WAKE_BACKGROUND] = settings.background
@@ -79,7 +80,7 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveVoiceSettings(settings: VoiceSettings) {
+    override suspend fun saveVoiceSettings(settings: VoiceSettings) {
         context.dataStore.edit { prefs ->
             prefs[VOICE_SPEAK] = settings.speak
             prefs[VOICE_VOLUME] = settings.volume

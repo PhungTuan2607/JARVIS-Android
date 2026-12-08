@@ -87,6 +87,8 @@ import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.presentation.HomeViewModel
 import androidx.compose.ui.unit.sp
 import com.jarvis.mobile.domain.model.ChatMessage
+import com.jarvis.mobile.domain.model.HomeActions
+import com.jarvis.mobile.domain.model.HomeUiState
 import com.jarvis.mobile.ui.components.OrbState
 import com.jarvis.mobile.ui.components.VoiceOrb
 import com.jarvis.mobile.voice.service.JarvisState

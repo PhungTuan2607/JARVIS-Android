@@ -31,10 +31,12 @@ import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VocabularyEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
+import com.jarvis.mobile.domain.model.MemoryProvenance
 import com.jarvis.mobile.policy.Decision
 import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.reminder.ReminderScheduler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -57,7 +59,8 @@ class ToolExecutor(
     val db: JarvisDatabase? = null,
     val context: Context? = null,
     private val clock: Clock = Clock.system(ZoneId.of("Asia/Ho_Chi_Minh")),
-    private val policyEngine: PolicyEngine = PolicyEngine()
+    private val policyEngine: PolicyEngine = PolicyEngine(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
 
     data class Todo(
@@ -71,19 +74,20 @@ class ToolExecutor(
 
     var onMemoryChanged: (() -> Unit)? = null
     var onVoiceProfileChanged: ((speed: Float, pitch: Float) -> Unit)? = null
+    var lastWebSearchUrl: String = ""
 
     private val pendingSessionConfirmations = mutableSetOf<String>()
     private val todos = CopyOnWriteArrayList<Todo>()
     private val nextTodoId = AtomicLong(1L)
 
     suspend fun getRecentMemories(limit: Int): List<MemoryEntity> {
-        return withContext(Dispatchers.IO) {
+        return withContext(ioDispatcher) {
             db?.memoryDao()?.getRecentMemories(limit) ?: emptyList()
         }
     }
 
     suspend fun getCoreMemories(): List<MemoryEntity> {
-        return withContext(Dispatchers.IO) {
+        return withContext(ioDispatcher) {
             db?.memoryDao()?.getCoreMemories() ?: emptyList()
         }
     }
@@ -96,7 +100,7 @@ class ToolExecutor(
     }
 
     suspend fun searchFtsMemories(query: String): List<MemoryEntity> {
-        return withContext(Dispatchers.IO) {
+        return withContext(ioDispatcher) {
             val sanitized = sanitizeFtsQuery(query)
             if (sanitized.isBlank() || db == null) {
                 db?.memoryDao()?.search(query)?.filter { it.supersededBy.isEmpty() && it.confidence >= 0.4f } ?: emptyList()
@@ -111,7 +115,7 @@ class ToolExecutor(
     }
 
     suspend fun getVocabularyList(): List<VocabularyEntity> {
-        return withContext(Dispatchers.IO) {
+        return withContext(ioDispatcher) {
             val list = db?.vocabularyDao()?.getAll() ?: emptyList()
             if (list.isEmpty() && db != null) {
                 val defaults = listOf(
@@ -131,7 +135,7 @@ class ToolExecutor(
     }
 
     suspend fun getDefaultVoiceProfile(): VoiceProfileEntity? {
-        return withContext(Dispatchers.IO) {
+        return withContext(ioDispatcher) {
             db?.voiceProfileDao()?.getDefaultProfile()
         }
     }
@@ -179,12 +183,12 @@ class ToolExecutor(
             val details = args.toString()
             val expiresAt = System.currentTimeMillis() + (10 * 60 * 1000L)
 
-            val existing = withContext(Dispatchers.IO) {
+            val existing = withContext(ioDispatcher) {
                 db?.approvalDao()?.getPendingActive()?.any { it.toolName == name && it.details == details } ?: false
             }
 
             if (!existing) {
-                withContext(Dispatchers.IO) {
+                withContext(ioDispatcher) {
                     db?.approvalDao()?.insert(
                         ApprovalEntity(
                             toolName = name,
@@ -336,7 +340,7 @@ class ToolExecutor(
                     return err
                 }
 
-                val id = withContext(Dispatchers.IO) {
+                val id = withContext(ioDispatcher) {
                     val existing = db?.vocabularyDao()?.getAll()?.find { it.term.equals(term, ignoreCase = true) }
                     if (existing != null) {
                         db.vocabularyDao().insert(
@@ -373,7 +377,7 @@ class ToolExecutor(
             }
 
             "list_vocabulary" -> {
-                val items = withContext(Dispatchers.IO) {
+                val items = withContext(ioDispatcher) {
                     db?.vocabularyDao()?.getAll().orEmpty()
                 }
 
@@ -569,7 +573,7 @@ class ToolExecutor(
                 }
 
                 val res = try {
-                    withContext(Dispatchers.IO) {
+                    withContext(ioDispatcher) {
                         ToolResult(getWeather(location))
                     }
                 } catch (e: Exception) {
@@ -594,7 +598,7 @@ class ToolExecutor(
                     return err
                 }
 
-                val id = withContext(Dispatchers.IO) {
+                val id = withContext(ioDispatcher) {
                     db?.todoDao()?.insert(TodoEntity(title = title))
                         ?: nextTodoId.getAndIncrement().also {
                             todos.add(Todo(it, title))
@@ -613,7 +617,7 @@ class ToolExecutor(
             }
 
             "list_todos" -> {
-                val pendingList = withContext(Dispatchers.IO) {
+                val pendingList = withContext(ioDispatcher) {
                     db?.todoDao()?.getPending()?.map {
                         JSONObject().put("id", it.id).put("title", it.title)
                     } ?: todos.map {
@@ -651,7 +655,7 @@ class ToolExecutor(
                 }
 
                 var markedId = -1L
-                withContext(Dispatchers.IO) {
+                withContext(ioDispatcher) {
                     if (idLong > 0L) {
                         val updated = db?.todoDao()?.markCompleted(idLong) ?: 0
                         if (updated > 0) {
@@ -708,7 +712,7 @@ class ToolExecutor(
                 val res = try {
                     var deletedCount = 0
                     if (db != null) {
-                        withContext(Dispatchers.IO) {
+                        withContext(ioDispatcher) {
                             if (idLong > 0L) {
                                 deletedCount = db.todoDao().deleteById(idLong)
                             } else if (title.isNotBlank()) {
@@ -766,7 +770,7 @@ class ToolExecutor(
                     return err
                 }
 
-                val insertedId = withContext(Dispatchers.IO) {
+                val insertedId = withContext(ioDispatcher) {
                     db?.reminderDao()?.insert(
                         ReminderEntity(
                             title = title,
@@ -849,7 +853,7 @@ class ToolExecutor(
                     } catch (_: Exception) {}
                 }
 
-                val insertedId = withContext(Dispatchers.IO) {
+                val insertedId = withContext(ioDispatcher) {
                     db?.reminderDao()?.insert(
                         ReminderEntity(
                             title = label,
@@ -884,7 +888,7 @@ class ToolExecutor(
             }
 
             "list_reminders" -> {
-                val pending = withContext(Dispatchers.IO) {
+                val pending = withContext(ioDispatcher) {
                     db?.reminderDao()?.getPending() ?: emptyList()
                 }
 
@@ -917,7 +921,7 @@ class ToolExecutor(
 
                 val res = try {
                     var cancelledItem: ReminderEntity? = null
-                    withContext(Dispatchers.IO) {
+                    withContext(ioDispatcher) {
                         val pendingList = db?.reminderDao()?.getPending().orEmpty()
                         val match = when {
                             idLong > 0L -> pendingList.firstOrNull { it.id == idLong }
@@ -996,7 +1000,7 @@ class ToolExecutor(
                     return err
                 }
 
-                val noteId = withContext(Dispatchers.IO) {
+                val noteId = withContext(ioDispatcher) {
                     db?.noteDao()?.insert(NoteEntity(title = title, content = content)) ?: -1L
                 }
 
@@ -1012,7 +1016,7 @@ class ToolExecutor(
             }
 
             "list_notes" -> {
-                val notesList = withContext(Dispatchers.IO) {
+                val notesList = withContext(ioDispatcher) {
                     db?.noteDao()?.getAll()?.first()?.map {
                         JSONObject()
                             .put("id", it.id)
@@ -1066,6 +1070,24 @@ class ToolExecutor(
                 val effectiveConfidence = 0.9f
                 val importance = args.optDouble("importance", 0.5).toFloat().coerceIn(0f, 1f)
 
+                val rawProvenance = args.optString("provenance").trim()
+                val rawProvenanceDetail = args.optString("provenanceDetail").trim()
+
+                val (effectiveProvenance, effectiveProvenanceDetail) = when {
+                    rawProvenance.isNotBlank() -> {
+                        rawProvenance to rawProvenanceDetail
+                    }
+                    lastWebSearchUrl.isNotBlank() -> {
+                        MemoryProvenance.WEB.value to (if (rawProvenanceDetail.isNotBlank()) rawProvenanceDetail else lastWebSearchUrl)
+                    }
+                    args.optString("source") == "inferred" -> {
+                        MemoryProvenance.INFERRED.value to rawProvenanceDetail
+                    }
+                    else -> {
+                        MemoryProvenance.USER_STATED.value to rawProvenanceDetail
+                    }
+                }
+
                 if (key.isBlank() || value.isBlank()) {
                     val err = errorResult("Khóa (key) và giá trị (value) ghi nhớ không được trống.")
                     logAction("remember", "$key -> $value", riskCode, "REJECTED", err.data.toString())
@@ -1079,17 +1101,17 @@ class ToolExecutor(
                 }
 
                 try {
-                val existing = withContext(Dispatchers.IO) { db.memoryDao().getByKey(key) }
+                val existing = withContext(ioDispatcher) { db.memoryDao().getByKey(key) }
 
                 // Ghi đè khóa cũ yêu cầu xác nhận cùng mức với xóa
                 if (existing != null && !isSessionApproved) {
                     val details = args.toString()
                     val expiresAt = System.currentTimeMillis() + (10 * 60 * 1000L)
-                    val existingPending = withContext(Dispatchers.IO) {
+                    val existingPending = withContext(ioDispatcher) {
                         db.approvalDao().getPendingActive().any { it.toolName == "remember" && it.details == details }
                     }
                     if (!existingPending) {
-                        withContext(Dispatchers.IO) {
+                        withContext(ioDispatcher) {
                             db.approvalDao().insert(
                                 ApprovalEntity(
                                     toolName = "remember",
@@ -1112,7 +1134,7 @@ class ToolExecutor(
                     return res
                 }
 
-                withContext(Dispatchers.IO) {
+                withContext(ioDispatcher) {
                     db.withTransaction {
                         if (existing != null) {
                             val histKey = "$key@${existing.updatedAt}"
@@ -1137,6 +1159,8 @@ class ToolExecutor(
                                     tier = finalTier,
                                     importance = finalImportance,
                                     supersededBy = "",
+                                    provenance = effectiveProvenance,
+                                    provenanceDetail = effectiveProvenanceDetail,
                                     updatedAt = System.currentTimeMillis()
                                 )
                             )
@@ -1158,6 +1182,8 @@ class ToolExecutor(
                                     tier = effectiveTier,
                                     importance = importance,
                                     supersededBy = "",
+                                    provenance = effectiveProvenance,
+                                    provenanceDetail = effectiveProvenanceDetail,
                                     updatedAt = System.currentTimeMillis()
                                 )
                             )
@@ -1201,7 +1227,7 @@ class ToolExecutor(
                 val query = args.optString("query").trim()
                 val includeHistory = args.optBoolean("include_history", false)
 
-                val results = withContext(Dispatchers.IO) {
+                val results = withContext(ioDispatcher) {
                     val sanitized = sanitizeFtsQuery(query)
                     val mems = if (sanitized.isNotBlank() && db != null) {
                         try {
@@ -1253,7 +1279,7 @@ class ToolExecutor(
                 val speedFloat = speed.toFloat().coerceIn(0.5f, 2.0f)
                 val pitchFloat = pitch.toFloat().coerceIn(0.5f, 2.0f)
 
-                withContext(Dispatchers.IO) {
+                withContext(ioDispatcher) {
                     db?.voiceProfileDao()?.insert(
                         VoiceProfileEntity(
                             id = "default",
@@ -1281,7 +1307,7 @@ class ToolExecutor(
             "forget_memory" -> {
                 val key = args.optString("key").trim()
 
-                val deletedCount = withContext(Dispatchers.IO) {
+                val deletedCount = withContext(ioDispatcher) {
                     db?.memoryEventDao()?.insert(
                         MemoryEventEntity(
                             memoryKey = key,
@@ -1316,14 +1342,14 @@ class ToolExecutor(
     }
 
     suspend fun executeLatestPendingApproval(speakerScore: Float = 1.0f, isOwner: Boolean = false): ToolResult? {
-        val latest = withContext(Dispatchers.IO) {
+        val latest = withContext(ioDispatcher) {
             db?.approvalDao()?.getPendingActive()?.firstOrNull()
         } ?: return null
         return executeApproved(latest.id, speakerScore, isOwner)
     }
 
     suspend fun rejectLatestPendingApproval() {
-        val latest = withContext(Dispatchers.IO) {
+        val latest = withContext(ioDispatcher) {
             db?.approvalDao()?.getPendingActive()?.firstOrNull()
         } ?: return
         rejectApproval(latest.id)
@@ -1338,7 +1364,7 @@ class ToolExecutor(
         modelId: String = ""
     ) {
         try {
-            withContext(Dispatchers.IO) {
+            withContext(ioDispatcher) {
                 val actualUserId = if (currentExecutionIsOwner) "owner" else "unknown"
                 val isPersonal = policyEngine.isPersonalDataTool(action) || action == "get_current_location"
                 var safeDetails = if (isPersonal) "[REDACTED_PERSONAL_DATA]" else details
@@ -1520,7 +1546,7 @@ class ToolExecutor(
             return err
         }
 
-        val contacts = withContext(Dispatchers.IO) {
+        val contacts = withContext(ioDispatcher) {
             val results = mutableListOf<Pair<String, String>>()
             val projection = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
@@ -1637,7 +1663,7 @@ class ToolExecutor(
         }
 
         return try {
-            val events = withContext(Dispatchers.IO) {
+            val events = withContext(ioDispatcher) {
                 val results = mutableListOf<Pair<String, Long>>()
                 val projection = arrayOf(
                     CalendarContract.Events.TITLE,
@@ -1744,7 +1770,7 @@ class ToolExecutor(
         }
 
         return try {
-            val calendarId = withContext(Dispatchers.IO) {
+            val calendarId = withContext(ioDispatcher) {
                 var selectedId: Long? = null
                 val projection = arrayOf(
                     CalendarContract.Calendars._ID,
@@ -1776,7 +1802,7 @@ class ToolExecutor(
                 return err
             }
 
-            val insertedUri = withContext(Dispatchers.IO) {
+            val insertedUri = withContext(ioDispatcher) {
                 val values = ContentValues().apply {
                     put(CalendarContract.Events.CALENDAR_ID, calendarId)
                     put(CalendarContract.Events.TITLE, title)
@@ -1843,7 +1869,7 @@ class ToolExecutor(
         }
 
         return try {
-            val deletedEvent: Pair<Long, String>? = withContext(Dispatchers.IO) {
+            val deletedEvent: Pair<Long, String>? = withContext(ioDispatcher) {
                 val projection = arrayOf(
                     CalendarContract.Events._ID,
                     CalendarContract.Events.TITLE,
@@ -1933,7 +1959,7 @@ class ToolExecutor(
         speakerScore: Float = 1.0f,
         isOwner: Boolean = false
     ): ToolResult {
-        val approval = withContext(Dispatchers.IO) {
+        val approval = withContext(ioDispatcher) {
             db?.approvalDao()?.getById(approvalId)
         } ?: return errorResult("Không tìm thấy yêu cầu phê duyệt #$approvalId.")
 
@@ -1941,7 +1967,7 @@ class ToolExecutor(
             return errorResult("Yêu cầu #$approvalId đã ở trạng thái ${approval.status}.")
         }
         if (approval.expiresAt <= System.currentTimeMillis()) {
-            withContext(Dispatchers.IO) { db?.approvalDao()?.updateStatus(approvalId, "EXPIRED") }
+            withContext(ioDispatcher) { db?.approvalDao()?.updateStatus(approvalId, "EXPIRED") }
             return errorResult("Yêu cầu #$approvalId đã hết hạn.")
         }
 
@@ -1951,7 +1977,7 @@ class ToolExecutor(
             JSONObject()
         }
 
-        val claimed = withContext(Dispatchers.IO) {
+        val claimed = withContext(ioDispatcher) {
             db?.approvalDao()?.claimPending(approvalId) ?: 0
         }
         if (claimed != 1) {
@@ -1968,7 +1994,7 @@ class ToolExecutor(
     }
 
     suspend fun rejectApproval(approvalId: Long) {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             db?.approvalDao()?.updateStatus(approvalId, "REJECTED")
         }
     }
@@ -1986,7 +2012,7 @@ class ToolExecutor(
             .build()
     }
 
-    private suspend fun executeWebSearch(query: String): ToolResult = withContext(Dispatchers.IO) {
+    private suspend fun executeWebSearch(query: String): ToolResult = withContext(ioDispatcher) {
         val apiKey = com.jarvis.mobile.BuildConfig.TAVILY_API_KEY.trim()
         if (apiKey.isEmpty()) {
             return@withContext errorResult("Lỗi API Key Tavily: Chưa cấu hình TAVILY_API_KEY trong local.properties", code = "missing_api_key")
@@ -2022,11 +2048,18 @@ class ToolExecutor(
                 }
 
                 val json = JSONObject(body)
+                val results = json.optJSONArray("results")
+                if (results != null && results.length() > 0) {
+                    val firstUrl = results.optJSONObject(0)?.optString("url", "").orEmpty().trim()
+                    if (firstUrl.isNotEmpty()) {
+                        lastWebSearchUrl = firstUrl
+                    }
+                }
+
                 val answer = json.optString("answer", "").trim()
                 val summary = if (answer.isNotEmpty()) {
                     answer
                 } else {
-                    val results = json.optJSONArray("results")
                     if (results != null && results.length() > 0) {
                         results.optJSONObject(0)?.optString("content", "").orEmpty().trim()
                     } else {

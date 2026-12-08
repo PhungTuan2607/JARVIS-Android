@@ -19,7 +19,7 @@ import kotlinx.coroutines.withContext
 
 class AndroidSpeechToText(
     context: Context
-) : SpeechToTextEngine {
+) : SttEngine {
 
     companion object {
         private const val TAG = "STT"
@@ -30,9 +30,9 @@ class AndroidSpeechToText(
     private val audioFocusManager = AudioFocusManager(appContext)
 
     private var recognizer: SpeechRecognizer? = null
-    private var listener: SpeechToTextEngine.Listener? = null
+    private var listener: SttEngine.Listener? = null
 
-    override fun startListening(listener: SpeechToTextEngine.Listener) {
+    override fun startListening(listener: SttEngine.Listener) {
         this.listener = listener
 
         if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {

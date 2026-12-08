@@ -1,7 +1,7 @@
 package com.jarvis.mobile.presentation
 
 import android.app.Application
-import com.jarvis.mobile.brain.Brain
+import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.BrainReply
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.voice.service.JarvisState

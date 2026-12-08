@@ -1,133 +1,39 @@
 package com.jarvis.mobile.brain
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import android.util.Log
 import com.jarvis.mobile.BuildConfig
-import com.jarvis.mobile.data.local.entity.ApiUsageEntity
-import com.jarvis.mobile.data.local.entity.MemoryEntity
+import com.jarvis.mobile.core.network.AndroidNetworkMonitor
+import com.jarvis.mobile.core.network.NetworkMonitor
+import com.jarvis.mobile.domain.brain.Brain
+import com.jarvis.mobile.domain.brain.LlmProvider
+import com.jarvis.mobile.domain.brain.LlmRequest
+import com.jarvis.mobile.domain.brain.LlmResult
+import com.jarvis.mobile.domain.brain.ModelRouter
+import com.jarvis.mobile.domain.brain.ModelTier
+import com.jarvis.mobile.domain.brain.ProviderRegistry
+import com.jarvis.mobile.domain.brain.ToolDef
+import com.jarvis.mobile.domain.brain.toolDefsFromGeminiDeclarations
 import com.jarvis.mobile.domain.model.BrainReply
 import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.domain.model.UserInput
+import com.jarvis.mobile.domain.repository.MemoryRepository
+import com.jarvis.mobile.domain.repository.SettingsRepository
+import com.jarvis.mobile.domain.repository.UsageRepository
 import com.jarvis.mobile.tools.ToolExecutor
-import com.jarvis.mobile.data.repository.SettingsRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.SocketTimeoutException
-import java.net.URL
-import android.util.Log
-import kotlinx.coroutines.CoroutineDispatcher
-import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.time.Clock
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import kotlin.random.Random
-
-class RateLimitException(
-    message: String,
-    val retryDelayMs: Long = 2000L,
-    val isDailyQuota: Boolean = false
-) : IOException(message)
-class HttpException(val statusCode: Int, message: String) : IOException(message)
-
-data class RateLimitErrorDetails(
-    val isPerDay: Boolean,
-    val isPerMinute: Boolean,
-    val retryDelaySeconds: Long
-)
-
-data class GeminiHttpResponse(
-    val statusCode: Int,
-    val body: String
-)
-
-interface GeminiHttpClient {
-    suspend fun post(
-        urlStr: String,
-        apiKey: String,
-        bodyJson: String
-    ): GeminiHttpResponse
-}
-
-class DefaultGeminiHttpClient(
-    private val connectTimeoutMs: Int = 10_000,
-    private val readTimeoutMs: Int = 20_000
-) : GeminiHttpClient {
-    override suspend fun post(
-        urlStr: String,
-        apiKey: String,
-        bodyJson: String
-    ): GeminiHttpResponse {
-        val url = URL(urlStr)
-        val connection = url.openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = "POST"
-            connection.connectTimeout = connectTimeoutMs
-            connection.readTimeout = readTimeoutMs
-            connection.doOutput = true
-
-            connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            connection.setRequestProperty("x-goog-api-key", apiKey)
-
-            connection.outputStream.use { output ->
-                output.write(bodyJson.toByteArray(Charsets.UTF_8))
-            }
-
-            val status = connection.responseCode
-
-            val stream = if (status in 200..299) {
-                connection.inputStream
-            } else {
-                connection.errorStream
-            }
-
-            val responseBody = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            return GeminiHttpResponse(status, responseBody)
-        } finally {
-            connection.disconnect()
-        }
-    }
-}
-
-private class ModelRateLimiter(private val maxRequestsPerMinute: Int = 12) {
-    private val timestamps = mutableListOf<Long>()
-    private val mutex = Mutex()
-
-    suspend fun acquire() {
-        var waited = false
-        while (true) {
-            val waitTime = mutex.withLock {
-                val now = System.currentTimeMillis()
-                timestamps.removeAll { now - it > 60_000L || now < it }
-                if (waited && timestamps.isNotEmpty()) {
-                    timestamps.removeAt(0)
-                }
-                if (timestamps.size < maxRequestsPerMinute) {
-                    timestamps.add(now)
-                    return
-                }
-                val oldest = timestamps.firstOrNull() ?: now
-                (60_000L - (now - oldest) + 50L).coerceAtLeast(10L)
-            }
-            if (waitTime > 0) {
-                waited = true
-                delay(waitTime)
-            }
-        }
-    }
-}
 
 class LocalBrain(
     private val apiKey: String,
@@ -138,7 +44,10 @@ class LocalBrain(
     private val httpClient: GeminiHttpClient = DefaultGeminiHttpClient(),
     private val settingsRepository: SettingsRepository? = null,
     private val localProviderOverride: LlmProvider? = null,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val memoryRepository: MemoryRepository? = null,
+    private val usageRepository: UsageRepository? = null,
+    private val modelRouter: ModelRouter? = null
 ) : Brain {
 
     companion object {
@@ -146,27 +55,9 @@ class LocalBrain(
         const val PROMPT_VERSION = "1.0.0"
         private const val MAX_TOOL_ROUNDS = 3
         private const val MAX_HISTORY_MESSAGES = 20
-        private const val API_TIMEOUT = 10_000
 
-        fun parseRateLimitDetails(responseBody: String): RateLimitErrorDetails {
-            var retryDelaySeconds = 60L
-            val retryMatch = Regex("""(?i)"retryDelay"[\s:]+"([0-9]+)s"""").find(responseBody)
-            if (retryMatch != null) {
-                retryDelaySeconds = retryMatch.groupValues[1].toLongOrNull() ?: 60L
-            }
-
-            val isPerDay = responseBody.contains("PerDay", ignoreCase = true) ||
-                    responseBody.contains("per_day", ignoreCase = true) ||
-                    responseBody.contains("daily", ignoreCase = true)
-            val isPerMinute = responseBody.contains("PerMinute", ignoreCase = true) ||
-                    responseBody.contains("per_minute", ignoreCase = true)
-
-            return RateLimitErrorDetails(
-                isPerDay = isPerDay,
-                isPerMinute = isPerMinute,
-                retryDelaySeconds = retryDelaySeconds
-            )
-        }
+        fun parseRateLimitDetails(responseBody: String): RateLimitErrorDetails =
+            GeminiLlmProvider.parseRateLimitDetails(responseBody)
 
         private const val SYSTEM_PROMPT = """
             Bạn là JARVIS, quản gia của chủ nhân. Xưng "tôi".
@@ -209,41 +100,6 @@ class LocalBrain(
         cachedMemoryPromptBlock = null
     }
 
-    private val rateLimiter = ModelRateLimiter(12)
-    private val modelShortCooldownUntilMs = ConcurrentHashMap<String, Long>()
-
-    private fun isModelDailyQuotaExhausted(targetModel: String): Boolean {
-        val ctx = toolExecutor.context ?: return false
-        val prefs = ctx.getSharedPreferences("jarvis_quota_prefs", Context.MODE_PRIVATE)
-        val expiresAt = prefs.getLong("model_quota_expires_$targetModel", 0L)
-        return System.currentTimeMillis() < expiresAt
-    }
-
-    private fun markModelDailyQuotaExhausted(targetModel: String, delaySeconds: Long) {
-        val ctx = toolExecutor.context ?: return
-        val effectiveSeconds = if (delaySeconds > 0) delaySeconds else 24 * 3600L
-        val expiresAt = System.currentTimeMillis() + (effectiveSeconds * 1000L)
-        val prefs = ctx.getSharedPreferences("jarvis_quota_prefs", Context.MODE_PRIVATE)
-        prefs.edit().putLong("model_quota_expires_$targetModel", expiresAt).apply()
-        Log.w(TAG, "Model '$targetModel' PerDay quota exhausted. Suspended for ${effectiveSeconds}s (until $expiresAt)")
-    }
-
-    private fun isModelInShortCooldown(targetModel: String): Boolean {
-        val cooldownUntil = modelShortCooldownUntilMs[targetModel] ?: 0L
-        return System.currentTimeMillis() < cooldownUntil
-    }
-
-    private fun markModelShortCooldown(targetModel: String, delayMs: Long = 60_000L) {
-        val effectiveDelay = if (delayMs > 0) delayMs else 60_000L
-        val cooldownUntil = System.currentTimeMillis() + effectiveDelay
-        modelShortCooldownUntilMs[targetModel] = cooldownUntil
-        Log.w(TAG, "Model '$targetModel' PerMinute/Short cooldown for ${effectiveDelay / 1000}s (until $cooldownUntil)")
-    }
-
-    private fun isModelUnavailable(targetModel: String): Boolean {
-        return isModelDailyQuotaExhausted(targetModel) || isModelInShortCooldown(targetModel)
-    }
-
     private fun sanitizePromptText(input: String, maxLength: Int = 200): String {
         if (input.isBlank()) return ""
         return input
@@ -283,11 +139,14 @@ class LocalBrain(
     }
 
     private suspend fun getMemoryPromptBlock(userQuery: String = ""): String {
-        val coreMemories = toolExecutor.getCoreMemories()
-            .sortedWith(compareByDescending<MemoryEntity> { it.importance }.thenByDescending { it.updatedAt })
+        val coreMemories = (memoryRepository?.getCoreMemories() ?: toolExecutor.getCoreMemories())
+            .sortedWith(Comparator { a, b ->
+                val c = b.importance.compareTo(a.importance)
+                if (c != 0) c else b.updatedAt.compareTo(a.updatedAt)
+            })
 
         val archiveMemories = if (userQuery.isNotBlank()) {
-            toolExecutor.searchFtsMemories(userQuery).filter { it.tier != "core" }.take(5)
+            (memoryRepository?.search(userQuery) ?: toolExecutor.searchFtsMemories(userQuery)).filter { it.tier != "core" }.take(5)
         } else emptyList()
 
         val header = "\n\n[TRÍ NHỚ & QUY TẮC BÁM NGUỒN - GROUNDING RULES]\n" +
@@ -343,10 +202,36 @@ class LocalBrain(
     private val localProvider: LlmProvider by lazy {
         localProviderOverride ?: toolExecutor.context?.let(LocalQwenLlmProvider::getInstance)
             ?: object : LlmProvider {
+                override val id: String = "unavailable-local"
+                override val tier: ModelTier = ModelTier.LOCAL
                 override suspend fun generate(prompt: String, tools: List<ToolDef>) =
                     throw IOException("Local model context unavailable")
                 override fun isReady() = false
             }
+    }
+
+    private val networkMonitor: NetworkMonitor by lazy {
+        AndroidNetworkMonitor(toolExecutor.context)
+    }
+    private val router: ModelRouter by lazy {
+        modelRouter ?: ModelRouter(
+            registry = ProviderRegistry().apply {
+                register(
+                    GeminiLlmProvider(
+                        apiKey = apiKey,
+                        model = model,
+                        thinkingLevel = thinkingLevel,
+                        clock = clock,
+                        httpClient = httpClient,
+                        usageRepository = usageRepository,
+                        context = toolExecutor.context
+                    )
+                )
+                register(localProvider)
+            },
+            settingsRepository = settingsRepository,
+            networkMonitor = networkMonitor
+        )
     }
 
     override suspend fun ask(input: UserInput): BrainReply {
@@ -372,34 +257,15 @@ class LocalBrain(
             return BrainReply("Nội dung câu hỏi đang trống.", isError = true)
         }
 
-        if (isOffline()) {
-            Log.i(TAG, "offline detected")
-            Log.i(TAG, "remote 3.5 skipped (offline)")
-            Log.i(TAG, "local fallback start")
-            val localReply = tryLocalFallback(
-                question = buildLocalPrompt(
-                    SYSTEM_PROMPT + getCurrentTimePromptBlock() + getMemoryPromptBlock(question) + getVocabularyPromptBlock(),
-                    buildConversation(input.history, question)
-                ),
-                input = input,
-                executedTools = mutableListOf()
-            )
-            Log.i(TAG, "local fallback end")
-            val result = localReply ?: BrainReply("Không thể kết nối, vui lòng thử lại.", isError = true)
-            return result
-        }
-
-        if (apiKey.isBlank()) {
+        if (networkMonitor.isOnline() && apiKey.isBlank() && modelRouter == null) {
             return BrainReply("Chưa cấu hình Gemini API key trong local.properties.", isError = true)
         }
 
         val zoneId = ZoneId.of("Asia/Ho_Chi_Minh")
         val todayStr = ZonedDateTime.now(clock.withZone(zoneId)).toLocalDate().toString()
-        val db = toolExecutor.db
         var warning80Notice: String? = null
-        if (db != null) {
-            val usageBefore = db.apiUsageDao().getByDate(todayStr)
-            val calls = usageBefore?.callCount ?: 0
+        if (networkMonitor.isOnline() && usageRepository != null) {
+            val calls = usageRepository.getCallsToday(todayStr)
             var dailyCap = BuildConfig.GEMINI_DAILY_CALL_CAP
             val ctx = toolExecutor.context
             if (ctx != null) {
@@ -433,33 +299,27 @@ class LocalBrain(
             val executedTools = mutableListOf<String>()
 
             for (round in 0 until MAX_TOOL_ROUNDS) {
-                val targetModel = model
-
-                val result = try {
-                    rateLimiter.acquire()
-                    val res = createGeminiProvider(contents, effectiveSystemInstruction, targetModel)
-                        .generate(question, toolDefinitions)
-                    runCatching { Log.d("BRAIN_DEBUG", "2. Gọi Gemini xong") }
+                val routed = try {
+                    val res = router.routeAndGenerate(
+                        request = LlmRequest(
+                            prompt = question,
+                            tools = toolDefinitions,
+                            systemInstruction = effectiveSystemInstruction,
+                            contents = contents
+                        ),
+                        localPrompt = buildLocalPrompt(effectiveSystemInstruction, contents),
+                        localTools = localTools
+                    )
+                    runCatching { Log.d("BRAIN_DEBUG", "2. Gọi ModelRouter xong (tier=${res.tier})") }
                     res
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Gemini primary model '$targetModel' failed (${e.javaClass.simpleName}: ${e.message})")
-                    Log.i(TAG, "Primary model failed. Falling back to Local.")
-
-                    if (shouldUseLocalFallback(e)) {
-                        Log.i(TAG, "local fallback start")
-                        val localReply = tryLocalFallback(
-                            question = buildLocalPrompt(effectiveSystemInstruction, contents),
-                            input = input,
-                            executedTools = executedTools
-                        )
-                        Log.i(TAG, "local fallback end")
-                        if (localReply != null) return@withContext localReply
-                    }
-
+                    Log.w(TAG, "ModelRouter failed (${e.javaClass.simpleName}: ${e.message})")
                     return@withContext BrainReply(
-                        text = if (e is RateLimitException && e.isDailyQuota) {
+                        text = if (!networkMonitor.isOnline()) {
+                            "Không thể kết nối, vui lòng thử lại."
+                        } else if (e is RateLimitException && e.isDailyQuota) {
                             "Đã đạt giới hạn sử dụng hôm nay, vui lòng thử lại sau."
                         } else if (e is RateLimitException) {
                             "Hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau."
@@ -470,6 +330,19 @@ class LocalBrain(
                         isError = true
                     )
                 }
+
+                if (routed.usedFallback || routed.tier == ModelTier.LOCAL) {
+                    val localReply = handleLocalResultLoop(
+                        initialResult = routed.result,
+                        initialPrompt = buildLocalPrompt(effectiveSystemInstruction, contents),
+                        input = input,
+                        executedTools = executedTools
+                    )
+                    return@withContext localReply
+                        ?: BrainReply("Không thể kết nối, vui lòng thử lại.", executedTools = executedTools, isError = true)
+                }
+
+                val result = routed.result
 
                 val candidateContent = result.providerPayload
                 if (candidateContent == null && result.toolCalls.isNotEmpty()) {
@@ -609,7 +482,7 @@ class LocalBrain(
     }
 
     suspend fun rephraseToolResult(toolName: String, resultData: String): String {
-        if (apiKey.isBlank() || isOffline() || isModelUnavailable(model)) return resultData
+        if (!networkMonitor.isOnline() || (apiKey.isBlank() && modelRouter == null)) return resultData
         return try {
             val promptInstruction = SYSTEM_PROMPT +
                 "\nBạn vừa thực hiện xong tool $toolName. Kết quả là: $resultData. " +
@@ -618,23 +491,17 @@ class LocalBrain(
                 history = emptyList(),
                 currentQuestion = "Hãy báo cáo kết quả thực thi tool $toolName: $resultData"
             )
-            val targetModel = model
-            rateLimiter.acquire()
-            val responseJson = generateContent(
-                contents = contents,
-                targetModel = targetModel,
-                systemInstructionText = promptInstruction
+            val routed = router.routeAndGenerate(
+                request = LlmRequest(
+                    prompt = "Hãy báo cáo kết quả thực thi tool $toolName: $resultData",
+                    tools = toolDefinitions,
+                    systemInstruction = promptInstruction,
+                    contents = contents
+                ),
+                localPrompt = buildLocalPrompt(promptInstruction, contents),
+                localTools = localTools
             )
-            val candidate = getCandidate(responseJson)
-            val text = candidate.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?.let { parts ->
-                    (0 until parts.length())
-                        .mapNotNull { parts.optJSONObject(it)?.optString("text")?.takeIf { t -> t.isNotBlank() } }
-                        .joinToString(" ")
-                }
-                .orEmpty()
-                .trim()
+            val text = routed.result.text.trim()
             if (text.isNotBlank()) text else resultData
         } catch (e: CancellationException) {
             throw e
@@ -643,46 +510,24 @@ class LocalBrain(
         }
     }
 
-    private fun isOffline(): Boolean {
-        val context = toolExecutor.context ?: return false
-        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        val network = connectivity.activeNetwork ?: return true
-        val capabilities = connectivity.getNetworkCapabilities(network) ?: return true
-        return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    }
-
-    private fun createGeminiProvider(
-        contents: JSONArray,
-        systemInstruction: String,
-        targetModel: String
-    ): LlmProvider = GeminiLlmProvider(
-        rawGenerate = { _, _ -> generateContent(contents, systemInstruction, targetModel) }
-    )
-
-    private suspend fun tryLocalFallback(
-        question: String,
+    private suspend fun handleLocalResultLoop(
+        initialResult: LlmResult,
+        initialPrompt: String,
         input: UserInput,
         executedTools: MutableList<String>
     ): BrainReply? {
-        val enabled = runCatching { settingsRepository?.isLocalFallbackEnabled() ?: true }
-            .getOrDefault(true)
-        if (!enabled) return null
-
         return try {
-            runCatching { Log.d("BRAIN_DEBUG", "3. Chuyển sang Local LLM") }
-            var prompt = question
+            var currentResult = initialResult
+            var prompt = initialPrompt
             for (round in 0 until MAX_TOOL_ROUNDS) {
-                val result = localProvider.generate(prompt, localTools)
-                if (result.toolCalls.isEmpty()) {
-                    val answer = result.text.trim()
+                if (currentResult.toolCalls.isEmpty()) {
+                    val answer = currentResult.text.trim()
                     if (answer.isBlank()) return null
                     return BrainReply("Đang sử dụng bộ não dự phòng. $answer", executedTools)
                 }
 
                 val toolOutput = JSONArray()
-                for (call in result.toolCalls) {
+                for (call in currentResult.toolCalls) {
                     if (localTools.none { it.name == call.name }) continue
                     val execution = toolExecutor.execute(
                         name = call.name,
@@ -698,12 +543,17 @@ class LocalBrain(
                     return BrainReply(toolOutput.toString(), executedTools)
                 }
                 prompt = appendLocalToolResults(prompt, toolOutput)
+                currentResult = router.routeAndGenerate(
+                    request = LlmRequest(prompt = prompt, tools = localTools),
+                    localPrompt = prompt,
+                    localTools = localTools
+                ).result
             }
             null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
-            Log.w(TAG, "Local fallback failed (${e.javaClass.simpleName})")
+            Log.w(TAG, "Local tool loop failed (${e.javaClass.simpleName})")
             null
         }
     }
@@ -720,136 +570,6 @@ class LocalBrain(
         }.getOrElse {
             JSONObject().put("contents", prompt).put("toolResults", toolResults).toString()
         }
-
-    private fun shouldUseLocalFallback(error: Throwable): Boolean = when (error) {
-        is RateLimitException -> true
-        is HttpException -> true
-        is TimeoutCancellationException -> true
-        is SocketTimeoutException -> true
-        is IOException -> true
-        is Exception -> true
-        else -> false
-    }
-
-    private suspend fun generateContent(
-        contents: JSONArray,
-        systemInstructionText: String = SYSTEM_PROMPT,
-        targetModel: String = model
-    ): JSONObject {
-        val startTimeMs = System.currentTimeMillis()
-        val urlStr = "https://generativelanguage.googleapis.com/v1beta/models/$targetModel:generateContent"
-
-        val genConfig = JSONObject().put("maxOutputTokens", 2048)
-        val isThinkingModel = targetModel.contains("3.") || targetModel.contains("thinking")
-        val level = thinkingLevel.trim().lowercase()
-        if (isThinkingModel && level.isNotBlank() && level != "off" && level != "none") {
-            genConfig.put(
-                "thinkingConfig",
-                JSONObject().put("thinking_level", thinkingLevel)
-            )
-        }
-
-        val requestBody = JSONObject()
-            .put(
-                "systemInstruction",
-                JSONObject().put(
-                    "parts",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "text",
-                            systemInstructionText
-                        )
-                    )
-                )
-            )
-            .put("contents", contents)
-            .put(
-                "tools",
-                JSONArray().put(
-                    JSONObject().put(
-                        "functionDeclarations",
-                        tools
-                    )
-                )
-            )
-            .put("generationConfig", genConfig)
-            .put("store", false)
-
-        Log.i("JARVIS_HTTP", "Requesting model='$targetModel' (API credential redacted)")
-
-        val httpResponse = httpClient.post(
-            urlStr = urlStr,
-            apiKey = apiKey,
-            bodyJson = requestBody.toString()
-        )
-
-        val status = httpResponse.statusCode
-        val responseBody = httpResponse.body
-
-        Log.i("JARVIS_HTTP", "Response status=$status")
-
-        if (status == 429) {
-            Log.e("JARVIS_HTTP", "HTTP 429 rate limit response received")
-
-            val rateDetails = parseRateLimitDetails(responseBody)
-
-            if (rateDetails.isPerDay) {
-                markModelDailyQuotaExhausted(targetModel, rateDetails.retryDelaySeconds)
-            } else if (rateDetails.isPerMinute) {
-                markModelShortCooldown(targetModel, rateDetails.retryDelaySeconds * 1000L)
-            } else {
-                markModelShortCooldown(targetModel, 60_000L)
-            }
-
-            throw RateLimitException(
-                "HTTP 429 Rate Limit on '$targetModel'. Response body redacted.",
-                retryDelayMs = rateDetails.retryDelaySeconds * 1000L,
-                isDailyQuota = rateDetails.isPerDay
-            )
-        }
-
-            if (status !in 200..299) {
-                throw HttpException(status, "Gemini API HTTP $status (response body redacted)")
-            }
-
-            val responseJson = JSONObject(responseBody)
-            recordApiUsage(responseJson, System.currentTimeMillis() - startTimeMs)
-            return responseJson
-    }
-
-    private suspend fun recordApiUsage(responseJson: JSONObject, latencyMs: Long) {
-        try {
-            val db = toolExecutor.db ?: return
-            val usage = responseJson.optJSONObject("usageMetadata") ?: return
-            val promptTokens = usage.optInt("promptTokenCount", 0)
-            val candidateTokens = usage.optInt("candidatesTokenCount", 0)
-            val thoughtTokens = usage.optInt("thoughtsTokenCount", 0)
-
-            val zoneId = ZoneId.of("Asia/Ho_Chi_Minh")
-            val todayStr = ZonedDateTime.now(clock.withZone(zoneId)).toLocalDate().toString()
-
-            val existing = db.apiUsageDao().getByDate(todayStr)
-            val updated = ApiUsageEntity(
-                dateStr = todayStr,
-                callCount = (existing?.callCount ?: 0) + 1,
-                totalPromptTokens = (existing?.totalPromptTokens ?: 0) + promptTokens,
-                totalThoughtTokens = (existing?.totalThoughtTokens ?: 0) + thoughtTokens,
-                totalCandidateTokens = (existing?.totalCandidateTokens ?: 0) + candidateTokens,
-                totalLatencyMs = (existing?.totalLatencyMs ?: 0) + latencyMs,
-                lastLatencyMs = latencyMs,
-                lastGeminiLatencyMs = latencyMs,
-                estimatedCostUsd = (existing?.estimatedCostUsd ?: 0.0) + calculateCost(promptTokens, candidateTokens)
-            )
-            db.apiUsageDao().upsert(updated)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun calculateCost(promptTokens: Int, candidateTokens: Int): Double {
-        return (promptTokens * 0.000000075) + (candidateTokens * 0.00000030)
-    }
 
     private fun buildConversation(
         history: List<ChatMessage>,
@@ -901,14 +621,6 @@ class LocalBrain(
         )
 
         return contents
-    }
-
-    private fun getCandidate(response: JSONObject): JSONObject {
-        val candidates = response.optJSONArray("candidates")
-        if (candidates != null && candidates.length() > 0) {
-            return candidates.getJSONObject(0)
-        }
-        throw IOException("Gemini API response did not contain candidates.")
     }
 
     private fun createToolDeclarations(): JSONArray {

@@ -148,6 +148,9 @@ interface LogDao {
     @Query("SELECT * FROM logs ORDER BY timestamp DESC")
     suspend fun getAll(): List<LogEntity>
 
+    @Query("DELETE FROM logs WHERE timestamp < :threshold")
+    suspend fun deleteOldLogs(threshold: Long): Int
+
     @Query("DELETE FROM logs")
     suspend fun clearAll()
 }
