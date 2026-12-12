@@ -7,6 +7,8 @@ import com.jarvis.mobile.domain.brain.LlmResult
 import com.jarvis.mobile.domain.brain.LlmToolCall
 import com.jarvis.mobile.domain.brain.ModelTier
 import com.jarvis.mobile.domain.brain.ToolDef
+import com.jarvis.mobile.domain.system.DevicePerformanceMode
+import com.jarvis.mobile.domain.system.SystemHealthMonitor
 import com.llamatik.core.platform.LlamaBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,12 +25,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.CancellationException
 
 class LocalQwenLlmProvider(
     context: Context,
     private val modelAsset: String = MODEL_ASSET,
-    private val idleUnloadMs: Long = IDLE_UNLOAD_MS
+    private val idleUnloadMs: Long = IDLE_UNLOAD_MS,
+    private val systemHealthMonitor: SystemHealthMonitor = SystemHealthMonitor(context)
 ) : LlmProvider {
     override val id: String = "local-qwen"
     override val tier: ModelTier = ModelTier.LOCAL
@@ -38,7 +40,14 @@ class LocalQwenLlmProvider(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var unloadJob: Job? = null
 
-    override fun isReady(): Boolean = loaded.get()
+    override fun isReady(): Boolean {
+        val modelFile = File(appContext.filesDir, modelAsset)
+        val exists = modelFile.exists() && modelFile.length() > 0L
+        val isLoaded = loaded.get()
+        val isBlocked = systemHealthMonitor.getPerformanceMode(appContext) == DevicePerformanceMode.BLOCKED
+        Log.d("LocalQwen", "isReady check: fileExists=$exists, isLoaded=$isLoaded, isBlocked=$isBlocked")
+        return exists && isLoaded && !isBlocked
+    }
 
     override suspend fun generate(prompt: String, tools: List<ToolDef>): LlmResult {
         return withContext(Dispatchers.IO) {
@@ -76,17 +85,22 @@ TOOLS: $toolJson"""
                     ?: "<|im_start|>system\n$systemPrompt<|im_end|>\n" +
                         "<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n"
                 val generationStartedAt = System.currentTimeMillis()
-                Log.d("BRAIN_DEBUG", "3. Chuyển sang Local LLM")
+                Log.d("BRAIN_DEBUG", "3. Chuyển sang Local LLM (Qwen2.5-1.5B)")
                 val output = withTimeoutOrNull(20_000L) {
                     LlamaBridge.generate(templated)
                 }
+                val generationDurationMs = System.currentTimeMillis() - generationStartedAt
                 if (output == null) {
-                    Log.w(TAG, "Local LLM generation timed out after 20000ms")
+                    Log.w(TAG, "Local LLM generation timed out after ${generationDurationMs}ms")
                     scheduleUnload()
                     return@withContext LlmResult(text = "Mô hình ngôn ngữ cục bộ đang phản hồi chậm, ngài có thể thử lại sau.")
                 }
-                val generationDurationMs = System.currentTimeMillis() - generationStartedAt
-                Log.i(TIMING_TAG, "Prefill + Generate took $generationDurationMs ms")
+
+                val approxTokenCount = (output.length / 4).coerceAtLeast(1)
+                val durationSec = (generationDurationMs / 1000f).coerceAtLeast(0.001f)
+                val speedTokPerSec = approxTokenCount / durationSec
+
+                Log.i(TIMING_TAG, "Prefill + Generate took $generationDurationMs ms (Tokens: ~$approxTokenCount, Speed: ${"%.1f".format(speedTokPerSec)} tok/s)")
                 scheduleUnload()
                 parseOutput(output, tools)
             } finally {
@@ -108,31 +122,117 @@ TOOLS: $toolJson"""
         scope.cancel()
     }
 
+    fun prepareModelFile(context: Context = appContext): File {
+        val targetFile = File(context.filesDir, modelAsset)
+        if (targetFile.exists() && targetFile.length() > 0L) {
+            return targetFile
+        }
+
+        targetFile.parentFile?.mkdirs()
+        try {
+            context.assets.open(modelAsset).use { input ->
+                targetFile.outputStream().use { output ->
+                    val buffer = ByteArray(8192)
+                    var bytesRead: Int
+                    while (input.read(buffer).also { bytesRead = it } != -1) {
+                        output.write(buffer, 0, bytesRead)
+                    }
+                    output.flush()
+                }
+            }
+            Log.i(TAG, "Successfully prepared model file: ${targetFile.absolutePath} (${targetFile.length()} bytes)")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to copy model asset '$modelAsset' to ${targetFile.absolutePath}: ${e.message}", e)
+            if (targetFile.exists()) {
+                targetFile.delete()
+            }
+            throw e
+        }
+        return targetFile
+    }
+
     private fun loadIfNeeded() {
         if (loaded.get()) return
-        val modelFile = File(appContext.filesDir, modelAsset)
-        if (!modelFile.exists() || modelFile.length() == 0L) {
-            modelFile.parentFile?.mkdirs()
-            appContext.assets.open(modelAsset).use { input ->
-                modelFile.outputStream().buffered().use { output -> input.copyTo(output) }
+
+        val perfMode = systemHealthMonitor.getPerformanceMode(appContext)
+        Log.d("LocalLLM_Perf", "Current performance mode: $perfMode")
+
+        if (perfMode == DevicePerformanceMode.BLOCKED) {
+            Log.w("LocalLLM_Perf", "Local LLM execution BLOCKED due to device thermal/battery status")
+            throw IllegalStateException("Thiết bị quá nóng hoặc pin yếu, tạm thời không thể chạy Offline AI")
+        }
+
+        val numThreads: Int
+        val batchSize: Int
+        when (perfMode) {
+            DevicePerformanceMode.DEGRADED -> {
+                numThreads = 4
+                batchSize = 256
+                Log.d("LocalLLM_Perf", "Configuring DEGRADED mode: n_threads=$numThreads, batchSize=$batchSize")
+            }
+            else -> {
+                numThreads = 6
+                batchSize = 512
+                Log.d("LocalLLM_Perf", "Configuring NORMAL mode: n_threads=$numThreads, batchSize=$batchSize")
             }
         }
-        check(modelFile.isFile && modelFile.length() > 0L) { "Qwen model asset unavailable" }
-        LlamaBridge.updateGenerateParams(
-            temperature = 0.4f,
-            maxTokens = 128,
-            topP = 0.9f,
-            topK = 40,
-            repeatPenalty = 1.1f,
-            contextLength = CONTEXT_LENGTH,
-            numThreads = THREAD_COUNT,
-            useMmap = true,
-            flashAttention = true,
-            batchSize = 256,
-            gpuLayers = 0
+
+        // Clean up legacy 3B model file if it exists to reclaim storage
+        val old3BFile = File(appContext.filesDir, "models/Qwen2.5-3B-Instruct-Q4_K_M.gguf")
+        if (old3BFile.exists()) {
+            runCatching { old3BFile.delete() }
+        }
+
+        val modelFile = prepareModelFile(appContext)
+        check(modelFile.isFile && modelFile.length() > 0L) { "Qwen model asset unavailable ($modelAsset)" }
+        val gpuInitialized = tryInitModel(
+            modelPath = modelFile.absolutePath,
+            gpuLayers = GPU_LAYERS,
+            numThreads = numThreads,
+            batchSize = batchSize
         )
-        check(LlamaBridge.initGenerateModel(modelFile.absolutePath)) { "Qwen model initialization failed" }
+        if (!gpuInitialized) {
+            Log.w(TAG, "GPU initialization failed (gpuLayers=$GPU_LAYERS), falling back to CPU with $numThreads threads")
+            check(
+                tryInitModel(
+                    modelPath = modelFile.absolutePath,
+                    gpuLayers = 0,
+                    numThreads = numThreads,
+                    batchSize = batchSize
+                )
+            ) {
+                "Qwen model initialization failed ($modelAsset)"
+            }
+        }
         loaded.set(true)
+        Log.i(TAG, "Local Qwen LLM loaded successfully in $perfMode mode")
+    }
+
+    private fun tryInitModel(
+        modelPath: String,
+        gpuLayers: Int,
+        numThreads: Int = THREAD_COUNT,
+        batchSize: Int = BATCH_SIZE
+    ): Boolean {
+        return runCatching {
+            LlamaBridge.updateGenerateParams(
+                temperature = 0.4f,
+                maxTokens = 128,
+                topP = 0.9f,
+                topK = 40,
+                repeatPenalty = 1.1f,
+                contextLength = CONTEXT_LENGTH,
+                numThreads = numThreads,
+                useMmap = true,
+                flashAttention = true,
+                batchSize = batchSize,
+                gpuLayers = gpuLayers
+            )
+            LlamaBridge.initGenerateModel(modelPath)
+        }.getOrElse { e ->
+            Log.w(TAG, "initGenerateModel error with gpuLayers=$gpuLayers: ${e.message}")
+            false
+        }
     }
 
     private fun scheduleUnload() {
@@ -181,11 +281,13 @@ TOOLS: $toolJson"""
     }
 
     companion object {
-        const val MODEL_ASSET = "models/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
+        const val MODEL_ASSET = "models/qwen2.5-1.5b-instruct-q4_k_m.gguf"
         private const val TAG = "LocalQwenProvider"
         private const val TIMING_TAG = "LocalLLM_Timing"
         private const val CONTEXT_LENGTH = 2048
-        private val THREAD_COUNT = (Runtime.getRuntime().availableProcessors() - 2).coerceAtLeast(1)
+        private const val THREAD_COUNT = 6
+        private const val BATCH_SIZE = 512
+        private const val GPU_LAYERS = 99
         private const val IDLE_UNLOAD_MS = 5 * 60 * 1000L
 
         @Volatile private var sharedInstance: LocalQwenLlmProvider? = null

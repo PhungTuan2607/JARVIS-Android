@@ -36,7 +36,10 @@ class AudioFocusManager(context: Context) {
         }
     }
 
-    fun requestFocus(usage: Int = AudioAttributes.USAGE_ASSISTANT): Boolean {
+    fun requestFocus(
+        usage: Int = AudioAttributes.USAGE_ASSISTANT,
+        focusGain: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+    ): Boolean {
         if (hasFocus) return true
 
         val attributes = AudioAttributes.Builder()
@@ -45,25 +48,30 @@ class AudioFocusManager(context: Context) {
             .build()
 
         val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            val request = AudioFocusRequest.Builder(focusGain)
                 .setAudioAttributes(attributes)
                 .setAcceptsDelayedFocusGain(false)
-                .setWillPauseWhenDucked(true)
+                .setWillPauseWhenDucked(false)
                 .setOnAudioFocusChangeListener(focusChangeListener)
                 .build()
             focusRequest = request
             audioManager.requestAudioFocus(request)
         } else {
+            val legacyStream = if (usage == AudioAttributes.USAGE_ALARM) {
+                AudioManager.STREAM_ALARM
+            } else {
+                AudioManager.STREAM_MUSIC
+            }
             @Suppress("DEPRECATION")
             audioManager.requestAudioFocus(
                 focusChangeListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                legacyStream,
+                focusGain
             )
         }
 
         hasFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-        Log.i(TAG, "Requested Audio Focus for ASSISTANT: granted=$hasFocus (result=$result)")
+        Log.i(TAG, "Requested Audio Focus (usage=$usage, gain=$focusGain): granted=$hasFocus (result=$result)")
         return hasFocus
     }
 

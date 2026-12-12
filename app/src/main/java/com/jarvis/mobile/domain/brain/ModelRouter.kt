@@ -1,10 +1,17 @@
 package com.jarvis.mobile.domain.brain
 
+import android.util.Log
 import com.jarvis.mobile.core.network.NetworkMonitor
 import com.jarvis.mobile.domain.repository.SettingsRepository
+import com.jarvis.mobile.domain.system.DevicePerformanceMode
+import com.jarvis.mobile.domain.system.SystemHealthMonitor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import java.io.IOException
+
+class LocalUnhealthyException(
+    message: String = ModelRouter.LOCAL_UNHEALTHY_MESSAGE
+) : IOException(message)
 
 data class RoutedLlmResult(
     val result: LlmResult,
@@ -18,7 +25,8 @@ data class RoutedLlmResult(
 class ModelRouter(
     private val registry: ProviderRegistry,
     private val settingsRepository: SettingsRepository? = null,
-    private val networkMonitor: NetworkMonitor
+    private val networkMonitor: NetworkMonitor,
+    private val systemHealthMonitor: SystemHealthMonitor = SystemHealthMonitor()
 ) {
 
     suspend fun routeAndGenerate(prompt: String, tools: List<ToolDef>): LlmResult =
@@ -30,15 +38,54 @@ class ModelRouter(
         localTools: List<ToolDef> = request.tools
     ): RoutedLlmResult {
         if (!networkMonitor.isOnline()) {
-            val localResult = tryTier(
-                tier = ModelTier.LOCAL,
-                request = LlmRequest(prompt = localPrompt, tools = localTools),
-                allowNotReady = true
-            )
+            if (isDeviceUnhealthyForLocal()) {
+                Log.w(TAG, "Offline mode: Device performance mode is BLOCKED or unhealthy")
+                return RoutedLlmResult(
+                    result = LlmResult(text = LOCAL_UNHEALTHY_MESSAGE),
+                    tier = ModelTier.LOCAL,
+                    usedFallback = true,
+                    isOffline = true
+                )
+            }
+            val localProviders = registry.getByTier(ModelTier.LOCAL)
+            if (localProviders.isEmpty()) {
+                val reason = "No local providers registered in ProviderRegistry"
+                Log.e(TAG, "Offline error: $reason")
+                throw IOException("Offline and no local provider available: $reason")
+            }
+            for (provider in localProviders) {
+                val ready = provider.isReady()
+                Log.d(TAG, "Offline check provider '${provider.id}': isReady=$ready")
+            }
+            val localResult = try {
+                tryTier(
+                    tier = ModelTier.LOCAL,
+                    request = LlmRequest(prompt = localPrompt, tools = localTools),
+                    allowNotReady = true
+                )
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                null
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("quá nóng") || msg.contains("pin yếu") || msg.contains("BLOCKED") || msg.contains("blocked")) {
+                    Log.w(TAG, "Offline local LLM execution threw BLOCKED error: ${e.message}")
+                    return RoutedLlmResult(
+                        result = LlmResult(text = LOCAL_UNHEALTHY_MESSAGE),
+                        tier = ModelTier.LOCAL,
+                        usedFallback = true,
+                        isOffline = true
+                    )
+                }
+                null
+            }
             if (localResult != null) {
                 return RoutedLlmResult(localResult, ModelTier.LOCAL, usedFallback = true, isOffline = true)
             }
-            throw IOException("Offline and no local provider available")
+            val providerStatus = localProviders.joinToString { p -> "${p.id}(isReady=${p.isReady()})" }
+            val failureReason = "Local LLM failed to generate or initialize. Provider status: $providerStatus"
+            Log.e(TAG, "Offline error: $failureReason")
+            throw IOException("Offline and no local provider available ($failureReason)")
         }
 
         val cloudProvider = registry.getByTier(ModelTier.CLOUD).firstOrNull { it.isReady() }
@@ -100,15 +147,54 @@ class ModelRouter(
         localPrompt: String,
         localTools: List<ToolDef>
     ): RoutedLlmResult? {
-        val enabled = runCatching { settingsRepository?.isLocalFallbackEnabled() ?: true }
-            .getOrDefault(true)
+        val enabled = try {
+            settingsRepository?.isLocalFallbackEnabled() ?: true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            true
+        }
         if (!enabled) return null
-        val localResult = tryTier(
-            tier = ModelTier.LOCAL,
-            request = LlmRequest(prompt = localPrompt, tools = localTools),
-            allowNotReady = true
-        ) ?: return null
+        if (isDeviceUnhealthyForLocal()) {
+            if (networkMonitor.isOnline()) {
+                val cloudResult = try {
+                    tryTier(
+                        tier = ModelTier.CLOUD,
+                        request = LlmRequest(prompt = localPrompt, tools = localTools),
+                        allowNotReady = false
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (cloudResult != null) {
+                    return RoutedLlmResult(cloudResult, ModelTier.CLOUD, usedFallback = true)
+                }
+            }
+            throw LocalUnhealthyException()
+        }
+        val localResult = try {
+            tryTier(
+                tier = ModelTier.LOCAL,
+                request = LlmRequest(prompt = localPrompt, tools = localTools),
+                allowNotReady = true
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return null
         return RoutedLlmResult(localResult, ModelTier.LOCAL, usedFallback = true)
+    }
+
+    private fun isDeviceUnhealthyForLocal(): Boolean {
+        if (systemHealthMonitor.getPerformanceMode() == DevicePerformanceMode.BLOCKED) {
+            return true
+        }
+        val throttled = systemHealthMonitor.isThermalThrottled()
+        val battery = systemHealthMonitor.getBatteryLevel()
+        return throttled || battery in 0 until MIN_BATTERY_FOR_LOCAL
     }
 
     private suspend fun tryTier(
@@ -118,14 +204,24 @@ class ModelRouter(
     ): LlmResult? {
         val candidates = registry.getByTier(tier)
         for (provider in candidates) {
-            if (!allowNotReady && !provider.isReady()) continue
+            if (!allowNotReady && !provider.isReady()) {
+                Log.d(TAG, "Provider '${provider.id}' (tier=$tier) is not ready, skipping.")
+                continue
+            }
             try {
                 return provider.generate(request.prompt, request.tools)
             } catch (e: CancellationException) {
                 if (e !is TimeoutCancellationException) throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.e(TAG, "Provider '${provider.id}' (tier=$tier) generate failed: ${e.message}", e)
             }
         }
         return null
+    }
+
+    companion object {
+        private const val TAG = "ModelRouter"
+        const val MIN_BATTERY_FOR_LOCAL = 15
+        const val LOCAL_UNHEALTHY_MESSAGE = "Thưa ngài, thiết bị đang quá nhiệt hoặc pin yếu. Tôi không thể chạy bộ não cục bộ lúc này."
     }
 }

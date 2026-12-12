@@ -1,5 +1,9 @@
 package com.jarvis.mobile.ui.home
 
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
@@ -44,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,9 +114,9 @@ internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Un
     }
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.padding(horizontal = 16.dp).fillMaxWidth().background(JC.ChipOff, RoundedCornerShape(14.dp)).padding(4.dp),
+            Modifier.padding(horizontal = 4.dp).fillMaxWidth().background(JC.ChipOff, RoundedCornerShape(14.dp)).padding(2.dp),
         ) {
-            listOf("Hội thoại" to ui.sessions.size, "Trí nhớ" to ui.memories.size, "Hệ thống" to null, "C\u00F4ng vi\u1EC7c" to null).forEachIndexed { i, (label, count) ->
+            listOf("Hội thoại" to ui.sessions.size, "Trí nhớ" to ui.memories.size, "Hệ thống" to null, "Công việc" to null, "Tri thức" to ui.documents.size, "Tác vụ" to ui.tasks.size, "Tự động" to ui.workflows.size).forEachIndexed { i, (label, count) ->
                 val on = tab == i
                 Row(
                     Modifier
@@ -122,9 +128,8 @@ internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Un
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (i == 3) Icon(Icons.Filled.Checklist, contentDescription = null, tint = if (on) JC.TextMain else JC.IconDim, modifier = Modifier.size(16.dp))
-                    Text(label, color = if (on) JC.TextMain else JC.IconDim, fontSize = 14.sp)
-                    if (count != null) Text("  $count", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    Text(label, color = if (on) JC.TextMain else JC.IconDim, fontSize = 9.sp, maxLines = 1)
+                    if (count != null) Text(" $count", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 8.sp)
                 }
             }
         }
@@ -132,13 +137,32 @@ internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Un
             0 -> ConversationsTab(ui, actions, onResumed)
             1 -> MemoryTab(ui, actions)
             2 -> SystemTab(ui, actions)
-            else -> TasksTab(ui, actions)
+            3 -> TasksTab(ui, actions)
+            4 -> KnowledgeBasePanel(ui, actions)
+            5 -> TaskPanel(ui, actions)
+            else -> AutomationPanel(ui, actions)
         }
     }
 }
 
 @Composable
 private fun TasksTab(ui: HomeUiState, actions: HomeActions) {
+    val context = LocalContext.current
+    var noteToExport by remember { mutableStateOf<NoteEntity?>(null) }
+
+    val createDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        val targetNote = noteToExport
+        if (uri != null && targetNote != null) {
+            actions.onSaveNoteToUri(targetNote, uri) { success ->
+                val msg = if (success) "Đã lưu file thành công" else "Lưu file thất bại"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+        noteToExport = null
+    }
+
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
@@ -149,7 +173,15 @@ private fun TasksTab(ui: HomeUiState, actions: HomeActions) {
         items(ui.todos, key = { "todo-${it.id}" }) { todo -> TodoTaskRow(todo, actions) }
         item { SectionLabel("GHI CHÚ") }
         if (ui.notes.isEmpty()) item { EmptyTaskMessage("Chưa có ghi chú") }
-        items(ui.notes, key = { "note-${it.id}" }) { note -> NoteTaskRow(note) }
+        items(ui.notes, key = { "note-${it.id}" }) { note ->
+            NoteTaskRow(note = note, onExport = { target ->
+                noteToExport = target
+                val sanitizedTitle = target.title.ifBlank { "Ghi_chu" }
+                    .replace(Regex("""[^\w\s\-]"""), "_")
+                    .replace(Regex("""\s+"""), "_")
+                createDocLauncher.launch("$sanitizedTitle.txt")
+            })
+        }
         item { SectionLabel("NHẮC NHỞ") }
         if (ui.reminders.isEmpty()) item { EmptyTaskMessage("Chưa có lời nhắc") }
         items(ui.reminders, key = { "reminder-${it.id}" }) { reminder -> ReminderTaskRow(reminder) }
@@ -174,10 +206,18 @@ private fun TodoTaskRow(todo: TodoEntity, actions: HomeActions) {
 }
 
 @Composable
-private fun NoteTaskRow(note: NoteEntity) {
-    Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(12.dp)).padding(12.dp)) {
-        Text(note.title, color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        Text(note.content, color = JC.TextBody, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+private fun NoteTaskRow(note: NoteEntity, onExport: (NoteEntity) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(note.title, color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(note.content, color = JC.TextBody, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+        IconButton(onClick = { onExport(note) }) {
+            Icon(Icons.Filled.Share, contentDescription = "Xuất ghi chú", tint = JC.IconDim)
+        }
     }
 }
 
@@ -468,6 +508,32 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item(key = "device_health") {
+            val health = ui.deviceHealth
+            val thermalText = if (health.isThermalThrottled) "Nóng" else "Bình thường"
+            val ramGb = health.availableRamBytes / (1024.0 * 1024.0 * 1024.0)
+            val ramFormatted = String.format(Locale.US, "%.1f", ramGb)
+            val isWarning = health.isThermalThrottled || health.batteryLevel < 15
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(JC.Card, RoundedCornerShape(12.dp))
+                    .border(
+                        1.dp,
+                        if (isWarning) JC.Amber.copy(alpha = 0.6f) else JC.CardBorder,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Sức khỏe thiết bị: Pin ${health.batteryLevel}% | Nhiệt độ: $thermalText | RAM trống: $ramFormatted GB",
+                    color = if (isWarning) JC.Amber else JC.TextBody,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
         ui.usage?.let { u ->
             item(key = "gemini_usage") {
                 Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp)).padding(16.dp)) {
@@ -518,7 +584,7 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
                 ) {
                     Text(item.toolName, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     if (item.details.isNotBlank()) {
-                        Text(item.details, color = JC.IconDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                        Text(formatApprovalMessage(item.toolName, item.details), color = JC.IconDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     }
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlineAction("Từ chối", Modifier.weight(1f), {

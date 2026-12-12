@@ -1,7 +1,7 @@
-
 package com.jarvis.mobile.domain.model
 
 import com.jarvis.mobile.domain.model.ChatMessage
+import org.json.JSONObject
 
 data class UserInput(
     val text: String,
@@ -11,13 +11,45 @@ data class UserInput(
     // verification/session layer). An input is never trusted as owner by
     // default.
     val isOwner: Boolean = false,
-    val source: String = "UI"
-)
+    val source: String = "UI",
+    val imageData: ByteArray? = null,
+    val channel: String = "text"
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+
+        other as UserInput
+
+        if (text != other.text) return false
+        if (history != other.history) return false
+        if (speakerScore != other.speakerScore) return false
+        if (isOwner != other.isOwner) return false
+        if (source != other.source) return false
+        if (imageData != null) {
+            if (other.imageData == null) return false
+            if (!imageData.contentEquals(other.imageData)) return false
+        } else if (other.imageData != null) return false
+
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = text.hashCode()
+        result = 31 * result + history.hashCode()
+        result = 31 * result + speakerScore.hashCode()
+        result = 31 * result + isOwner.hashCode()
+        result = 31 * result + source.hashCode()
+        result = 31 * result + (imageData?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 data class BrainReply(
     val text: String,
     val executedTools: List<String> = emptyList(),
     val isError: Boolean = false,
     val requiresConfirmation: Boolean = false,
-    val pendingActionName: String? = null
+    val pendingActionName: String? = null,
+    val pendingArgs: JSONObject? = null
 )

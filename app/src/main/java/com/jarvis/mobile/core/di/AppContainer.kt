@@ -17,10 +17,18 @@ import com.jarvis.mobile.data.security.DatabaseCorruptedException
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.brain.ModelRouter
 import com.jarvis.mobile.domain.brain.ProviderRegistry
+import com.jarvis.mobile.data.search.GeminiEmbeddingProvider
+import com.jarvis.mobile.data.search.TavilySearchProvider
 import com.jarvis.mobile.domain.repository.ChatRepository
 import com.jarvis.mobile.domain.repository.MemoryRepository
 import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.domain.repository.UsageRepository
+import com.jarvis.mobile.domain.search.EmbeddingProvider
+import com.jarvis.mobile.domain.search.KnowledgeBaseManager
+import com.jarvis.mobile.domain.search.SearchOrchestrator
+import com.jarvis.mobile.domain.search.SearchProvider
+import com.jarvis.mobile.domain.system.SystemHealthMonitor
+import com.jarvis.mobile.domain.task.TaskManager
 import com.jarvis.mobile.tools.ToolExecutor
 
 class AppContainer(context: Context) {
@@ -64,15 +72,46 @@ class AppContainer(context: Context) {
         database?.let { UsageRepositoryImpl(it) }
     }
 
+    val tavilySearchProvider: SearchProvider by lazy {
+        TavilySearchProvider()
+    }
+
+    val searchOrchestrator: SearchOrchestrator by lazy {
+        SearchOrchestrator(listOf(tavilySearchProvider))
+    }
+
+    val embeddingProvider: EmbeddingProvider by lazy {
+        GeminiEmbeddingProvider(apiKey = BuildConfig.GEMINI_API_KEY)
+    }
+
+    val knowledgeBaseManager: KnowledgeBaseManager by lazy {
+        KnowledgeBaseManager(
+            documentDao = database?.documentDao(),
+            documentChunkDao = database?.documentChunkDao(),
+            embeddingProvider = embeddingProvider
+        )
+    }
+
+    val taskManager: TaskManager by lazy {
+        TaskManager(taskDao = database?.taskDao())
+    }
+
     val toolExecutor: ToolExecutor by lazy {
         ToolExecutor(
             db = database,
-            context = appContext
+            context = appContext,
+            searchOrchestrator = searchOrchestrator,
+            knowledgeBaseManager = knowledgeBaseManager,
+            taskManager = taskManager
         )
     }
 
     val networkMonitor: NetworkMonitor by lazy {
         AndroidNetworkMonitor(appContext)
+    }
+
+    val systemHealthMonitor: SystemHealthMonitor by lazy {
+        SystemHealthMonitor(appContext)
     }
 
     val providerRegistry: ProviderRegistry by lazy {
@@ -94,7 +133,8 @@ class AppContainer(context: Context) {
         ModelRouter(
             registry = providerRegistry,
             settingsRepository = settingsRepository,
-            networkMonitor = networkMonitor
+            networkMonitor = networkMonitor,
+            systemHealthMonitor = systemHealthMonitor
         )
     }
 

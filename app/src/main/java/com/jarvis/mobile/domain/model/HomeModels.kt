@@ -1,9 +1,13 @@
 package com.jarvis.mobile.domain.model
 
+import android.net.Uri
+import com.jarvis.mobile.data.local.entity.DocumentEntity
 import com.jarvis.mobile.data.local.entity.MemoryEntity
 import com.jarvis.mobile.data.local.entity.NoteEntity
 import com.jarvis.mobile.data.local.entity.ReminderEntity
+import com.jarvis.mobile.data.local.entity.TaskEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
+import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.voice.service.JarvisState
 
 /** Một đoạn chat (session) trong Nhật ký. */
@@ -32,6 +36,12 @@ data class ToolLogItem(
 )
 
 data class GeminiUsage(val costUsd: Double, val callsToday: Int, val dailyLimit: Int, val avgLatencyMs: Long, val lastLatencyMs: Long = 0L)
+
+data class DeviceHealthStatus(
+    val batteryLevel: Int = 100,
+    val isThermalThrottled: Boolean = false,
+    val availableRamBytes: Long = 0L
+)
 
 data class ApprovalItem(
     val id: Long,
@@ -82,11 +92,20 @@ data class HomeUiState(
     val toolLogCount24h: Int = 0,
     val usage: GeminiUsage? = null,
     val pendingApprovals: List<ApprovalItem> = emptyList(),
+    val isInteractingViaVoice: Boolean = false,
+    val isVoiceMode: Boolean = false,
+    val isWaitingForVoiceConfirm: Boolean = false,
     val memories: List<MemoryEntity> = emptyList(),
     val todos: List<TodoEntity> = emptyList(),
     val notes: List<NoteEntity> = emptyList(),
     val reminders: List<ReminderEntity> = emptyList(),
+    val documents: List<DocumentEntity> = emptyList(),
+    val tasks: List<TaskEntity> = emptyList(),
+    val workflows: List<WorkflowEntity> = emptyList(),
+    val selectedImageUri: Uri? = null,
+    val isKnowledgeProcessing: Boolean = false,
     val isBackupProcessing: Boolean = false,
+    val deviceHealth: DeviceHealthStatus = DeviceHealthStatus(),
 )
 
 /** Mọi thao tác người dùng trên màn hình chính. */
@@ -117,4 +136,11 @@ interface HomeActions {
     fun onDeleteMemory(key: String) {}
     fun onCompleteTodo(id: Long) {}
     fun onDeleteTodo(id: Long) {}
+    fun onImportDocument(uri: Uri) {}
+    fun onDeleteDocument(documentId: Long) {}
+    fun onSelectImage(uri: Uri?) {}
+    fun onClearImage() {}
+    fun onToggleWorkflow(id: String, isEnabled: Boolean) {}
+    fun onDeleteWorkflow(id: String) {}
+    fun onSaveNoteToUri(note: NoteEntity, uri: Uri, onResult: (Boolean) -> Unit = {}) {}
 }

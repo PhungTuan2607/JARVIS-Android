@@ -2,13 +2,13 @@ package com.jarvis.mobile.voice.wakeword
 
 import android.util.Log
 import com.jarvis.mobile.voice.audio.AudioPipeline
+import com.jarvis.mobile.voice.audio.AudioUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.sqrt
 
 /**
  * 2-Clap Fallback Detector Implementation.
@@ -46,7 +46,7 @@ class ClapDetector(
                 if (!isRunning) return@collect
 
                 val shorts = byteArrayToShortArray(chunk.data)
-                val currentRms = calculateRms(shorts)
+                val currentRms = AudioUtils.computeRms(shorts)
                 val now = chunk.timestampMs
 
                 // 1. Log RMS for debugging acoustic energy spikes
@@ -103,15 +103,6 @@ class ClapDetector(
         val shorts = ShortArray(byteArray.size / 2)
         ByteBuffer.wrap(byteArray).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
         return shorts
-    }
-
-    private fun calculateRms(buffer: ShortArray): Double {
-        if (buffer.isEmpty()) return 0.0
-        var sum = 0.0
-        for (sample in buffer) {
-            sum += sample * sample
-        }
-        return sqrt(sum / buffer.size)
     }
 
     override fun stopListening() {

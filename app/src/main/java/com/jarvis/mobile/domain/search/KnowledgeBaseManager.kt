@@ -1,0 +1,198 @@
+package com.jarvis.mobile.domain.search
+
+import android.util.Log
+import com.jarvis.mobile.data.local.dao.DocumentChunkDao
+import com.jarvis.mobile.data.local.dao.DocumentDao
+import com.jarvis.mobile.data.local.entity.DocumentChunkEntity
+import com.jarvis.mobile.data.local.entity.DocumentEntity
+import com.jarvis.mobile.data.security.SensitiveDataFilter
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+
+class KnowledgeBaseManager(
+    private val documentDao: DocumentDao? = null,
+    private val documentChunkDao: DocumentChunkDao? = null,
+    private val embeddingProvider: EmbeddingProvider,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+) {
+
+    suspend fun ingestDocument(
+        title: String,
+        content: String,
+        filePath: String = "",
+        mimeType: String = "text/plain"
+    ): Long = withContext(ioDispatcher) {
+        val trimmedContent = content.trim()
+        if (trimmedContent.isEmpty()) {
+            Log.w("KnowledgeBaseManager", "ingestDocument aborted: content is empty")
+            return@withContext 0L
+        }
+        if (SensitiveDataFilter.isSensitiveData(trimmedContent)) {
+            Log.w("KnowledgeBaseManager", "ingestDocument aborted: sensitive data detected")
+            return@withContext 0L
+        }
+
+        Log.d("KnowledgeBaseManager", "ingestDocument START: title=\"$title\", length=${trimmedContent.length} chars")
+
+        val docEntity = DocumentEntity(
+            title = title.ifBlank { "Tài liệu không tên" },
+            filePath = filePath,
+            mimeType = mimeType,
+            createdAt = System.currentTimeMillis()
+        )
+
+        val docId = documentDao?.insertDocument(docEntity) ?: 1L
+        val chunks = chunkText(trimmedContent)
+        Log.d("KnowledgeBaseManager", "ingestDocument CHUNKS: cut into ${chunks.size} chunks for docId=$docId")
+
+        val chunkEntities = mutableListOf<DocumentChunkEntity>()
+        chunks.forEachIndexed { index, chunkText ->
+            val vector = try {
+                embeddingProvider.embed(chunkText)
+            } catch (e: Exception) {
+                Log.w("KnowledgeBaseManager", "Failed to embed chunk $index: ${e.message}")
+                FloatArray(0)
+            }
+            val blob = floatArrayToByteArray(vector)
+            chunkEntities.add(
+                DocumentChunkEntity(
+                    documentId = docId,
+                    content = chunkText,
+                    embeddingBlob = blob,
+                    chunkIndex = index
+                )
+            )
+        }
+
+        if (chunkEntities.isNotEmpty()) {
+            documentChunkDao?.insertChunks(chunkEntities)
+            Log.d("KnowledgeBaseManager", "ingestDocument SUCCESS: saved ${chunkEntities.size} chunk entities to DB for docId=$docId")
+        } else {
+            Log.w("KnowledgeBaseManager", "ingestDocument WARNING: 0 chunk entities saved for docId=$docId")
+        }
+
+        docId
+    }
+
+    suspend fun searchKnowledge(query: String, limit: Int = 3): List<String> = withContext(ioDispatcher) {
+        val trimmedQuery = query.trim()
+        if (trimmedQuery.isEmpty()) {
+            Log.d("KnowledgeBaseManager", "searchKnowledge aborted: query is empty")
+            return@withContext emptyList()
+        }
+
+        Log.d("KnowledgeBaseManager", "searchKnowledge START: query=\"$trimmedQuery\"")
+
+        val allChunks = documentChunkDao?.getAllChunks().orEmpty()
+        Log.d("KnowledgeBaseManager", "searchKnowledge: total chunks in DB = ${allChunks.size}")
+
+        if (allChunks.isEmpty()) {
+            Log.w("KnowledgeBaseManager", "searchKnowledge: DB has NO chunks stored!")
+            return@withContext emptyList()
+        }
+
+        val queryVector = try {
+            embeddingProvider.embed(trimmedQuery)
+        } catch (e: Exception) {
+            Log.w("KnowledgeBaseManager", "Failed to embed query: ${e.message}")
+            FloatArray(0)
+        }
+        Log.d("KnowledgeBaseManager", "searchKnowledge: queryVector size = ${queryVector.size}")
+
+        val scoredChunks = if (queryVector.isNotEmpty()) {
+            allChunks.map { chunk ->
+                val chunkVec = byteArrayToFloatArray(chunk.embeddingBlob)
+                val score = if (chunkVec.isNotEmpty()) cosineSimilarity(queryVector, chunkVec) else 0f
+                chunk to score
+            }.sortedByDescending { it.second }
+        } else {
+            allChunks.map { chunk ->
+                val score = if (chunk.content.contains(trimmedQuery, ignoreCase = true)) 1f else 0f
+                chunk to score
+            }.sortedByDescending { it.second }
+        }
+
+        if (scoredChunks.isNotEmpty()) {
+            val topScore = scoredChunks.first().second
+            val topSnippet = scoredChunks.first().first.content.take(80).replace("\n", " ")
+            Log.d("KnowledgeBaseManager", "searchKnowledge TOP 1: score = $topScore | snippet = \"$topSnippet\"")
+        } else {
+            Log.d("KnowledgeBaseManager", "searchKnowledge: no chunks scored in DB")
+        }
+
+        var results = scoredChunks.take(limit).map { it.first.content }
+        if (results.isEmpty()) {
+            val queryKeywords = trimmedQuery.lowercase().split(Regex("""\s+""")).filter { it.length >= 2 }
+            Log.d("KnowledgeBaseManager", "searchKnowledge: fallback keyword search with ${queryKeywords.size} keywords")
+            results = allChunks.map { chunk ->
+                val contentLower = chunk.content.lowercase()
+                val matchCount = queryKeywords.count { contentLower.contains(it) }
+                chunk to matchCount
+            }.filter { it.second > 0 }
+                .sortedByDescending { it.second }
+                .take(limit)
+                .map { it.first.content }
+        }
+
+        Log.d("KnowledgeBaseManager", "searchKnowledge END: returning ${results.size} matching chunk contents")
+        return@withContext results
+    }
+
+    private fun chunkText(text: String, chunkSize: Int = 500, overlap: Int = 50): List<String> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.length <= chunkSize) return listOf(trimmed)
+
+        val chunks = mutableListOf<String>()
+        var start = 0
+        while (start < trimmed.length) {
+            val end = (start + chunkSize).coerceAtMost(trimmed.length)
+            val chunk = trimmed.substring(start, end).trim()
+            if (chunk.isNotEmpty()) {
+                chunks.add(chunk)
+            }
+            start += (chunkSize - overlap).coerceAtLeast(1)
+            if (start >= trimmed.length || end == trimmed.length) break
+        }
+        return chunks
+    }
+
+    companion object {
+        fun floatArrayToByteArray(floats: FloatArray): ByteArray {
+            if (floats.isEmpty()) return ByteArray(0)
+            val buffer = ByteBuffer.allocate(floats.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (f in floats) {
+                buffer.putFloat(f)
+            }
+            return buffer.array()
+        }
+
+        fun byteArrayToFloatArray(bytes: ByteArray): FloatArray {
+            if (bytes.isEmpty() || bytes.size % 4 != 0) return FloatArray(0)
+            val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val floats = FloatArray(bytes.size / 4)
+            for (i in floats.indices) {
+                floats[i] = buffer.getFloat()
+            }
+            return floats
+        }
+
+        fun cosineSimilarity(v1: FloatArray, v2: FloatArray): Float {
+            if (v1.isEmpty() || v2.isEmpty() || v1.size != v2.size) return 0f
+            var dotProduct = 0f
+            var norm1 = 0f
+            var norm2 = 0f
+            for (i in v1.indices) {
+                dotProduct += v1[i] * v2[i]
+                norm1 += v1[i] * v1[i]
+                norm2 += v2[i] * v2[i]
+            }
+            if (norm1 == 0f || norm2 == 0f) return 0f
+            return dotProduct / (sqrt(norm1) * sqrt(norm2))
+        }
+    }
+}

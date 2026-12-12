@@ -5,9 +5,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,11 +21,14 @@ import com.jarvis.mobile.data.backup.BackupResult
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.ApiUsageEntity
+import com.jarvis.mobile.data.local.entity.DocumentEntity
 import com.jarvis.mobile.data.local.entity.NoteEntity
 import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
+import com.jarvis.mobile.data.search.GeminiEmbeddingProvider
+import com.jarvis.mobile.domain.search.KnowledgeBaseManager
 import com.jarvis.mobile.data.repository.ChatRepositoryImpl
 import com.jarvis.mobile.data.repository.MemoryRepositoryImpl
 import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
@@ -31,6 +37,7 @@ import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.data.security.SpeakerCipher
 import com.jarvis.mobile.data.security.DatabaseCorruptedException
 import com.jarvis.mobile.domain.model.ApprovalItem
+import com.jarvis.mobile.domain.model.DeviceHealthStatus
 import com.jarvis.mobile.domain.model.GeminiUsage
 import com.jarvis.mobile.domain.model.HomeActions
 import com.jarvis.mobile.domain.model.HomeUiState
@@ -42,6 +49,7 @@ import com.jarvis.mobile.domain.model.VoiceSettings
 import com.jarvis.mobile.domain.model.WakeSettings
 import com.jarvis.mobile.domain.repository.ChatRepository
 import com.jarvis.mobile.domain.repository.SettingsRepository
+import com.jarvis.mobile.domain.system.SystemHealthMonitor
 import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.voice.VoiceManager
 import com.jarvis.mobile.voice.model.VoiceState
@@ -53,6 +61,7 @@ import com.jarvis.mobile.voice.tts.AndroidTextToSpeech
 import com.jarvis.mobile.voice.tts.VoiceProfileManager
 import com.jarvis.mobile.voice.verifier.MultiPhraseEnrollmentManager
 import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
+import com.jarvis.mobile.work.WorkflowScheduler
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +78,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.TimeoutCancellationException
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 
 class HomeViewModel @JvmOverloads constructor(
@@ -139,6 +149,15 @@ class HomeViewModel @JvmOverloads constructor(
     private val voiceController: JarvisVoiceController =
         voiceControllerOverride ?: createVoiceController(application)
 
+    private val knowledgeBaseManager: KnowledgeBaseManager by lazy {
+        KnowledgeBaseManager(
+            documentDao = db?.documentDao(),
+            documentChunkDao = db?.documentChunkDao(),
+            embeddingProvider = GeminiEmbeddingProvider(apiKey = BuildConfig.GEMINI_API_KEY, ioDispatcher = ioDispatcher),
+            ioDispatcher = ioDispatcher
+        )
+    }
+
     private val _ui = MutableStateFlow(HomeUiState())
     val ui: StateFlow<HomeUiState> = _ui.asStateFlow()
     private val _isOwner = MutableStateFlow(false)
@@ -153,6 +172,9 @@ class HomeViewModel @JvmOverloads constructor(
     val notes: StateFlow<List<NoteEntity>> = _notes.asStateFlow()
     private val _reminders = MutableStateFlow<List<ReminderEntity>>(emptyList())
     val reminders: StateFlow<List<ReminderEntity>> = _reminders.asStateFlow()
+    private val _deviceHealth = MutableStateFlow(DeviceHealthStatus())
+    val deviceHealth: StateFlow<DeviceHealthStatus> = _deviceHealth.asStateFlow()
+    private val systemHealthMonitor = SystemHealthMonitor(application.applicationContext)
 
     private val _backupEvents = MutableSharedFlow<BackupEvent>(extraBufferCapacity = 4)
     val backupEvents: SharedFlow<BackupEvent> = _backupEvents.asSharedFlow()
@@ -162,6 +184,11 @@ class HomeViewModel @JvmOverloads constructor(
     private var serviceStateJob: Job? = null
     private var serviceAudioJob: Job? = null
     private var serviceConvJob: Job? = null
+    private var serviceVoiceInteractionJob: Job? = null
+    private var serviceVoiceModeJob: Job? = null
+    private var isLocalVoiceInteraction = false
+    private var serviceVoiceMode = false
+    private var rawPendingApprovals: List<ApprovalItem> = emptyList()
     private var boundService: JarvisService? = null
     private var isServiceBound = false
 
@@ -194,6 +221,26 @@ class HomeViewModel @JvmOverloads constructor(
                     }
                 }
             }
+
+            serviceVoiceInteractionJob?.cancel()
+            serviceVoiceInteractionJob = viewModelScope.launch {
+                s.isInteractingViaVoice.collect { viaVoice ->
+                    _ui.value = _ui.value.copy(
+                        isInteractingViaVoice = viaVoice || isLocalVoiceInteraction
+                    )
+                }
+            }
+
+            serviceVoiceModeJob?.cancel()
+            serviceVoiceModeJob = viewModelScope.launch {
+                s.isVoiceMode.collect { voiceMode ->
+                    serviceVoiceMode = voiceMode
+                    _ui.value = _ui.value.copy(
+                        isVoiceMode = effectiveVoiceMode(),
+                        pendingApprovals = visiblePendingApprovals()
+                    )
+                }
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -202,6 +249,14 @@ class HomeViewModel @JvmOverloads constructor(
             serviceStateJob?.cancel()
             serviceAudioJob?.cancel()
             serviceConvJob?.cancel()
+            serviceVoiceInteractionJob?.cancel()
+            serviceVoiceModeJob?.cancel()
+            serviceVoiceMode = false
+            _ui.value = _ui.value.copy(
+                isInteractingViaVoice = isLocalVoiceInteraction,
+                isVoiceMode = effectiveVoiceMode(),
+                pendingApprovals = visiblePendingApprovals()
+            )
         }
     }
 
@@ -226,6 +281,22 @@ class HomeViewModel @JvmOverloads constructor(
             while (isActive) {
                 _isOwner.value = isOwnerSessionAuthenticated()
                 delay(1_000)
+            }
+        }
+        viewModelScope.launch {
+            while (isActive) {
+                val health = withContext(ioDispatcher) {
+                    runCatching {
+                        DeviceHealthStatus(
+                            batteryLevel = systemHealthMonitor.getBatteryLevel(),
+                            isThermalThrottled = systemHealthMonitor.isThermalThrottled(),
+                            availableRamBytes = systemHealthMonitor.getAvailableRam()
+                        )
+                    }.getOrDefault(DeviceHealthStatus())
+                }
+                _deviceHealth.value = health
+                _ui.value = _ui.value.copy(deviceHealth = health)
+                delay(5_000L)
             }
         }
     }
@@ -294,18 +365,22 @@ class HomeViewModel @JvmOverloads constructor(
             val geminiUsage = usageEntity?.toGeminiUsage() ?: GeminiUsage(0.0, 0, BuildConfig.GEMINI_DAILY_CALL_CAP, 0)
 
             database.approvalDao().expireOld()
-            val pendingApprovals = database.approvalDao().getPendingActive().map {
-                ApprovalItem(
-                    id = it.id,
-                    toolName = it.toolName,
-                    details = it.details,
-                    createdAt = it.createdAt,
-                    expiresAt = it.expiresAt
-                )
-            }
+            val pendingApprovals = database.approvalDao().getPendingActive()
+                .filter { it.source == "text" }
+                .map {
+                    ApprovalItem(
+                        id = it.id,
+                        toolName = it.toolName,
+                        details = it.details,
+                        createdAt = it.createdAt,
+                        expiresAt = it.expiresAt
+                    )
+                }
             val memories = database.memoryDao().getAll()
+            val documents = database.documentDao().getAllDocuments()
 
             withContext(mainDispatcher) {
+                rawPendingApprovals = pendingApprovals
                 _ui.value = _ui.value.copy(
                     messages = messages,
                     sessions = sessions,
@@ -314,8 +389,10 @@ class HomeViewModel @JvmOverloads constructor(
                     toolLogs = logs,
                     toolLogCount24h = logCount24h,
                     usage = geminiUsage,
-                    pendingApprovals = pendingApprovals,
-                    memories = memories
+                    pendingApprovals = visiblePendingApprovals(),
+                    isVoiceMode = effectiveVoiceMode(),
+                    memories = memories,
+                    documents = documents
                 )
             }
         }
@@ -323,6 +400,16 @@ class HomeViewModel @JvmOverloads constructor(
 
     private fun observeTasks() {
         val database = db ?: return
+        viewModelScope.launch {
+            database.taskDao().observeAllTasks().collect { list ->
+                _ui.value = _ui.value.copy(tasks = list)
+            }
+        }
+        viewModelScope.launch {
+            database.workflowDao().observeAllWorkflows().collect { list ->
+                _ui.value = _ui.value.copy(workflows = list)
+            }
+        }
         viewModelScope.launch {
             database.todoDao().getAll().collect { list ->
                 _todos.value = list
@@ -369,6 +456,62 @@ class HomeViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Kiểm tra xem hiện tại có luồng tương tác bằng giọng nói đang hoạt động hay không.
+     */
+    private fun isVoiceInteractionActive(): Boolean {
+        return isLocalVoiceInteraction || (boundService?.isInteractingViaVoice?.value == true)
+    }
+
+    /**
+     * Xác định ứng dụng có đang ở Chế độ Giọng nói (Voice Mode) hay không.
+     * 
+     * Tại sao cần hàm này?
+     * Tổng hợp trạng thái Voice Mode từ nhiều nguồn:
+     * - `serviceVoiceMode`: Cờ thủ công bật từ ViewModel/UI.
+     * - `boundService?.isVoiceMode?.value`: Cờ Voice Mode chạy ngầm từ JarvisService (khi nhận từ khóa).
+     * - `isLocalVoiceInteraction`: Tương tác thoại ngắn từ nút Mic trên màn hình.
+     * - `_ui.value.state is JarvisState.WaitingApproval`: Trạng thái đang chờ phê duyệt bằng giọng nói.
+     * 
+     * Khi hàm này trả về `true`, ứng dụng sẽ chặn hoàn toàn các Popup UI không cần thiết.
+     */
+    private fun effectiveVoiceMode(): Boolean {
+        return serviceVoiceMode ||
+                (boundService?.isVoiceMode?.value == true) ||
+                (boundService?.isWaitingForVoiceConfirm?.value == true) ||
+                isLocalVoiceInteraction ||
+                _ui.value.isWaitingForVoiceConfirm ||
+                _ui.value.state is JarvisState.WaitingApproval
+    }
+
+    /**
+     * Lọc danh sách các yêu cầu phê duyệt hiển thị trên giao diện.
+     * 
+     * Tại sao cần hàm này?
+     * Nếu ứng dụng đang ở Voice Mode (`effectiveVoiceMode() == true`), hàm trả về `emptyList()`
+     * để ẩn hoàn toàn các Dialog/Popup phê duyệt trên UI, nhường luồng xác nhận cho TTS và Microphone.
+     * Ngược lại, ở chế độ nhập liệu bằng văn bản (Text Mode), trả về danh sách `rawPendingApprovals` từ CSDL.
+     */
+    private fun visiblePendingApprovals(): List<ApprovalItem> {
+        return if (effectiveVoiceMode()) emptyList() else rawPendingApprovals
+    }
+
+    internal fun setVoiceMode(enabled: Boolean) {
+        serviceVoiceMode = enabled
+        _ui.value = _ui.value.copy(
+            isVoiceMode = effectiveVoiceMode(),
+            pendingApprovals = visiblePendingApprovals()
+        )
+    }
+
+    internal fun setPendingApprovalsForTest(items: List<ApprovalItem>) {
+        rawPendingApprovals = items
+        _ui.value = _ui.value.copy(
+            pendingApprovals = visiblePendingApprovals(),
+            isVoiceMode = effectiveVoiceMode()
+        )
+    }
+
     private fun onVoiceStateChanged(voiceState: VoiceState) {
         val jarvisState = when (voiceState.status) {
             VoiceStatus.IDLE, VoiceStatus.INITIALIZING -> JarvisState.Standby
@@ -378,57 +521,153 @@ class HomeViewModel @JvmOverloads constructor(
             VoiceStatus.ERROR -> JarvisState.Error(voiceState.errorMessage ?: "Lỗi hệ thống")
         }
 
+        when (voiceState.status) {
+            VoiceStatus.LISTENING, VoiceStatus.PROCESSING, VoiceStatus.SPEAKING -> {
+                isLocalVoiceInteraction = true
+            }
+            VoiceStatus.IDLE, VoiceStatus.ERROR -> {
+                if (_ui.value.state !is JarvisState.Thinking && _ui.value.state !is JarvisState.WaitingApproval) {
+                    isLocalVoiceInteraction = false
+                }
+                runCatching { boundService?.resumeFromExternalStt() }
+            }
+            else -> {}
+        }
+
         _ui.value = _ui.value.copy(
             state = jarvisState,
-            partialText = voiceState.partialText
+            partialText = voiceState.partialText,
+            isInteractingViaVoice = isVoiceInteractionActive(),
+            isVoiceMode = effectiveVoiceMode(),
+            pendingApprovals = visiblePendingApprovals()
         )
     }
 
     private fun onTextRecognized(text: String) {
+        runCatching { boundService?.resumeFromExternalStt() }
         val clean = text.trim()
         if (clean.isNotBlank()) {
-            onSend(clean)
+            sendInternal(clean, viaVoice = true)
         }
     }
 
     override fun onMic() {
-        val current = _ui.value.state
-        if (current is JarvisState.Listening) {
-            voiceController.stopListening()
+        val service = boundService
+        if (service != null) {
+            val current = _ui.value.state
+            if (current is JarvisState.Listening) {
+                runCatching { service.stopSpeakingOrListening() }
+            } else {
+                isLocalVoiceInteraction = true
+                service.startManualVoiceInteraction()
+            }
         } else {
-            voiceController.startListening()
+            val current = _ui.value.state
+            if (current is JarvisState.Listening) {
+                runCatching { voiceController.stopListening() }
+            } else {
+                isLocalVoiceInteraction = true
+                _ui.value = _ui.value.copy(
+                    isInteractingViaVoice = true,
+                    isVoiceMode = effectiveVoiceMode(),
+                    pendingApprovals = visiblePendingApprovals()
+                )
+                runCatching { voiceController.startListening() }
+            }
         }
     }
 
     override fun onStopSpeaking() {
-        voiceController.stopListening()
-        voiceController.speak("")
-        _ui.value = _ui.value.copy(state = JarvisState.Standby)
+        isLocalVoiceInteraction = false
+        runCatching { voiceController.stopListening() }
+        runCatching { voiceController.speak("") }
+        runCatching { boundService?.resumeFromExternalStt() }
+        _ui.value = _ui.value.copy(
+            state = JarvisState.Standby,
+            isInteractingViaVoice = isVoiceInteractionActive(),
+            isVoiceMode = effectiveVoiceMode(),
+            pendingApprovals = visiblePendingApprovals()
+        )
+    }
+
+    override fun onSelectImage(uri: Uri?) {
+        _ui.value = _ui.value.copy(selectedImageUri = uri)
+    }
+
+    override fun onClearImage() {
+        _ui.value = _ui.value.copy(selectedImageUri = null)
+    }
+
+    private fun compressImageFromUri(uri: Uri): ByteArray? {
+        return try {
+            val contentResolver = getApplication<Application>().contentResolver
+            val inputStream = contentResolver.openInputStream(uri) ?: return null
+            val originalBitmap = BitmapFactory.decodeStream(inputStream)
+            inputStream.close()
+            if (originalBitmap == null) return null
+
+            val maxDim = 1024
+            val width = originalBitmap.width
+            val height = originalBitmap.height
+            val scaledBitmap = if (width > maxDim || height > maxDim) {
+                val ratio = width.toFloat() / height.toFloat()
+                val (targetW, targetH) = if (ratio > 1) {
+                    maxDim to (maxDim / ratio).toInt()
+                } else {
+                    (maxDim * ratio).toInt() to maxDim
+                }
+                Bitmap.createScaledBitmap(originalBitmap, targetW, targetH, true)
+            } else {
+                originalBitmap
+            }
+
+            val baos = ByteArrayOutputStream()
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+            baos.toByteArray()
+        } catch (e: Exception) {
+            Log.e(TAG, "compressImageFromUri error: ${e.message}", e)
+            null
+        }
     }
 
     override fun onSend(text: String) {
-        val clean = text.trim()
-        if (clean.isBlank()) return
+        sendInternal(text, viaVoice = false)
+    }
 
-        if (JarvisService.isEmergencyStopCommand(clean)) {
+    private fun sendInternal(text: String, viaVoice: Boolean) {
+        val clean = text.trim()
+        val imageUri = _ui.value.selectedImageUri
+        if (clean.isBlank() && imageUri == null) return
+
+        if (clean.isNotBlank() && JarvisService.isEmergencyStopCommand(clean)) {
             onEmergencyStop()
             return
         }
 
+        val imageData = if (imageUri != null) {
+            compressImageFromUri(imageUri)
+        } else null
+
+        isLocalVoiceInteraction = viaVoice
         _ui.value = _ui.value.copy(
             state = JarvisState.Thinking(""),
-            partialText = ""
+            partialText = "",
+            selectedImageUri = null,
+            isInteractingViaVoice = isVoiceInteractionActive(),
+            isVoiceMode = effectiveVoiceMode(),
+            pendingApprovals = visiblePendingApprovals()
         )
 
         sendMessageJob?.cancel()
         sendMessageJob = viewModelScope.launch(ioDispatcher) {
             try {
+                val promptText = if (clean.isNotBlank()) clean else "Hãy phân tích bức ảnh này."
                 val todayStr = LocalDate.now().toString()
                 val usageBefore = db?.apiUsageDao()?.getByDate(todayStr)
                 if (usageBefore != null && usageBefore.callCount >= BuildConfig.GEMINI_DAILY_CALL_CAP) {
                     val capMsg = "Đã đạt giới hạn ${BuildConfig.GEMINI_DAILY_CALL_CAP} lượt gọi Gemini hôm nay. Vui lòng thử lại vào ngày mai."
                     chatRepo?.addMessageOrQuickCall(
-                        question = clean,
+                        question = promptText,
                         answer = capMsg,
                         isForeground = true
                     )
@@ -456,8 +695,9 @@ class HomeViewModel @JvmOverloads constructor(
                 val reply = withTimeout(15_000L) {
                     brain.ask(
                         UserInput(
-                            text = clean,
-                            isOwner = isOwner
+                            text = promptText,
+                            isOwner = isOwner,
+                            imageData = imageData
                         )
                     )
                 }
@@ -498,9 +738,11 @@ class HomeViewModel @JvmOverloads constructor(
                 val updatedMemories = db?.memoryDao()?.getAll() ?: _ui.value.memories
                 val updatedUsage = db?.apiUsageDao()?.getByDate(todayStr)?.toGeminiUsage() ?: _ui.value.usage
                 db?.approvalDao()?.expireOld()
-                val pendingApprovals = db?.approvalDao()?.getPendingActive()?.map {
-                    ApprovalItem(it.id, it.toolName, it.details, it.createdAt, it.expiresAt)
-                } ?: emptyList()
+                val pendingApprovals = db?.approvalDao()?.getPendingActive()
+                    ?.filter { it.source == "text" }
+                    ?.map {
+                        ApprovalItem(it.id, it.toolName, it.details, it.createdAt, it.expiresAt)
+                    } ?: emptyList()
 
                 val targetState = when {
                     reply.requiresConfirmation -> JarvisState.WaitingApproval(reply.pendingActionName.orEmpty(), replyText)
@@ -511,6 +753,7 @@ class HomeViewModel @JvmOverloads constructor(
                 }
 
                 withContext(mainDispatcher) {
+                    rawPendingApprovals = pendingApprovals
                     _ui.value = _ui.value.copy(
                         state = targetState,
                         messages = updatedMessages,
@@ -518,10 +761,19 @@ class HomeViewModel @JvmOverloads constructor(
                         currentSession = currentSummary,
                         memories = updatedMemories,
                         usage = updatedUsage,
-                        pendingApprovals = pendingApprovals
+                        pendingApprovals = visiblePendingApprovals(),
+                        isInteractingViaVoice = isVoiceInteractionActive(),
+                        isVoiceMode = effectiveVoiceMode()
                     )
                     if (!reply.isError && _ui.value.voice.speak) {
                         voiceController.speak(replyText)
+                    } else if (!viaVoice) {
+                        isLocalVoiceInteraction = false
+                        _ui.value = _ui.value.copy(
+                            isInteractingViaVoice = isVoiceInteractionActive(),
+                            isVoiceMode = effectiveVoiceMode(),
+                            pendingApprovals = visiblePendingApprovals()
+                        )
                     }
                 }
             } catch (e: TimeoutCancellationException) {
@@ -929,6 +1181,104 @@ class HomeViewModel @JvmOverloads constructor(
                 loadInitialData()
             } catch (e: Exception) {
                 Log.e(TAG, "onDeleteMemory error: ${e.message}", e)
+            }
+        }
+    }
+
+    override fun onImportDocument(uri: Uri) {
+        viewModelScope.launch(ioDispatcher) {
+            _ui.value = _ui.value.copy(isKnowledgeProcessing = true)
+            try {
+                val contentResolver = getApplication<Application>().contentResolver
+                val content = contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.bufferedReader(Charsets.UTF_8).readText()
+                }.orEmpty()
+
+                if (content.isBlank()) {
+                    Log.w(TAG, "Import document failed: empty content from $uri")
+                } else {
+                    val title = getFileNameFromUri(uri) ?: "Tài liệu ${System.currentTimeMillis()}"
+                    knowledgeBaseManager.ingestDocument(title, content, uri.toString(), "text/plain")
+                    loadInitialData()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error importing document from $uri: ${e.message}", e)
+            } finally {
+                _ui.value = _ui.value.copy(isKnowledgeProcessing = false)
+            }
+        }
+    }
+
+    private fun getFileNameFromUri(uri: Uri): String? {
+        val resolver = getApplication<Application>().contentResolver
+        return try {
+            resolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex != -1 && cursor.moveToFirst()) {
+                    cursor.getString(nameIndex)
+                } else null
+            }
+        } catch (e: Exception) {
+            uri.lastPathSegment
+        }
+    }
+
+    override fun onDeleteDocument(documentId: Long) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.documentChunkDao()?.deleteChunksByDocumentId(documentId)
+                db?.documentDao()?.deleteDocument(documentId)
+                loadInitialData()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error deleting document $documentId: ${e.message}", e)
+            }
+        }
+    }
+
+    override fun onToggleWorkflow(id: String, isEnabled: Boolean) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.workflowDao()?.updateEnabledStatus(id, isEnabled)
+                val wf = db?.workflowDao()?.getWorkflowById(id)
+                if (wf != null) {
+                    if (isEnabled) {
+                        WorkflowScheduler.schedule(getApplication(), wf)
+                    } else {
+                        WorkflowScheduler.cancel(getApplication(), id)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "onToggleWorkflow error: ${e.message}", e)
+            }
+        }
+    }
+
+    override fun onDeleteWorkflow(id: String) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.workflowDao()?.deleteWorkflow(id)
+                WorkflowScheduler.cancel(getApplication(), id)
+            } catch (e: Exception) {
+                Log.e(TAG, "onDeleteWorkflow error: ${e.message}", e)
+            }
+        }
+    }
+
+    override fun onSaveNoteToUri(note: NoteEntity, uri: Uri, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch(ioDispatcher) {
+            var success = false
+            try {
+                val resolver = getApplication<Application>().contentResolver
+                resolver.openOutputStream(uri)?.use { stream ->
+                    val textToSave = "${note.title}\n\n${note.content}"
+                    stream.write(textToSave.toByteArray(Charsets.UTF_8))
+                }
+                success = true
+            } catch (e: Exception) {
+                Log.e(TAG, "onSaveNoteToUri error: ${e.message}", e)
+            }
+            withContext(mainDispatcher) {
+                onResult(success)
             }
         }
     }

@@ -16,11 +16,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.log10
-import kotlin.math.sqrt
 
 data class PcmChunk(
     val data: ByteArray,
@@ -155,7 +152,7 @@ class AudioPipeline(
                         val timestamp = System.currentTimeMillis()
                         val seq = ++currentSequenceNumber
 
-                        val rms = calculateRms(chunkData)
+                        val rms = AudioUtils.computeRms(chunkData)
                         currentRms = rms
                         if (rms < ambientNoiseFloorRms * 1.5 && rms > 1.0) {
                             ambientNoiseFloorRms = 0.98 * ambientNoiseFloorRms + 0.02 * rms
@@ -184,17 +181,7 @@ class AudioPipeline(
         }
     }
 
-    private fun calculateRms(pcmBytes: ByteArray): Double {
-        if (pcmBytes.isEmpty()) return 0.0
-        var sum = 0.0
-        val shorts = ShortArray(pcmBytes.size / 2)
-        ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
-        for (s in shorts) {
-            val f = s.toFloat()
-            sum += f * f
-        }
-        return sqrt(sum / shorts.size)
-    }
+
 
     private fun cleanPreRollBuffer(currentTimestampMs: Long) {
         val cutoffMs = currentTimestampMs - preRollCapacityMs

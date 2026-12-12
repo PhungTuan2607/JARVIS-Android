@@ -48,7 +48,7 @@ class AndroidTextToSpeech(
                         result != TextToSpeech.LANG_NOT_SUPPORTED
 
                 val attributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
                 engine?.setAudioAttributes(attributes)
@@ -65,6 +65,13 @@ class AndroidTextToSpeech(
                                 bluetoothAudioRouter.restoreNormalRouting()
                                 audioFocusManager.abandonFocus()
                                 this@AndroidTextToSpeech.listener?.onSpeechCompleted()
+                            }
+                        }
+
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                            if (utteranceId == lastQueuedUtteranceId || interrupted) {
+                                bluetoothAudioRouter.restoreNormalRouting()
+                                audioFocusManager.abandonFocus()
                             }
                         }
 
@@ -129,8 +136,11 @@ class AndroidTextToSpeech(
             return
         }
 
-        // Request Audio Focus to pause YouTube/TikTok/Spotify before speaking
-        audioFocusManager.requestFocus(AudioAttributes.USAGE_MEDIA)
+        // Request Audio Focus (USAGE_ASSISTANT + AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK) so background media ducks while JARVIS speaks
+        audioFocusManager.requestFocus(
+            usage = AudioAttributes.USAGE_ASSISTANT,
+            focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        )
         bluetoothAudioRouter.routeToBluetoothIfAvailable()
 
         val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -141,13 +151,11 @@ class AndroidTextToSpeech(
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
 
-        var lastId: String? = null
-        var hasError = false
+        val queuedUtterances = sentences.map { sentence -> UUID.randomUUID().toString() to sentence }
+        lastQueuedUtteranceId = queuedUtterances.last().first
 
-        sentences.forEachIndexed { index, sentence ->
-            val utteranceId = UUID.randomUUID().toString()
-            lastId = utteranceId
-
+        var anyQueued = false
+        queuedUtterances.forEachIndexed { index, (utteranceId, sentence) ->
             val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val result = engine?.speak(
                 sentence,
@@ -156,14 +164,13 @@ class AndroidTextToSpeech(
                 utteranceId
             )
 
-            if (result == TextToSpeech.ERROR) {
-                hasError = true
+            if (result == TextToSpeech.SUCCESS) {
+                anyQueued = true
             }
         }
 
-        lastQueuedUtteranceId = lastId
-
-        if (hasError && lastId == null) {
+        if (!anyQueued) {
+            lastQueuedUtteranceId = null
             bluetoothAudioRouter.restoreNormalRouting()
             audioFocusManager.abandonFocus()
             listener?.onError("Không thể phát giọng nói")

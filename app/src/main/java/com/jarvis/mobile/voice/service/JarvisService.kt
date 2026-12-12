@@ -180,6 +180,51 @@ class JarvisService : Service() {
         return lastSpeakerIsOwner && verifiedAt > 0L && ageMs in 0..OWNER_SESSION_TTL_MS
     }
 
+    @Volatile
+    private var pausedForExternalStt = false
+
+    fun pauseForExternalStt() {
+        try {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                mainHandler.post { pauseForExternalStt() }
+                return
+            }
+            pausedForExternalStt = true
+            try { detector?.stopListening() } catch (e: Exception) { Log.w(TAG, "Error stopping detector: ${e.message}") }
+            try { clapDetector?.stopListening() } catch (e: Exception) { Log.w(TAG, "Error stopping clapDetector: ${e.message}") }
+            try {
+                audioPipeline?.release()
+                audioPipeline = null
+            } catch (e: Exception) {
+                Log.w(TAG, "Error releasing AudioPipeline for external STT: ${e.message}")
+            }
+            Log.i(TAG, "Paused AudioPipeline for external STT")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in pauseForExternalStt: ${e.message}", e)
+        }
+    }
+
+    fun resumeFromExternalStt() {
+        try {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                mainHandler.post { resumeFromExternalStt() }
+                return
+            }
+            if (!pausedForExternalStt) return
+            pausedForExternalStt = false
+            if (_state.value is JarvisState.Standby || _state.value is JarvisState.Muted || _state.value is JarvisState.Listening) {
+                try {
+                    transitionToStandby()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error transitioning to standby in resumeFromExternalStt: ${e.message}", e)
+                }
+                Log.i(TAG, "Resumed AudioPipeline after external STT")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in resumeFromExternalStt: ${e.message}", e)
+        }
+    }
+
     suspend fun captureEnrollmentPhrase(durationMs: Long = 2500L): List<ByteArray> {
         require(durationMs > 0L) { "Thời lượng thu âm phải lớn hơn 0 ms" }
 
@@ -242,6 +287,18 @@ class JarvisService : Service() {
     private val _conversationVersion = MutableStateFlow(0L)
     val conversationVersion: StateFlow<Long> = _conversationVersion.asStateFlow()
 
+    // Cờ trạng thái: Đánh dấu đang có luồng tương tác thoại (thu âm STT hoặc phát âm TTS)
+    private val _isInteractingViaVoice = MutableStateFlow(false)
+    val isInteractingViaVoice: StateFlow<Boolean> = _isInteractingViaVoice.asStateFlow()
+
+    // Cờ trạng thái: Đánh dấu ứng dụng đang hoạt động ở Chế độ Giọng nói (Voice Mode). Chặn Popup UI.
+    private val _isVoiceMode = MutableStateFlow(false)
+    val isVoiceMode: StateFlow<Boolean> = _isVoiceMode.asStateFlow()
+
+    // Cờ trạng thái: Đánh dấu đang trong tiến trình chờ xác nhận bằng giọng nói
+    private val _isWaitingForVoiceConfirm = MutableStateFlow(false)
+    val isWaitingForVoiceConfirm: StateFlow<Boolean> = _isWaitingForVoiceConfirm.asStateFlow()
+
     private var chatRepo: ChatRepository? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -268,10 +325,15 @@ class JarvisService : Service() {
     private val sessionHistory = mutableListOf<ChatMessage>()
     private var lastInteractionTimeMs = 0L
     private var activeErrorSpeech = false
+    // Cờ đánh dấu JARVIS đang chuẩn bị phát câu hỏi xin phép phê duyệt qua TTS
     @Volatile
     private var awaitingConfirmation = false
+    // Cờ đánh dấu JARVIS đã phát xong câu hỏi và đang mở Microphone chờ người dùng trả lời "Đồng ý" / "Hủy"
     @Volatile
     private var isListeningForConfirmation = false
+    // Lưu trữ in-memory tác vụ thoại đang chờ phê duyệt (tránh mất trạng thái RAM)
+    private var pendingVoiceAction: JSONObject? = null
+    private var pendingVoiceToolName: String? = null
     @Volatile
     private var lastSpeakerIsOwner = false
     @Volatile
@@ -394,7 +456,6 @@ class JarvisService : Service() {
                 activeErrorSpeech = false
                 _audioLevel.value = 0f
                 if (awaitingConfirmation) {
-                    awaitingConfirmation = false
                     isListeningForConfirmation = true
                     mainHandler.postDelayed({
                         transitionToListening(System.currentTimeMillis())
@@ -590,9 +651,17 @@ class JarvisService : Service() {
     }
 
     /**
-     * STANDBY: AudioPipeline active, Detector & ClapDetector receiving PCM stream
+     * STANDBY: Trạng thái chờ từ khóa (Standby)
+     * Kích hoạt AudioPipeline, OpenWakeWordDetector & ClapDetector để lắng nghe từ khóa "Jarvis" hoặc tiếng vỗ tay.
+     * Lưu ý: Nếu đang trong tiến trình phê duyệt giọng nói (awaitingConfirmation hoặc isListeningForConfirmation),
+     * giữ nguyên cờ Voice Mode (_isVoiceMode = true) để tránh UI tự động bật Popup.
      */
     private fun transitionToStandby() {
+        if (!awaitingConfirmation && !isListeningForConfirmation) {
+            _isInteractingViaVoice.value = false
+            _isVoiceMode.value = false
+            _isWaitingForVoiceConfirm.value = false
+        }
         bargeInJob?.cancel()
         bargeInJob = null
         cancelTimeouts()
@@ -655,8 +724,10 @@ class JarvisService : Service() {
         }
 
         if (!pipeline.isRunning()) {
-            // Give the system 200ms to release microphone hardware after STT before restarting AudioRecord
-            updateState(JarvisState.Standby)
+            // Chỉ cập nhật Standby nếu không phải đang chờ xác nhận
+            if (!awaitingConfirmation && !isListeningForConfirmation) {
+                updateState(JarvisState.Standby)
+            }
             mainHandler.postDelayed({
                 if (_state.value is JarvisState.Standby) {
                     startPipelineAndDetectors()
@@ -668,7 +739,42 @@ class JarvisService : Service() {
     }
 
     /**
-     * HANDOFF: Stop detectors & release AudioPipeline mic BEFORE starting STT
+     * BƯỚC 1: Kích hoạt luồng thoại thủ công từ nút Mic trên giao diện UI.
+     * Tái sử dụng luồng transitionToHandoff() để đồng nhất quản lý Microphone,
+     * xác minh giọng nói và duy trì trạng thái phiên thoại chung với JarvisService.
+     */
+    fun startManualVoiceInteraction() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { startManualVoiceInteraction() }
+            return
+        }
+        _isVoiceMode.value = true
+        _isInteractingViaVoice.value = true
+        val now = System.currentTimeMillis()
+        transitionToHandoff(
+            detectedMs = now,
+            keywordStartMs = (now - 1000L).coerceAtLeast(0L),
+            source = "UI_MIC",
+            score = 1.0f
+        )
+    }
+
+    /**
+     * Dừng phát âm TTS hoặc dừng thu âm STT hiện tại khi bấm nút Mic trên UI.
+     */
+    fun stopSpeakingOrListening() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stopSpeakingOrListening() }
+            return
+        }
+        sttEngine?.stopListening()
+        tts?.stop()
+        transitionToStandby()
+    }
+
+    /**
+     * HANDOFF: Trạng thái phát hiện từ khóa (Handoff)
+     * Đặt cờ Voice Mode (_isVoiceMode = true), dừng detector thu âm Wake Word để chuẩn bị nhường Microphone cho STT.
      */
     fun transitionToHandoff(
         detectedMs: Long,
@@ -683,6 +789,7 @@ class JarvisService : Service() {
 
         if (_state.value !is JarvisState.Standby) return
 
+        _isVoiceMode.value = true
         detector?.stopListening()
         clapDetector?.stopListening()
         try {
@@ -716,101 +823,107 @@ class JarvisService : Service() {
     }
 
     /**
-     * LISTENING: SttEngine active receiving PCM stream
+     * LUỒNG MIC & LẮNG NGHE (LISTENING):
+     * 1. Nhả AudioPipeline của Wake Word (dừng thu âm PCM) để giải phóng phần cứng Microphone hoàn toàn cho SpeechRecognizer.
+     * 2. BƯỚC 2 (Giải quyết Lỗi Code 11): Tạm dừng 300ms cho Android AudioFlinger giải phóng hoàn toàn tài nguyên phần cứng Mic.
+     * 3. Bật SttEngine (SpeechRecognizer) lắng nghe câu lệnh nói hoặc câu trả lời "Đồng ý" / "Hủy".
      */
     private fun transitionToListening(startTimestampMs: Long) {
         cancelTimeouts()
-        val pipeline = audioPipeline ?: return
 
-        // Release Wake Word / AudioPipeline mic hardware before starting SpeechRecognizer
-        detector?.stopListening()
-        clapDetector?.stopListening()
-        pipeline.release()
+        // 1. Nhả AudioPipeline và WakeWord Detectors để giải phóng phần cứng Mic cho SpeechRecognizer
+        try {
+            detector?.stopListening()
+            clapDetector?.stopListening()
+            audioPipeline?.release()
+            audioPipeline = null
+        } catch (e: Exception) {
+            Log.w(TAG, "Lỗi nhả AudioPipeline trước khi bật STT: ${e.message}")
+        }
 
         audioFocusManager?.requestFocus()
+        _isInteractingViaVoice.value = true
+        _isVoiceMode.value = true
+        _isWaitingForVoiceConfirm.value = isListeningForConfirmation
         updateState(JarvisState.Listening())
-        Log.i(TAG, "STT start: listening session initiated")
+        Log.i(TAG, "STT start: listening session initiated (confirmMode=$isListeningForConfirmation)")
 
-        // Setup 10s No Speech Timeout
+        // Setup 10s (hoặc 20s cho xác nhận) No Speech Timeout
+        val timeoutMs = if (isListeningForConfirmation) 20_000L else TIMEOUT_LISTENING_NO_SPEECH_MS
         listeningTimeoutRunnable = Runnable {
-            Log.w(TAG, "STT error: Speech timeout (10s no speech heard)")
+            Log.w(TAG, "STT error: Speech timeout (${timeoutMs / 1000}s no speech heard)")
             _audioLevel.value = 0f
             if (isListeningForConfirmation) {
                 onConfirmationTimeout()
             } else {
                 handleVoiceError(
-                    hudMessage = "Không nghe thấy câu lệnh (10s timeout)",
+                    hudMessage = "Không nghe thấy câu lệnh (${timeoutMs / 1000}s timeout)",
                     speakText = "Tôi không nghe thấy câu lệnh, vui lòng thử lại."
                 )
             }
         }
-        mainHandler.postDelayed(listeningTimeoutRunnable!!, TIMEOUT_LISTENING_NO_SPEECH_MS)
+        mainHandler.postDelayed(listeningTimeoutRunnable!!, timeoutMs)
 
-        sttEngine?.startListening(pipeline, startTimestampMs, object : SttEngine.Listener {
-            override fun onReady() {
-                Log.i(TAG, "STT ready")
+        // BƯỚC 4: COMMENT CODE - Delay 300ms cho hệ thống Android AudioFlinger nhả hoàn toàn phần cứng Mic trước khi SpeechRecognizer kích hoạt (Tránh lỗi code 11)
+        mainHandler.postDelayed({
+            if (_state.value is JarvisState.Listening) {
+                val pipeline = audioPipeline ?: AudioPipeline()
+                sttEngine?.startListening(pipeline, startTimestampMs, object : SttEngine.Listener {
+                    override fun onReady() {
+                        Log.i(TAG, "STT ready")
+                    }
+
+                    override fun onLevel(level: Float) {
+                        _audioLevel.value = level
+                    }
+
+                    override fun onPartialResult(text: String) {
+                        Log.d(TAG, "STT partial result received (chars=${text.length})")
+                        if (_state.value is JarvisState.Listening) {
+                            updateState(JarvisState.Listening(partialText = text))
+                        }
+                    }
+
+                    override fun onEndOfSpeech() {
+                        Log.i(TAG, "STT endOfSpeech")
+                        _audioLevel.value = 0f
+                    }
+
+                    override fun onFinalResult(text: String) {
+                        cancelListeningTimeout()
+                        Log.i(TAG, "STT final result: '$text'")
+                        val cleanText = text.trim()
+                        if (isListeningForConfirmation) {
+                            onConfirmationResult(cleanText)
+                        } else if (cleanText.isBlank()) {
+                            handleVoiceError(
+                                hudMessage = "Không nhận diện được nội dung",
+                                speakText = "Tôi không nghe rõ câu lệnh."
+                            )
+                        } else if (isEmergencyStopCommand(cleanText)) {
+                            handleEmergencyStopCommand(cleanText)
+                        } else if (isSleepCommand(cleanText)) {
+                            handleSleepCommand(cleanText)
+                        } else {
+                            transitionToThinking(cleanText)
+                        }
+                    }
+
+                    override fun onError(message: String) {
+                        cancelListeningTimeout()
+                        Log.e(TAG, "STT error: $message")
+                        if (isListeningForConfirmation) {
+                            onConfirmationTimeout()
+                        } else {
+                            handleVoiceError(
+                                hudMessage = message,
+                                speakText = "Tôi không nghe rõ câu lệnh, vui lòng thử lại."
+                            )
+                        }
+                    }
+                })
             }
-
-            override fun onLevel(level: Float) {
-                _audioLevel.value = level
-            }
-
-            override fun onPartialResult(text: String) {
-                Log.d(TAG, "STT partial result received (chars=${text.length})")
-                if (_state.value is JarvisState.Listening) {
-                    updateState(JarvisState.Listening(partialText = text))
-                }
-            }
-
-            override fun onEndOfSpeech() {
-                Log.i(TAG, "STT endOfSpeech")
-                _audioLevel.value = 0f
-            }
-
-            override fun onFinalResult(text: String) {
-                cancelListeningTimeout()
-                _audioLevel.value = 0f
-                sttEngine?.stopListening()
-                try {
-                    audioPipeline?.stop()
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to pause AudioPipeline on STT result: ${e.message}")
-                }
-
-                val cleanText = text.trim()
-                Log.i(TAG, "STT final result received (chars=${cleanText.length})")
-
-                if (isListeningForConfirmation) {
-                    onConfirmationResult(cleanText)
-                } else if (cleanText.isBlank()) {
-                    handleVoiceError(
-                        hudMessage = "Không nhận diện được nội dung",
-                        speakText = "Tôi không nghe rõ câu lệnh."
-                    )
-                } else if (isEmergencyStopCommand(cleanText)) {
-                    handleEmergencyStopCommand(cleanText)
-                } else if (isSleepCommand(cleanText)) {
-                    handleSleepCommand(cleanText)
-                } else {
-                    transitionToThinking(cleanText)
-                }
-            }
-
-            override fun onError(message: String) {
-                cancelListeningTimeout()
-                _audioLevel.value = 0f
-                sttEngine?.stopListening()
-                Log.e(TAG, "STT error: $message")
-                if (isListeningForConfirmation) {
-                    onConfirmationTimeout()
-                } else {
-                    handleVoiceError(
-                        hudMessage = message,
-                        speakText = "Tôi không nghe rõ câu lệnh, vui lòng thử lại."
-                    )
-                }
-            }
-        })
+        }, 200L)
     }
 
     private fun getActiveSessionHistory(): List<ChatMessage> {
@@ -838,7 +951,8 @@ class JarvisService : Service() {
     }
 
     /**
-     * THINKING: Query LocalBrain API
+     * THINKING: Trạng thái xử lý trí tuệ nhân tạo (Thinking)
+     * Gửi câu lệnh thoại tới Bộ não (Brain/LLM) và thực thi các công cụ (ToolExecutor).
      */
     private fun transitionToThinking(prompt: String) {
         thinkingJob?.cancel()
@@ -904,7 +1018,8 @@ class JarvisService : Service() {
                                     history = currentHistory,
                                     speakerScore = lastSpeakerVerifyScore,
                                     isOwner = isOwnerSessionAuthenticated(),
-                                    source = lastSpeakerSource
+                                    source = lastSpeakerSource,
+                                    channel = "voice"
                                 )
                             )
                         }
@@ -933,14 +1048,19 @@ class JarvisService : Service() {
                 if (reply?.requiresConfirmation == true) {
                     val hasMicPermission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                         android.content.pm.PackageManager.PERMISSION_GRANTED
+                    pendingVoiceToolName = reply.pendingActionName
+                    pendingVoiceAction = reply.pendingArgs
+                    _isInteractingViaVoice.value = true
+                    _isVoiceMode.value = true
+                    _isWaitingForVoiceConfirm.value = true
+                    awaitingConfirmation = true
+                    _conversationVersion.value += 1
                     if (hasMicPermission) {
-                        val actionName = reply.pendingActionName ?: "thực hiện thao tác"
-                        val confirmQuestion = "JARVIS xin phép: $actionName. Bạn đồng ý không?"
-                        awaitingConfirmation = true
-                        _conversationVersion.value += 1
+                        val confirmQuestion = if (reply.text.isNotBlank()) reply.text else "JARVIS xin phép: ${reply.pendingActionName ?: "thực hiện thao tác"}. Bạn đồng ý không?"
                         transitionToSpeaking(confirmQuestion)
                     } else {
-                        _conversationVersion.value += 1
+                        _isInteractingViaVoice.value = false
+                        _isVoiceMode.value = false
                         transitionToSpeaking(replyText ?: "Thao tác yêu cầu phê duyệt từ chủ nhân.")
                     }
                     return@launch
@@ -998,6 +1118,8 @@ class JarvisService : Service() {
 
     private fun onConfirmationResult(text: String) {
         isListeningForConfirmation = false
+        awaitingConfirmation = false
+        _isWaitingForVoiceConfirm.value = false
         if (text.isBlank()) {
             onConfirmationTimeout()
             return
@@ -1006,11 +1128,30 @@ class JarvisService : Service() {
         when {
             isUserConfirming(text) -> {
                 scope.launch {
+                    val toolName = pendingVoiceToolName
+                    val toolArgs = pendingVoiceAction
+                    pendingVoiceToolName = null
+                    pendingVoiceAction = null
+                    awaitingConfirmation = false
+                    isListeningForConfirmation = false
+                    _isWaitingForVoiceConfirm.value = false
+
                     val res = withContext(Dispatchers.IO) {
-                        toolExecutor?.executeLatestPendingApproval(
-                            speakerScore = lastSpeakerVerifyScore,
-                            isOwner = isOwnerSessionAuthenticated()
-                        )
+                        if (toolName != null) {
+                            toolExecutor?.execute(
+                                name = toolName,
+                                args = toolArgs ?: JSONObject(),
+                                speakerScore = lastSpeakerVerifyScore,
+                                isOwner = isOwnerSessionAuthenticated(),
+                                isSessionApproved = true,
+                                isVoiceInput = true
+                            )
+                        } else {
+                            toolExecutor?.executeLatestPendingApproval(
+                                speakerScore = lastSpeakerVerifyScore,
+                                isOwner = isOwnerSessionAuthenticated()
+                            )
+                        }
                     }
                     _conversationVersion.value += 1
                     val rawMsg = res?.data?.optString("message").orEmpty().ifBlank { "Đã thực hiện." }
@@ -1031,6 +1172,11 @@ class JarvisService : Service() {
             }
 
             isUserRejecting(text) -> {
+                pendingVoiceToolName = null
+                pendingVoiceAction = null
+                awaitingConfirmation = false
+                isListeningForConfirmation = false
+                _isWaitingForVoiceConfirm.value = false
                 scope.launch {
                     withContext(Dispatchers.IO) {
                         toolExecutor?.rejectLatestPendingApproval()
@@ -1047,7 +1193,11 @@ class JarvisService : Service() {
     }
 
     private fun onConfirmationTimeout() {
+        pendingVoiceToolName = null
+        pendingVoiceAction = null
+        awaitingConfirmation = false
         isListeningForConfirmation = false
+        _isWaitingForVoiceConfirm.value = false
         sttEngine?.stopListening()
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -1059,9 +1209,11 @@ class JarvisService : Service() {
     }
 
     /**
-     * SPEAKING: TextToSpeech reading response
+     * SPEAKING: Trạng thái phát âm phản hồi (Speaking)
+     * Đọc câu trả lời hoặc câu hỏi xin phép phê duyệt bằng tổng hợp giọng nói TTS.
      */
     private fun transitionToSpeaking(text: String) {
+        _isInteractingViaVoice.value = true
         cancelTimeouts()
         bargeInJob?.cancel()
         bargeInJob = null
@@ -1071,7 +1223,7 @@ class JarvisService : Service() {
 
         // MỤC 3.5: Kích hoạt Barge-in (Ngắt lời khi người dùng nói to)
         val pipeline = audioPipeline
-        if (pipeline != null) {
+        if (pipeline != null && !awaitingConfirmation) {
             if (!pipeline.isRunning()) {
                 pipeline.start()
             }
@@ -1142,6 +1294,10 @@ class JarvisService : Service() {
     }
 
     private fun transitionToMuted(fromUserAction: Boolean = false) {
+        awaitingConfirmation = false
+        isListeningForConfirmation = false
+        _isInteractingViaVoice.value = false
+        _isVoiceMode.value = false
         if (fromUserAction) {
             val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
             prefs.edit().putBoolean("is_user_muted", true).apply()

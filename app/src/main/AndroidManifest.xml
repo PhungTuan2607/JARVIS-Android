@@ -58,6 +58,14 @@
         </receiver>
 
         <receiver
+            android:name=".work.WorkflowReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.jarvis.mobile.TRIGGER_WORKFLOW" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name="androidx.media.session.MediaButtonReceiver"
             android:exported="true">
             <intent-filter>
@@ -69,6 +77,16 @@
             android:name=".voice.service.JarvisService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".service.JarvisNotificationListener"
+            android:label="J.A.R.V.I.S Notification Listener"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
     </application>
 

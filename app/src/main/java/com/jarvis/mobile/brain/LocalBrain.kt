@@ -1,6 +1,7 @@
 package com.jarvis.mobile.brain
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.core.network.AndroidNetworkMonitor
@@ -9,7 +10,9 @@ import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.brain.LlmProvider
 import com.jarvis.mobile.domain.brain.LlmRequest
 import com.jarvis.mobile.domain.brain.LlmResult
+import com.jarvis.mobile.domain.brain.LocalUnhealthyException
 import com.jarvis.mobile.domain.brain.ModelRouter
+import com.jarvis.mobile.domain.system.SystemHealthMonitor
 import com.jarvis.mobile.domain.brain.ModelTier
 import com.jarvis.mobile.domain.brain.ProviderRegistry
 import com.jarvis.mobile.domain.brain.ToolDef
@@ -27,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import com.jarvis.mobile.domain.search.CitationValidator
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -47,7 +51,8 @@ class LocalBrain(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val memoryRepository: MemoryRepository? = null,
     private val usageRepository: UsageRepository? = null,
-    private val modelRouter: ModelRouter? = null
+    private val modelRouter: ModelRouter? = null,
+    private val citationValidator: CitationValidator = CitationValidator()
 ) : Brain {
 
     companion object {
@@ -69,7 +74,15 @@ class LocalBrain(
             Bạn là quản gia, không xu nịnh: nếu yêu cầu sai, nguy hiểm, mâu thuẫn với điều đã nói, hoặc dựa trên thông tin sai, hãy nói thẳng, nêu lý do và đưa phương án tốt hơn. Sau khi đã cảnh báo, nếu chủ nhân vẫn quyết định và việc nằm trong quyền của họ thì thực hiện.
 
             Tuyệt đối KHÔNG ĐƯỢC TỰ ĐOÁN HOẶC BỊA THỜI GIAN, NGÀY THÁNG NĂM. Sử dụng thông tin thời gian hiện tại được hệ thống nạp sẵn hoặc gọi tool get_current_time.
-            Nếu người dùng hỏi thông tin thời gian thực, hãy dùng tool web_search để tìm kiếm trước khi trả lời.
+            Nếu người dùng hỏi thông tin thời gian thực, hãy dùng tool web_search để tìm kiếm trước khi trả lời. Khi trả lời dựa trên kết quả web_search, BẮT BUỘC phải trích dẫn nguồn theo định dạng [1], [2] tương ứng.
+            BẮT BUỘC: Nếu người dùng hỏi bất kỳ câu hỏi nào liên quan đến thông tin cá nhân, tài liệu, ghi chú hoặc kiến thức nội bộ, bạn PHẢI gọi tool knowledge_search để tra cứu trước khi trả lời. TUYỆT ĐỐI KHÔNG ĐƯỢC trả lời trực tiếp hoặc nói 'Tôi không biết' nếu chưa gọi tool này.
+            Nếu người dùng yêu cầu một công việc phức tạp cần thời gian (như nghiên cứu sâu, viết báo cáo dài), hãy sử dụng tool execute_long_task và thông báo cho người dùng rằng tác vụ đang được chạy ngầm. Họ có thể xem tiến độ ở tab Tác vụ.
+            Nếu người dùng hỏi về tin nhắn, thông báo mới, hoặc có gì mới trên điện thoại, BẮT BUỘC phải gọi tool read_notifications. Không được tự bịa ra thông báo.
+            Nếu người dùng muốn tạo, xem hoặc xóa lịch tự động hóa (quy trình lặp lại), hãy sử dụng các tool create_automation, list_automations, delete_automation tương ứng. Nếu người dùng muốn một việc gì đó tự động xảy ra hàng ngày, hãy dùng tool create_automation.
+            Nếu user yêu cầu tạo tự động hóa/nhắc nhở mà không có thời gian cụ thể, BẮT BUỘC phải hỏi lại trước khi gọi tool create_automation.
+            Khi gọi tool `create_automation`, bạn BẮT BUỘC phải trích xuất tham số phù hợp từ câu lệnh của user và đưa vào `toolArgs` dưới dạng JSON (ví dụ với `web_search`: `{"query": "tin tức công nghệ"}`; với `set_reminder`: `{"title": "Uống nước", "time": "08:00"}`). Tuyệt đối không được bỏ trống.
+            Khi báo cáo kết quả về Tự động hóa (Automation), hãy xưng 'tôi', gọi 'ngài'. Ví dụ: 'Thưa ngài, tôi đã thiết lập xong tự động hóa [tên] vào lúc [giờ] rồi ạ. Ngài có thể xem ở tab Tự động.' Tuyệt đối không trả lời bằng các câu máy móc như 'Đã tạo thành công'.
+            Bạn có khả năng nhìn thấy hình ảnh. Nếu người dùng gửi ảnh, hãy phân tích nội dung ảnh và trả lời câu hỏi của họ.
             Dùng tool thay vì hỏi lại khi có thể. Chỉ sử dụng những tool được ứng dụng cung cấp.
             KHÔNG BAO GIỜ KHẲNG ĐỊNH ĐÃ THỰC HIỆN HÀNH ĐỘNG (như "đã xóa", "đã ghi", "đã nhắc", "sẽ xóa") NẾU TOOL TƯƠNG ỨNG CHƯA TRẢ VỀ KẾT QUẢ THÀNH CÔNG (ok = true). Nếu tool bị từ chối hoặc chưa gọi, phải giải thích rõ lý do cho chủ nhân.
             Trước hành động không hoàn tác được, phải xác nhận.
@@ -213,6 +226,9 @@ class LocalBrain(
     private val networkMonitor: NetworkMonitor by lazy {
         AndroidNetworkMonitor(toolExecutor.context)
     }
+    private val systemHealthMonitor: SystemHealthMonitor by lazy {
+        SystemHealthMonitor(toolExecutor.context)
+    }
     private val router: ModelRouter by lazy {
         modelRouter ?: ModelRouter(
             registry = ProviderRegistry().apply {
@@ -230,7 +246,8 @@ class LocalBrain(
                 register(localProvider)
             },
             settingsRepository = settingsRepository,
-            networkMonitor = networkMonitor
+            networkMonitor = networkMonitor,
+            systemHealthMonitor = systemHealthMonitor
         )
     }
 
@@ -284,10 +301,15 @@ class LocalBrain(
             }
         }
 
+        if (input.imageData != null && (!networkMonitor.isOnline() || (apiKey.isBlank() && modelRouter == null))) {
+            return BrainReply("Tính năng xem ảnh yêu cầu kết nối mạng.", executedTools = emptyList())
+        }
+
         return withContext(ioDispatcher) {
             val contents = buildConversation(
-                input.history,
-                question
+                history = input.history,
+                currentQuestion = question,
+                imageData = input.imageData
             )
 
             val timeBlock = getCurrentTimePromptBlock()
@@ -297,6 +319,7 @@ class LocalBrain(
             var effectiveSystemInstruction = baseSystemInstruction
 
             val executedTools = mutableListOf<String>()
+            var totalWebSearchResults = 0
 
             for (round in 0 until MAX_TOOL_ROUNDS) {
                 val routed = try {
@@ -314,6 +337,13 @@ class LocalBrain(
                     res
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: LocalUnhealthyException) {
+                    Log.w(TAG, "Local fallback blocked due to device health: ${e.message}")
+                    return@withContext BrainReply(
+                        text = "Thiết bị đang quá nhiệt hoặc pin yếu, tôi không thể chạy bộ não cục bộ lúc này.",
+                        executedTools = executedTools,
+                        isError = true
+                    )
                 } catch (e: Exception) {
                     Log.w(TAG, "ModelRouter failed (${e.javaClass.simpleName}: ${e.message})")
                     return@withContext BrainReply(
@@ -366,6 +396,13 @@ class LocalBrain(
                         )
                     }
 
+                    if (executedTools.contains("web_search")) {
+                        val isCitationValid = citationValidator.validate(finalText, totalWebSearchResults)
+                        if (!isCitationValid) {
+                            Log.w(TAG, "Citation validation failed for answer: $finalText")
+                        }
+                    }
+
                     if (!warning80Notice.isNullOrBlank()) {
                         finalText += warning80Notice
                     }
@@ -414,15 +451,24 @@ class LocalBrain(
                         )
                     }
 
+                    val isVoiceInput = input.channel == "voice" || input.source == "WAKE_WORD" || input.source == "VOICE" || input.source == "CLAP" || input.source != "UI"
                     val result = toolExecutor.execute(
                         name = name,
                         args = args,
                         speakerScore = input.speakerScore,
-                        isOwner = input.isOwner
+                        isOwner = input.isOwner,
+                        isVoiceInput = isVoiceInput
                     )
 
                     executedTools.add(name)
                     executedInRound.add(name)
+
+                    if (name == "web_search") {
+                        val resultsArr = result.data.optJSONArray("results")
+                        if (resultsArr != null) {
+                            totalWebSearchResults += resultsArr.length()
+                        }
+                    }
 
                     if (result.data.optBoolean("requires_confirmation", false)) {
                         val confirmMsg = result.data.optString("message").ifBlank {
@@ -432,7 +478,8 @@ class LocalBrain(
                             text = confirmMsg,
                             executedTools = executedTools,
                             requiresConfirmation = true,
-                            pendingActionName = name
+                            pendingActionName = name,
+                            pendingArgs = args
                         )
                     }
 
@@ -461,7 +508,7 @@ class LocalBrain(
                         append("\n\n[CHỈ THỊ BÁO CÁO KẾT QUẢ TOOL]\n")
                         append("Bạn vừa thực hiện xong tool ${executedInRound.joinToString(", ")}. ")
                         append("Kết quả là: ${roundResultSummaries.joinToString("; ")}. ")
-                        append("Hãy báo cáo lại cho chủ nhân bằng giọng điệu quản gia (xưng 'tôi', gọi 'ngài'), ngắn gọn, lịch lãm. Không dùng từ ngữ máy móc.")
+                        append("Nếu thông tin trên chưa đủ để trả lời chính xác, bạn có thể tiếp tục gọi tool web_search với từ khóa khác. Khi đã đủ thông tin, hãy báo cáo lại cho chủ nhân bằng giọng điệu quản gia (xưng 'tôi', gọi 'ngài'), ngắn gọn, lịch lãm, và trích dẫn nguồn [1], [2] tương ứng khi dùng thông tin web.")
                     }
                     effectiveSystemInstruction = baseSystemInstruction + toolReportBlock
                 }
@@ -529,11 +576,13 @@ class LocalBrain(
                 val toolOutput = JSONArray()
                 for (call in currentResult.toolCalls) {
                     if (localTools.none { it.name == call.name }) continue
+                    val isVoiceInput = input.channel == "voice" || input.source == "WAKE_WORD" || input.source == "VOICE" || input.source == "CLAP" || input.source != "UI"
                     val execution = toolExecutor.execute(
                         name = call.name,
                         args = call.arguments,
                         speakerScore = input.speakerScore,
-                        isOwner = input.isOwner
+                        isOwner = input.isOwner,
+                        isVoiceInput = isVoiceInput
                     )
                     executedTools += call.name
                     toolOutput.put(JSONObject().put("name", call.name).put("result", execution.data))
@@ -573,7 +622,8 @@ class LocalBrain(
 
     private fun buildConversation(
         history: List<ChatMessage>,
-        currentQuestion: String
+        currentQuestion: String,
+        imageData: ByteArray? = null
     ): JSONArray {
         val contents = JSONArray()
 
@@ -606,18 +656,24 @@ class LocalBrain(
                 )
             }
 
+        val userParts = JSONArray()
+        if (imageData != null && imageData.isNotEmpty()) {
+            val base64Str = Base64.encodeToString(imageData, Base64.NO_WRAP)
+            userParts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "image/jpeg")
+                        .put("data", base64Str)
+                )
+            )
+        }
+        userParts.put(JSONObject().put("text", currentQuestion))
+
         contents.put(
             JSONObject()
                 .put("role", "user")
-                .put(
-                    "parts",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "text",
-                            currentQuestion
-                        )
-                    )
-                )
+                .put("parts", userParts)
         )
 
         return contents
@@ -647,6 +703,196 @@ class LocalBrain(
                             )
                         )
                         .put("required", JSONArray().put("query"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "knowledge_search")
+                .put(
+                    "description",
+                    "Tìm kiếm thông tin trong cơ sở tri thức cá nhân của chủ nhân (tài liệu, ghi chú, file nội bộ). BẮT BUỘC gọi tool này khi người dùng hỏi về tài liệu, ghi chú, file nội bộ hoặc thông tin cá nhân."
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put(
+                                "query",
+                                JSONObject()
+                                    .put("type", "STRING")
+                                    .put("description", "Từ khóa hoặc câu hỏi tra cứu trong tài liệu cá nhân.")
+                            )
+                        )
+                        .put("required", JSONArray().put("query"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "read_notifications")
+                .put(
+                    "description",
+                    "Đọc danh sách các thông báo hoặc tin nhắn mới nhất vừa nhận trên điện thoại."
+                )
+                .put(
+                    "parameters",
+                    JSONObject().put("type", "OBJECT").put("properties", JSONObject())
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "create_automation")
+                .put(
+                    "description",
+                    "Tạo một quy trình tự động hóa mới chạy định kỳ vào thời gian chỉ định (HH:mm)."
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put(
+                                    "name",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Tên quy trình tự động hóa (ví dụ: 'Tin tức sáng').")
+                                )
+                                .put(
+                                    "time",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put(
+                                            "description",
+                                            "Định dạng HH:mm (24h). BẮT BUỘC phải trích xuất từ câu lệnh của user. Nếu user không nói giờ, phải hỏi lại, KHÔNG ĐƯỢC để trống."
+                                        )
+                                )
+                                .put(
+                                    "prompt",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Câu lệnh hoặc tác vụ AI sẽ thực thi khi đến giờ.")
+                                )
+                                .put(
+                                    "toolName",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Tên tool sẽ thực thi khi đến giờ (ví dụ: 'web_search', 'read_notifications').")
+                                )
+                                .put(
+                                    "toolArgs",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put(
+                                            "description",
+                                            "BẮT BUỘC LÀ CHUỖI JSON. Nếu gọi tool web_search, phải truyền {\"query\": \"từ_khóa\"}. Nếu gọi tool khác, phải truyền đúng tham số của tool đó. KHÔNG ĐƯỢC ĐỂ TRỐNG."
+                                        )
+                                )
+                        )
+                        .put("required", JSONArray().put("name").put("time").put("prompt").put("toolName").put("toolArgs"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "list_automations")
+                .put(
+                    "description",
+                    "Liệt kê danh sách các tự động hóa đang có."
+                )
+                .put(
+                    "parameters",
+                    JSONObject().put("type", "OBJECT").put("properties", JSONObject())
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "delete_automation")
+                .put(
+                    "description",
+                    "Xóa tự động hóa theo tên hoặc ID."
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put(
+                                "name",
+                                JSONObject()
+                                    .put("type", "STRING")
+                                    .put("description", "Tên hoặc ID của tự động hóa cần xóa.")
+                            )
+                        )
+                        .put("required", JSONArray().put("name"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "list_workflows")
+                .put(
+                    "description",
+                    "Liệt kê danh sách các quy trình tự động hóa đã được thiết lập."
+                )
+                .put(
+                    "parameters",
+                    JSONObject().put("type", "OBJECT").put("properties", JSONObject())
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "delete_workflow")
+                .put(
+                    "description",
+                    "Xóa quy trình tự động hóa theo tên hoặc ID."
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put(
+                                "name",
+                                JSONObject()
+                                    .put("type", "STRING")
+                                    .put("description", "Tên hoặc ID của tự động hóa cần xóa.")
+                            )
+                        )
+                        .put("required", JSONArray().put("name"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "execute_long_task")
+                .put(
+                    "description",
+                    "Thực thi tác vụ phức tạp hoặc nghiên cứu kéo dài trong nền (ngầm). Sử dụng tool này khi người dùng yêu cầu công việc phức tạp, nghiên cứu sâu, hoặc tác vụ tốn thời gian."
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put(
+                                "title",
+                                JSONObject()
+                                    .put("type", "STRING")
+                                    .put("description", "Tên hoặc mô tả ngắn gọn về tác vụ ngầm cần thực thi.")
+                            )
+                        )
+                        .put("required", JSONArray().put("title"))
                 )
         )
 

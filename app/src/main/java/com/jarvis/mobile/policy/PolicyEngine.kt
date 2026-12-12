@@ -23,6 +23,15 @@ class PolicyEngine {
     companion object {
         private val TOOL_RISK_MAP = mapOf(
             "web_search" to RiskLevel.LEVEL_0_VIEW,
+            "knowledge_search" to RiskLevel.LEVEL_0_VIEW,
+            "execute_long_task" to RiskLevel.LEVEL_0_VIEW,
+            "read_notifications" to RiskLevel.LEVEL_1_MILD,
+            "list_workflows" to RiskLevel.LEVEL_0_VIEW,
+            "create_workflow" to RiskLevel.LEVEL_2_SENSITIVE,
+            "delete_workflow" to RiskLevel.LEVEL_2_SENSITIVE,
+            "list_automations" to RiskLevel.LEVEL_0_VIEW,
+            "create_automation" to RiskLevel.LEVEL_2_SENSITIVE,
+            "delete_automation" to RiskLevel.LEVEL_2_SENSITIVE,
             "get_weather" to RiskLevel.LEVEL_0_VIEW,
             "get_current_time" to RiskLevel.LEVEL_0_VIEW,
             "get_current_location" to RiskLevel.LEVEL_0_VIEW,

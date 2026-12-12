@@ -10,18 +10,26 @@ import com.jarvis.mobile.data.local.dao.ApiUsageDao
 import com.jarvis.mobile.data.local.dao.ApprovalDao
 import com.jarvis.mobile.data.local.dao.CapabilityGapDao
 import com.jarvis.mobile.data.local.dao.ChatDao
+import com.jarvis.mobile.data.local.dao.DocumentChunkDao
+import com.jarvis.mobile.data.local.dao.DocumentDao
 import com.jarvis.mobile.data.local.dao.LogDao
 import com.jarvis.mobile.data.local.dao.MemoryDao
 import com.jarvis.mobile.data.local.dao.MemoryEventDao
 import com.jarvis.mobile.data.local.dao.NoteDao
 import com.jarvis.mobile.data.local.dao.ReminderDao
+import com.jarvis.mobile.data.local.dao.TaskDao
 import com.jarvis.mobile.data.local.dao.TodoDao
 import com.jarvis.mobile.data.local.dao.VocabularyDao
 import com.jarvis.mobile.data.local.dao.VoiceProfileDao
+import com.jarvis.mobile.data.local.dao.WorkflowDao
 import com.jarvis.mobile.data.local.entity.ApiUsageEntity
 import com.jarvis.mobile.data.local.entity.ApprovalEntity
 import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
 import com.jarvis.mobile.data.local.entity.ChatMessageEntity
+import com.jarvis.mobile.data.local.entity.DocumentChunkEntity
+import com.jarvis.mobile.data.local.entity.DocumentEntity
+import com.jarvis.mobile.data.local.entity.TaskEntity
+import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.data.local.entity.LogEntity
 import com.jarvis.mobile.data.local.entity.MemoryEntity
 import com.jarvis.mobile.data.local.entity.MemoryEventEntity
@@ -54,9 +62,13 @@ import net.sqlcipher.database.SupportFactory
         MemoryEventEntity::class,
         SessionEntity::class,
         ChatMessageEntity::class,
-        QuickCallEntity::class
+        QuickCallEntity::class,
+        DocumentEntity::class,
+        DocumentChunkEntity::class,
+        TaskEntity::class,
+        WorkflowEntity::class
     ],
-    version = 11,
+    version = 15,
     exportSchema = true
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -73,6 +85,10 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun capabilityGapDao(): CapabilityGapDao
     abstract fun memoryEventDao(): MemoryEventDao
     abstract fun chatDao(): ChatDao
+    abstract fun documentDao(): DocumentDao
+    abstract fun documentChunkDao(): DocumentChunkDao
+    abstract fun taskDao(): TaskDao
+    abstract fun workflowDao(): WorkflowDao
 
     companion object {
         @Volatile
@@ -201,6 +217,39 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `documents` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `filePath` TEXT NOT NULL, `mimeType` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `document_chunks` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `documentId` INTEGER NOT NULL, `content` TEXT NOT NULL, `embeddingBlob` BLOB NOT NULL, `chunkIndex` INTEGER NOT NULL)"
+                )
+            }
+        }
+
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `tasks` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `status` TEXT NOT NULL, `progress` INTEGER NOT NULL, `result` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+            }
+        }
+
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `workflows` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `triggerTime` TEXT NOT NULL DEFAULT '08:00', `cronExpression` TEXT NOT NULL DEFAULT '08:00', `toolName` TEXT NOT NULL DEFAULT 'web_search', `toolArgs` TEXT NOT NULL DEFAULT '{}', `promptTemplate` TEXT NOT NULL DEFAULT '', `isEnabled` INTEGER NOT NULL, `lastRunAt` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+            }
+        }
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `approvals` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'text'")
+            }
+        }
+
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
                 try {
@@ -224,7 +273,11 @@ abstract class JarvisDatabase : RoomDatabase() {
                             MIGRATION_7_8,
                             MIGRATION_8_9,
                             MIGRATION_9_10,
-                            MIGRATION_10_11
+                            MIGRATION_10_11,
+                            MIGRATION_11_12,
+                            MIGRATION_12_13,
+                            MIGRATION_13_14,
+                            MIGRATION_14_15
                         )
                         .build()
                     runCatching {

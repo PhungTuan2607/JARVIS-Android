@@ -108,43 +108,59 @@ class GeminiLiveEngine(
 
         sessionEndedNotified = false
         isSetupComplete = false
-        val url = "$WS_URL?key=$apiKey"
-        val request = Request.Builder().url(url).build()
 
-        Log.i(TAG, "Connecting to Gemini Live API WebSocket endpoint with model=$liveModel")
+        try {
+            val request = Request.Builder()
+                .url(WS_URL)
+                .addHeader("X-Goog-Api-Key", apiKey)
+                .build()
 
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                isConnected = true
-                Log.i(TAG, "Gemini Live WebSocket connection opened successfully. Sending setup payload...")
-                sendInitialSetup(webSocket)
-            }
+            Log.i(TAG, "Connecting to Gemini Live API WebSocket endpoint with model=$liveModel")
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                handleServerMessage(text)
-            }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                handleServerMessage(bytes.utf8())
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                isConnected = false
-                isSetupComplete = false
-                Log.e(TAG, "Gemini Live WebSocket failure: ${t.message}", t)
-                postToMain {
-                    listener.onLiveError("Lỗi kết nối Gemini Live: ${t.message}")
+            webSocket = client.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    isConnected = true
+                    Log.i(TAG, "Gemini Live WebSocket connection opened successfully. Sending setup payload...")
+                    sendInitialSetup(webSocket)
                 }
-                notifySessionEnded()
-            }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                isConnected = false
-                isSetupComplete = false
-                Log.i(TAG, "Gemini Live WebSocket closed: code=$code, reason=$reason")
-                notifySessionEnded()
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    handleServerMessage(text)
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    handleServerMessage(bytes.utf8())
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    isConnected = false
+                    isSetupComplete = false
+                    val errMsg = t.message?.let { msg ->
+                        if (apiKey.isNotBlank()) msg.replace(apiKey, "[REDACTED]") else msg
+                    } ?: "Unknown error"
+                    Log.e(TAG, "Gemini Live WebSocket connection failed: $errMsg")
+                    postToMain {
+                        listener.onLiveError("Lỗi kết nối Gemini Live")
+                    }
+                    notifySessionEnded()
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    isConnected = false
+                    isSetupComplete = false
+                    Log.i(TAG, "Gemini Live WebSocket closed: code=$code")
+                    notifySessionEnded()
+                }
+            })
+        } catch (e: Exception) {
+            isConnected = false
+            isSetupComplete = false
+            Log.e(TAG, "Failed to initialize Gemini Live connection (details redacted for security)")
+            postToMain {
+                listener.onLiveError("Không thể khởi tạo kết nối Gemini Live")
             }
-        })
+            notifySessionEnded()
+        }
     }
 
     private fun sendInitialSetup(ws: WebSocket) {

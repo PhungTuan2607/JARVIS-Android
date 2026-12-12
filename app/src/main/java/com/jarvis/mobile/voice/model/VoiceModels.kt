@@ -17,8 +17,3 @@ data class VoiceState(
     val errorMessage: String? = null
 )
 
-data class VoiceConfig(
-    val language: String = "vi-VN",
-    val partialResults: Boolean = true,
-    val maxResults: Int = 3
-)

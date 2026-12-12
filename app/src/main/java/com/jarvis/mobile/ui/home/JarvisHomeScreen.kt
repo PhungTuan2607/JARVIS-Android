@@ -1,5 +1,6 @@
 package com.jarvis.mobile.ui.home
 
+import org.json.JSONObject
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -486,7 +487,7 @@ fun JarvisHomeScreen(
                         enrollmentState = enrollmentState,
                         isOwnerVoiceEnrolled = isOwnerVoiceEnrolled
                     )
-                    HomePanel.Keyboard -> KeyboardPanel(ui.messages, ui.state, actions::onSend)
+                    HomePanel.Keyboard -> KeyboardPanel(ui, actions)
                     HomePanel.NewChat -> NewChatPanel(ui.currentSession, ui.messages.size) { actions.onNewSession(); closeAll() }
                     HomePanel.Log -> LogPanel(ui, actions, onResumed = ::closeAll)
                 }
@@ -578,15 +579,14 @@ fun JarvisHomeScreen(
             Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { skipIntro() })
         }
 
-        val isVoiceActive = ui.state !is JarvisState.Standby && ui.state !is JarvisState.Muted
         val approval = ui.pendingApprovals.firstOrNull { it.id !in dismissedApprovalIds }
-        if (approval != null && !isVoiceActive) {
+        if (approval != null && !ui.isInteractingViaVoice && !ui.isVoiceMode && !ui.isWaitingForVoiceConfirm && ui.state !is JarvisState.WaitingApproval) {
             AlertDialog(
                 onDismissRequest = {},
                 title = { Text("Yêu cầu phê duyệt") },
                 text = {
-                    val action = approval.details.ifBlank { approval.toolName }
-                    Text("JARVIS xin phép thực hiện hành động $action. Bạn đồng ý không?")
+                    val action = formatApprovalMessage(approval.toolName, approval.details)
+                    Text("JARVIS xin phép: $action. Bạn đồng ý không?")
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -602,6 +602,45 @@ fun JarvisHomeScreen(
                 }
             )
         }
+    }
+}
+
+internal fun formatApprovalMessage(toolName: String, jsonPayload: String): String {
+    val json = try {
+        if (jsonPayload.isNotBlank()) JSONObject(jsonPayload) else null
+    } catch (_: Exception) {
+        null
+    }
+    return when (toolName) {
+        "create_automation", "create_workflow" -> {
+            val name = json?.optString("name", "")
+                ?.ifBlank { json.optString("title", "") }
+                ?.ifBlank { json.optString("prompt", "") }
+                .orEmpty().trim()
+            val time = json?.optString("time", "")
+                ?.ifBlank { json.optString("triggerTime", "08:00") }
+                .orEmpty().trim().ifBlank { "08:00" }
+            if (name.isNotBlank()) "Tạo tự động hóa: $name vào lúc $time"
+            else "Thực hiện hành động: $toolName"
+        }
+        "delete_automation", "delete_workflow" -> {
+            val name = json?.optString("name", "")
+                ?.ifBlank { json.optString("title", "") }
+                ?.ifBlank { json.optString("id", "") }
+                ?.ifBlank { json.optString("prompt", "") }
+                .orEmpty().trim()
+            if (name.isNotBlank()) "Xóa tự động hóa: $name"
+            else "Thực hiện hành động: $toolName"
+        }
+        "place_call" -> {
+            val phone = json?.optString("phoneNumber", "")
+                ?.ifBlank { json.optString("phone", "") }
+                ?.ifBlank { json.optString("number", "") }
+                .orEmpty().trim()
+            if (phone.isNotBlank()) "Gọi điện đến số $phone"
+            else "Thực hiện cuộc gọi"
+        }
+        else -> "Thực hiện hành động: $toolName"
     }
 }
 

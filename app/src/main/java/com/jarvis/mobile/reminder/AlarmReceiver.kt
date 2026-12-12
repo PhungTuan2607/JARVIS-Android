@@ -34,12 +34,39 @@ class AlarmReceiver : BroadcastReceiver() {
         const val EXTRA_ID = "extra_reminder_id"
         const val EXTRA_TITLE = "extra_reminder_title"
         const val EXTRA_MESSAGE = "extra_reminder_message"
+        private const val DEFAULT_REMINDER_NAME = "nhắc nhở của chủ nhân"
+
+        internal fun extractReminderName(rawMessage: String?): String {
+            var cleaned = rawMessage?.trim().orEmpty()
+            if (cleaned.isBlank()) return DEFAULT_REMINDER_NAME
+
+            val creationPrefixRegex = Regex(
+                """^(?:thưa\s+ngài[,:]?\s*)?(?:đã\s+đặt\s+(?:nhắc\s+nhở|nhắc\s+việc|báo\s+thức)\s+)""",
+                RegexOption.IGNORE_CASE
+            )
+            cleaned = creationPrefixRegex.replace(cleaned, "").trim()
+            if (cleaned.contains("vào lúc", ignoreCase = true)) {
+                cleaned = cleaned.substringBefore("vào lúc").trim()
+            }
+            cleaned = cleaned.trim('\'', '"', '.', ' ')
+            return cleaned.ifBlank { DEFAULT_REMINDER_NAME }
+        }
+
+        internal fun buildReminderNotificationText(rawMessage: String?): String {
+            return "Đến giờ: ${extractReminderName(rawMessage)}"
+        }
+
+        internal fun buildReminderTtsText(rawMessage: String?): String {
+            return "Thưa ngài, đã đến giờ: ${extractReminderName(rawMessage)}"
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         val reminderId = intent.getLongExtra(EXTRA_ID, -1L)
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "J.A.R.V.I.S Nhắc nhở"
-        val message = intent.getStringExtra(EXTRA_MESSAGE) ?: "Đã đến giờ nhắc nhở của chủ nhân."
+        val rawMessage = intent.getStringExtra(EXTRA_MESSAGE)
+        val notificationText = buildReminderNotificationText(rawMessage)
+        val ttsText = buildReminderTtsText(rawMessage)
 
         if (reminderId > 0L) {
             val pendingResult = goAsync()
@@ -79,7 +106,7 @@ class AlarmReceiver : BroadcastReceiver() {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
-            .setContentText(message)
+            .setContentText(notificationText)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -93,10 +120,10 @@ class AlarmReceiver : BroadcastReceiver() {
         } catch (_: SecurityException) {
         }
 
-        speakReminder(context, message)
+        speakReminder(context, ttsText)
     }
 
-    private fun speakReminder(context: Context, message: String) {
+    private fun speakReminder(context: Context, utterance: String) {
         val pendingResult = goAsync()
         val handler = Handler(Looper.getMainLooper())
         val finished = AtomicBoolean(false)
@@ -131,7 +158,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 engine.setLanguage(Locale.forLanguageTag("vi-VN"))
                 engine.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setUsage(AudioAttributes.USAGE_ALARM)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -143,8 +170,10 @@ class AlarmReceiver : BroadcastReceiver() {
                     override fun onStop(utteranceId: String?, interrupted: Boolean) = finishSpeech()
                 })
 
-                val utterance = "Thưa ngài, đã đến giờ: $message"
-                audioFocusManager.requestFocus(AudioAttributes.USAGE_MEDIA)
+                audioFocusManager.requestFocus(
+                    usage = AudioAttributes.USAGE_ALARM,
+                    focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
                 bluetoothAudioRouter.routeToBluetoothIfAvailable()
 
                 val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager

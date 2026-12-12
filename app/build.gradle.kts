@@ -81,10 +81,14 @@ android {
         testInstrumentationRunner =
             "androidx.test.runner.AndroidJUnitRunner"
 
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+
         buildConfigField(
             "String",
             "TAVILY_API_KEY",
-            "\"$escapedTavilyApiKey\""
+            "\"\""
         )
 
         buildConfigField(
@@ -141,6 +145,11 @@ android {
                 "GEMINI_API_KEY",
                 "\"$escapedApiKey\""
             )
+            buildConfigField(
+                "String",
+                "TAVILY_API_KEY",
+                "\"$escapedTavilyApiKey\""
+            )
         }
         create("upgradeTest") {
             initWith(getByName("debug"))
@@ -149,7 +158,13 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            buildConfigField(
+                "String",
+                "TAVILY_API_KEY",
+                "\"\""
+            )
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

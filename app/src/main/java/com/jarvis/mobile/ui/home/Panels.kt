@@ -1,6 +1,10 @@
 package com.jarvis.mobile.ui.home
 
 import android.annotation.SuppressLint
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,6 +35,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
+import com.jarvis.mobile.domain.model.HomeActions
+import com.jarvis.mobile.domain.model.HomeUiState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
@@ -412,12 +421,28 @@ internal fun NewChatPanel(current: SessionSummary?, messageCount: Int, onNew: ()
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun KeyboardPanel(messages: List<ChatMessage>, state: JarvisState, onSend: (String) -> Unit) {
+internal fun KeyboardPanel(ui: HomeUiState, actions: HomeActions) {
     var text by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val sendEnabled = text.isNotBlank() && state !is JarvisState.Thinking && state !is JarvisState.Speaking
-    val send = { if (sendEnabled) text.trim().takeIf { it.isNotEmpty() }?.let { onSend(it); text = "" } }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        uri?.let { actions.onSelectImage(it) }
+    }
+
+    val messages = ui.messages
+    val state = ui.state
+    val selectedImageUri = ui.selectedImageUri
+
+    val sendEnabled = (text.isNotBlank() || selectedImageUri != null) && state !is JarvisState.Thinking && state !is JarvisState.Speaking
+    val send = {
+        if (sendEnabled) {
+            actions.onSend(text.trim())
+            text = ""
+        }
+    }
     val quickPrompts = remember {
         listOf(
             "Thời tiết hôm nay thế nào?",
@@ -466,11 +491,60 @@ internal fun KeyboardPanel(messages: List<ChatMessage>, state: JarvisState, onSe
                 }
             }
         }
+
+        if (selectedImageUri != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .background(JC.Card, RoundedCornerShape(12.dp))
+                    .border(1.dp, JC.CardBorder, RoundedCornerShape(12.dp))
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Filled.Image,
+                    contentDescription = null,
+                    tint = JC.Blue,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Đã chọn 1 hình ảnh",
+                    color = JC.TextMain,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = actions::onClearImage, modifier = Modifier.size(24.dp)) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Xóa ảnh",
+                        tint = JC.IconDim
+                    )
+                }
+            }
+        }
+
         RowDivider()
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            IconButton(
+                onClick = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Image,
+                    contentDescription = "Gửi ảnh",
+                    tint = if (selectedImageUri != null) JC.Blue else JC.IconDim
+                )
+            }
+            Spacer(Modifier.width(4.dp))
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },

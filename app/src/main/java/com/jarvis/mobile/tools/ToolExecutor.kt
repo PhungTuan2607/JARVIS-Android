@@ -31,6 +31,7 @@ import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VocabularyEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
+import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.domain.model.MemoryProvenance
 import com.jarvis.mobile.policy.Decision
 import com.jarvis.mobile.policy.PolicyEngine
@@ -45,11 +46,24 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.time.Clock
 import java.time.Instant
+import com.jarvis.mobile.data.search.GeminiEmbeddingProvider
+import com.jarvis.mobile.data.search.TavilySearchProvider
+import com.jarvis.mobile.domain.search.KnowledgeBaseManager
+import com.jarvis.mobile.domain.search.SearchOrchestrator
+import com.jarvis.mobile.domain.task.TaskManager
+import com.jarvis.mobile.service.JarvisNotificationListener
+import com.jarvis.mobile.work.WorkflowScheduler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
@@ -60,8 +74,20 @@ class ToolExecutor(
     val context: Context? = null,
     private val clock: Clock = Clock.system(ZoneId.of("Asia/Ho_Chi_Minh")),
     private val policyEngine: PolicyEngine = PolicyEngine(),
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val searchOrchestrator: SearchOrchestrator = SearchOrchestrator(listOf(TavilySearchProvider(ioDispatcher = ioDispatcher))),
+    private val knowledgeBaseManager: KnowledgeBaseManager = KnowledgeBaseManager(
+        documentDao = db?.documentDao(),
+        documentChunkDao = db?.documentChunkDao(),
+        embeddingProvider = GeminiEmbeddingProvider(ioDispatcher = ioDispatcher),
+        ioDispatcher = ioDispatcher
+    ),
+    private val taskManager: TaskManager = TaskManager(taskDao = db?.taskDao())
 ) {
+
+    companion object {
+        private val AUTOMATION_TIME_REGEX = Regex("^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$")
+    }
 
     data class Todo(
         val id: Long,
@@ -140,6 +166,36 @@ class ToolExecutor(
         }
     }
 
+    fun computeArgsHash(toolName: String, args: JSONObject): String {
+        val canonical = canonicalizeJson(args, excludeKeys = setOf("confirmed"))
+        val payload = "$toolName:$canonical"
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun canonicalizeJson(obj: JSONObject, excludeKeys: Set<String> = emptySet()): String {
+        val sortedKeys = obj.keys().asSequence().filterNot { it in excludeKeys }.sorted().toList()
+        return sortedKeys.joinToString(prefix = "{", postfix = "}", separator = ",") { k ->
+            val v = obj.opt(k)
+            val serialized = when (v) {
+                is JSONObject -> canonicalizeJson(v)
+                is JSONArray -> (0 until v.length()).joinToString(prefix = "[", postfix = "]", separator = ",") { idx ->
+                    val item = v.opt(idx)
+                    if (item is JSONObject) canonicalizeJson(item) else JSONObject.quote(item?.toString() ?: "null")
+                }
+                else -> JSONObject.quote(v?.toString() ?: "null")
+            }
+            "${JSONObject.quote(k)}:$serialized"
+        }
+    }
+
+    fun addSessionConfirmation(toolName: String, args: JSONObject) {
+        val keyArg = args.optString("key").trim()
+        val argsHash = computeArgsHash(toolName, args)
+        val token = if (keyArg.isNotBlank()) "$keyArg:$argsHash" else argsHash
+        pendingSessionConfirmations.add(token)
+    }
+
     fun addSessionConfirmation(key: String) {
         pendingSessionConfirmations.add(key)
     }
@@ -150,17 +206,41 @@ class ToolExecutor(
         pendingSessionConfirmations.clear()
     }
 
+    /**
+     * Thực thi một công cụ (Tool) theo tên và các tham số truyền vào.
+     * 
+     * Luồng phân quyền:
+     * 1. Đánh giá mức độ rủi ro qua `PolicyEngine`.
+     * 2. Nếu `Decision.DENY`: Từ chối thực thi và ghi nhật ký hệ thống.
+     * 3. Nếu `Decision.CONFIRM_REQUIRED`:
+     *    - Nếu là lệnh văn bản (`isVoiceInput == false`): Lưu `ApprovalEntity` vào Room CSDL (`approvals`) để hiển thị Popup UI.
+     *    - Nếu là lệnh thoại (`isVoiceInput == true`): Bỏ qua chèn CSDL, chỉ trả về `requires_confirmation = true` in-memory
+     *      để `JarvisService` hỏi xin phép qua TTS và lắng nghe phản hồi thoại.
+     * 
+     * @param isVoiceInput Đánh dấu câu lệnh xuất phát từ luồng thoại (Voice Mode).
+     */
     suspend fun execute(
         name: String,
         args: JSONObject,
         speakerScore: Float = 1.0f,
         isOwner: Boolean = false,
-        isSessionApproved: Boolean = false
+        isSessionApproved: Boolean = false,
+        isVoiceInput: Boolean = false
     ): ToolResult {
         currentExecutionIsOwner = isOwner
         val keyArg = args.optString("key").trim()
         val isConfirmedArg = args.optBoolean("confirmed", false)
-        val hasSessionConfirm = isSessionApproved || (if (keyArg.isNotBlank()) pendingSessionConfirmations.contains(keyArg) else false)
+        val argsHash = computeArgsHash(name, args)
+        val expectedToken = if (keyArg.isNotBlank()) "$keyArg:$argsHash" else argsHash
+        val hasTamperedKey = keyArg.isNotBlank() &&
+            pendingSessionConfirmations.any { it.startsWith("$keyArg:") && it != expectedToken }
+        if (hasTamperedKey && !isSessionApproved) {
+            Log.w("ToolExecutor", "Approval argsHash mismatch for tool=$name key=$keyArg")
+            val err = errorResult("Tham số thao tác '$name' không khớp với yêu cầu đã phê duyệt.")
+            logAction(name, args.toString(), policyEngine.getRiskLevel(name)?.code ?: 4, "DENY", err.data.toString())
+            return err
+        }
+        val hasSessionConfirm = isSessionApproved || pendingSessionConfirmations.contains(expectedToken)
 
         val decision = policyEngine.evaluateWithSpeakerVerification(
             toolName = name,
@@ -179,9 +259,28 @@ class ToolExecutor(
             return err
         }
 
+        if (name == "create_automation" || name == "create_workflow") {
+            validateAutomationArgs(args)?.let { err ->
+                logAction(name, args.toString(), riskCode, "ERROR", err.data.toString())
+                return err
+            }
+            val nameArg = args.optString("name", args.optString("title", "")).trim()
+            val promptArg = args.optString("prompt", "").trim()
+            val rawToolArgsArg = args.optString("toolArgs", "{}").trim()
+            if (SensitiveDataFilter.isSensitiveData(nameArg) ||
+                SensitiveDataFilter.isSensitiveData(promptArg) ||
+                SensitiveDataFilter.isSensitiveData(rawToolArgsArg)
+            ) {
+                val err = errorResult("Không thể lưu tự động hóa chứa thông tin nhạy cảm (mật khẩu, mã OTP, thẻ tín dụng, API key).")
+                logAction(name, "[REDACTED_SENSITIVE]", riskCode, "DENY", err.data.toString())
+                return err
+            }
+        }
+
         if (decision == Decision.CONFIRM_REQUIRED) {
             val details = args.toString()
             val expiresAt = System.currentTimeMillis() + (10 * 60 * 1000L)
+            val sourceVal = if (isVoiceInput) "voice" else "text"
 
             val existing = withContext(ioDispatcher) {
                 db?.approvalDao()?.getPendingActive()?.any { it.toolName == name && it.details == details } ?: false
@@ -194,18 +293,23 @@ class ToolExecutor(
                             toolName = name,
                             details = details,
                             expiresAt = expiresAt,
-                            status = "PENDING"
+                            status = "PENDING",
+                            source = sourceVal
                         )
                     )
                 }
             }
 
+            val nameArg = args.optString("name", args.optString("title", "")).trim()
+            val timeArg = args.optString("time", args.optString("triggerTime", "08:00")).trim()
             val promptMsg = when (name) {
                 "forget_memory" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa mục ghi nhớ '$keyArg' không?"
                 "delete_todo" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa việc cần làm '${args.optString("title")}' không?"
                 "place_call" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn gọi tới số '${args.optString("phoneNumber")}' không?"
                 "create_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn tạo sự kiện '${args.optString("title")}' không?"
                 "delete_calendar_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn hủy sự kiện '${args.optString("title")}' không?"
+                "create_automation", "create_workflow" -> "Thưa ngài, ngài có chắc muốn tạo tự động hóa '$nameArg' vào lúc $timeArg không?"
+                "delete_automation", "delete_workflow" -> "Thưa ngài, ngài có chắc muốn xóa tự động hóa '$nameArg' không?"
                 else -> "Thao tác '$name' yêu cầu phê duyệt từ chủ nhân."
             }
 
@@ -231,6 +335,82 @@ class ToolExecutor(
                 } else {
                     val res = executeWebSearch(query)
                     logAction("web_search", query, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                    res
+                }
+            }
+
+            "knowledge_search" -> {
+                val query = args.optString("query", "").trim()
+                if (query.isEmpty()) {
+                    val err = errorResult("Thiếu từ khóa tìm kiếm (query).")
+                    logAction("knowledge_search", "", riskCode, "ERROR", err.data.toString())
+                    err
+                } else {
+                    val res = executeKnowledgeSearch(query)
+                    logAction("knowledge_search", query, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                    res
+                }
+            }
+
+            "execute_long_task" -> {
+                val title = args.optString("title", "Tác vụ nghiên cứu ngầm").trim()
+                val res = executeLongTask(title)
+                logAction("execute_long_task", title, riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
+            "read_notifications" -> {
+                val res = executeReadNotifications()
+                logAction("read_notifications", "", riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                res
+            }
+
+            "create_automation", "create_workflow" -> {
+                validateAutomationArgs(args)?.let { err ->
+                    logAction(name, args.toString(), riskCode, "ERROR", err.data.toString())
+                    return err
+                }
+                val nameArg = args.optString("name", args.optString("title", "Tự động hóa")).trim()
+                    .ifBlank { "Tự động hóa" }
+                val timeArg = args.optString("time", args.optString("triggerTime", "")).trim()
+                val toolNameArg = args.optString("toolName", "web_search").trim()
+                val rawToolArgsArg = args.optString("toolArgs", "{}").trim()
+                val promptArg = args.optString("prompt", "").trim()
+                if (SensitiveDataFilter.isSensitiveData(nameArg) ||
+                    SensitiveDataFilter.isSensitiveData(promptArg) ||
+                    SensitiveDataFilter.isSensitiveData(rawToolArgsArg)
+                ) {
+                    val err = errorResult("Không thể lưu tự động hóa chứa thông tin nhạy cảm (mật khẩu, mã OTP, thẻ tín dụng, API key).")
+                    logAction(name, "[REDACTED_SENSITIVE]", riskCode, "DENY", err.data.toString())
+                    return err
+                }
+                val effectivePrompt = if (promptArg.isNotEmpty()) promptArg else toolNameArg
+                val normalizedToolArgs = normalizeAutomationToolArgs(
+                    toolName = toolNameArg,
+                    rawToolArgs = rawToolArgsArg,
+                    fallbackName = nameArg,
+                    fallbackTime = timeArg
+                )
+                val res = executeCreateWorkflow(nameArg, timeArg, effectivePrompt, toolNameArg, normalizedToolArgs)
+                logAction(name, nameArg, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                res
+            }
+
+            "list_automations", "list_workflows" -> {
+                val res = executeListWorkflows()
+                logAction(name, "", riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
+            "delete_automation", "delete_workflow" -> {
+                val nameOrId = args.optString("name", args.optString("id", "")).trim()
+                if (nameOrId.isEmpty()) {
+                    val err = errorResult("Thiếu tên hoặc ID tự động hóa cần xóa.")
+                    logAction(name, "", riskCode, "ERROR", err.data.toString())
+                    err
+                } else {
+                    val res = executeDeleteWorkflow(nameOrId)
+                    logAction(name, nameOrId, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
                     res
                 }
             }
@@ -751,7 +931,11 @@ class ToolExecutor(
             "set_reminder" -> {
                 val title = args.optString("title").ifBlank { args.optString("label").ifBlank { "Nhắc nhở J.A.R.V.I.S" } }.trim()
                 val timeStr = args.optString("timeIso")
-                    .ifBlank { args.optString("time").ifBlank { args.optString("timeString") } }
+                    .ifBlank { args.optString("time") }
+                    .ifBlank { args.optString("reminderTime") }
+                    .ifBlank { args.optString("triggerTime") }
+                    .ifBlank { args.optString("timeStr") }
+                    .ifBlank { args.optString("timeString") }
                 val minutesOffset = args.optLong("minutesOffset", 0L)
                 val explicitHour = if (args.has("hour")) args.optInt("hour", -1) else -1
                 val explicitMinute = if (args.has("minute")) args.optInt("minute", -1) else -1
@@ -1319,7 +1503,7 @@ class ToolExecutor(
                 }
 
                 val res = if (deletedCount > 0) {
-                    pendingSessionConfirmations.remove(key)
+                    pendingSessionConfirmations.removeAll { it == key || it.startsWith("$key:") }
                     onMemoryChanged?.invoke()
                     ToolResult(
                         JSONObject()
@@ -1343,7 +1527,8 @@ class ToolExecutor(
 
     suspend fun executeLatestPendingApproval(speakerScore: Float = 1.0f, isOwner: Boolean = false): ToolResult? {
         val latest = withContext(ioDispatcher) {
-            db?.approvalDao()?.getPendingActive()?.firstOrNull()
+            val active = db?.approvalDao()?.getPendingActive() ?: emptyList()
+            active.firstOrNull { it.source == "voice" } ?: active.firstOrNull()
         } ?: return null
         return executeApproved(latest.id, speakerScore, isOwner)
     }
@@ -1984,6 +2169,8 @@ class ToolExecutor(
             return errorResult("Yêu cầu #$approvalId đã được xử lý hoặc đã hết hạn.")
         }
 
+        addSessionConfirmation(approval.toolName, parsedArgs)
+
         return execute(
             name = approval.toolName,
             args = parsedArgs,
@@ -2003,87 +2190,281 @@ class ToolExecutor(
         return todos.toList()
     }
 
-    private val tavilyClient: okhttp3.OkHttpClient by lazy {
-        okhttp3.OkHttpClient.Builder()
-            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-            .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-            .build()
-    }
-
     private suspend fun executeWebSearch(query: String): ToolResult = withContext(ioDispatcher) {
-        val apiKey = com.jarvis.mobile.BuildConfig.TAVILY_API_KEY.trim()
-        if (apiKey.isEmpty()) {
-            return@withContext errorResult("Lỗi API Key Tavily: Chưa cấu hình TAVILY_API_KEY trong local.properties", code = "missing_api_key")
-        }
-
         try {
-            val payload = JSONObject()
-                .put("api_key", apiKey)
-                .put("query", query)
-                .put("search_depth", "basic")
-                .put("include_answer", true)
+            val results = searchOrchestrator.search(query)
+            if (results.isEmpty()) {
+                return@withContext errorResult("Không tìm thấy kết quả phù hợp cho \"$query\".")
+            }
 
-            val mediaType = with(okhttp3.MediaType.Companion) { "application/json; charset=utf-8".toMediaType() }
-            val requestBody = with(okhttp3.RequestBody.Companion) { payload.toString().toRequestBody(mediaType) }
-            val request = okhttp3.Request.Builder()
-                .url("https://api.tavily.com/search")
-                .post(requestBody)
-                .addHeader("Accept", "application/json")
-                .build()
+            val firstUrl = results.firstOrNull { it.url.isNotBlank() }?.url.orEmpty()
+            if (firstUrl.isNotEmpty()) {
+                lastWebSearchUrl = firstUrl
+            }
 
-            tavilyClient.newCall(request).execute().use { response ->
-                val code = response.code
-                val body = response.body?.string().orEmpty()
-
-                if (code == 401 || code == 403) {
-                    Log.w("ToolExecutor", "Tavily API Key Error HTTP $code")
-                    return@withContext errorResult("Lỗi API Key Tavily (HTTP $code)", code = "http_$code")
-                }
-
-                if (code == 429 || !response.isSuccessful) {
-                    Log.w("ToolExecutor", "Tavily API error HTTP $code")
-                    return@withContext errorResult("Lỗi kết nối Tavily API (HTTP $code)", code = "http_$code")
-                }
-
-                val json = JSONObject(body)
-                val results = json.optJSONArray("results")
-                if (results != null && results.length() > 0) {
-                    val firstUrl = results.optJSONObject(0)?.optString("url", "").orEmpty().trim()
-                    if (firstUrl.isNotEmpty()) {
-                        lastWebSearchUrl = firstUrl
-                    }
-                }
-
-                val answer = json.optString("answer", "").trim()
-                val summary = if (answer.isNotEmpty()) {
-                    answer
-                } else {
-                    if (results != null && results.length() > 0) {
-                        results.optJSONObject(0)?.optString("content", "").orEmpty().trim()
-                    } else {
-                        ""
-                    }
-                }
-
-                if (summary.isEmpty()) {
-                    return@withContext errorResult("Không tìm thấy kết quả phù hợp cho \"$query\".")
-                }
-
-                ToolResult(
+            val resultsArray = JSONArray()
+            results.forEachIndexed { index, res ->
+                resultsArray.put(
                     JSONObject()
-                        .put("success", true)
-                        .put("query", query)
-                        .put("answer", summary)
-                        .put("message", summary)
+                        .put("index", index + 1)
+                        .put("sourceId", res.sourceId)
+                        .put("title", res.title)
+                        .put("url", res.url)
+                        .put("snippet", res.snippet)
+                        .put("publishedAt", res.publishedAt ?: "")
+                        .put("provider", res.provider)
                 )
             }
+
+            val summary = results.mapIndexed { index, res ->
+                val tag = "[${index + 1}]"
+                if (res.url.isNotBlank()) {
+                    "$tag ${res.title} (${res.url}): ${res.snippet}"
+                } else {
+                    "$tag ${res.title}: ${res.snippet}"
+                }
+            }.joinToString("\n\n")
+
+            ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("query", query)
+                    .put("results", resultsArray)
+                    .put("answer", summary)
+                    .put("message", summary)
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("ToolExecutor", "Tavily web_search error: ${e.message}")
+            Log.w("ToolExecutor", "SearchOrchestrator web_search error: ${e.message}")
             errorResult("Không thể tìm kiếm lúc này", code = "network_error")
         }
+    }
+
+    private suspend fun executeKnowledgeSearch(query: String): ToolResult = withContext(ioDispatcher) {
+        try {
+            Log.d("ToolExecutor", "executeKnowledgeSearch START (queryChars=${query.length})")
+            val results = knowledgeBaseManager.searchKnowledge(query, limit = 3)
+            if (results.isEmpty()) {
+                Log.d("ToolExecutor", "executeKnowledgeSearch: empty results")
+                return@withContext errorResult("Không tìm thấy thông tin phù hợp trong tài liệu cho \"$query\".")
+            }
+
+            val resultsArray = JSONArray()
+            results.forEachIndexed { index, content ->
+                resultsArray.put(
+                    JSONObject()
+                        .put("index", index + 1)
+                        .put("content", content)
+                )
+            }
+
+            val summary = "Dưới đây là các đoạn thông tin liên quan tìm thấy trong tài liệu cá nhân:\n\n" +
+                results.mapIndexed { index, content ->
+                    "- [Đoạn ${index + 1}]: $content"
+                }.joinToString("\n\n")
+
+            Log.d("ToolExecutor", "executeKnowledgeSearch END: returning ${results.size} chunks")
+
+            ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("query", query)
+                    .put("results", resultsArray)
+                    .put("answer", summary)
+                    .put("message", summary)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ToolExecutor", "knowledge_search error: ${e.message}")
+            errorResult("Không thể tra cứu tài liệu lúc này", code = "search_error")
+        }
+    }
+
+    private suspend fun executeLongTask(title: String): ToolResult = withContext(ioDispatcher) {
+        val taskId = taskManager.createTask(title)
+        CoroutineScope(ioDispatcher).launch {
+            try {
+                taskManager.updateTask(taskId, "RUNNING", 0)
+                for (i in 1..5) {
+                    delay(2000)
+                    val progress = i * 20
+                    taskManager.updateTask(taskId, "RUNNING", progress)
+                }
+                taskManager.updateTask(taskId, "SUCCEEDED", 100, "Đã hoàn thành tác vụ giả lập")
+            } catch (e: Exception) {
+                Log.w("ToolExecutor", "executeLongTask $taskId failed: ${e.message}")
+                taskManager.updateTask(taskId, "FAILED", 0, "Lỗi: ${e.message}")
+            }
+        }
+
+        val msg = "Đã khởi tạo tác vụ ngầm '$title' (ID: $taskId). Tiến độ có thể được theo dõi trong tab Tác vụ."
+        ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("taskId", taskId)
+                .put("answer", msg)
+                .put("message", msg)
+        )
+    }
+
+    private suspend fun executeReadNotifications(): ToolResult = withContext(ioDispatcher) {
+        val notifications = JarvisNotificationListener.getRecentNotifications(5)
+        Log.d("ToolExecutor", "executeReadNotifications: found ${notifications.size} recent notifications")
+        if (notifications.isEmpty()) {
+            return@withContext errorResult("Hiện tại không có thông báo mới nào trên thiết bị (hoặc chưa cấp quyền đọc thông báo). Người dùng có thể bấm nút 'Cấp quyền đọc thông báo' trong phần Hệ thống.")
+        }
+
+        val jsonArray = JSONArray()
+        val sdf = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+        notifications.forEach { notif ->
+            jsonArray.put(
+                JSONObject()
+                    .put("package", notif.packageName)
+                    .put("title", notif.title)
+                    .put("text", notif.text)
+                    .put("time", sdf.format(Date(notif.time)))
+            )
+        }
+
+        val summary = "Các thông báo gần đây trên thiết bị:\n\n" + notifications.mapIndexed { index, notif ->
+            val timeStr = sdf.format(Date(notif.time))
+            "[${index + 1}] (${notif.packageName} - $timeStr) ${notif.title}: ${notif.text}"
+        }.joinToString("\n")
+
+        ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("notifications", jsonArray)
+                .put("answer", summary)
+                .put("message", summary)
+        )
+    }
+
+    private fun validateAutomationArgs(args: JSONObject): ToolResult? {
+        val timeArg = args.optString("time", args.optString("triggerTime", "")).trim()
+        if (timeArg.isBlank() || !AUTOMATION_TIME_REGEX.matches(timeArg)) {
+            return errorResult("Thiếu hoặc sai định dạng giờ (HH:mm). Vui lòng hỏi lại user.")
+        }
+        return null
+    }
+
+    private fun normalizeAutomationToolArgs(
+        toolName: String,
+        rawToolArgs: String,
+        fallbackName: String,
+        fallbackTime: String
+    ): String {
+        val json = try {
+            if (rawToolArgs.isNotBlank()) JSONObject(rawToolArgs) else JSONObject()
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        if (toolName == "set_reminder") {
+            if (json.optString("title").isBlank() && json.optString("label").isBlank()) {
+                json.put("title", fallbackName)
+            }
+            val mappedTime = json.optString("timeIso")
+                .ifBlank { json.optString("time") }
+                .ifBlank { json.optString("reminderTime") }
+                .ifBlank { json.optString("triggerTime") }
+                .ifBlank { json.optString("timeStr") }
+                .ifBlank { json.optString("timeString") }
+                .ifBlank { fallbackTime }
+                .trim()
+            if (json.optString("timeIso").isBlank() && json.optString("time").isBlank()) {
+                json.put("time", mappedTime)
+            }
+            if (!json.has("reminderTime")) {
+                json.put("reminderTime", mappedTime)
+            }
+        }
+        return json.toString()
+    }
+
+    private suspend fun executeCreateWorkflow(
+        name: String,
+        time: String,
+        prompt: String,
+        toolName: String = "web_search",
+        toolArgs: String = "{}"
+    ): ToolResult = withContext(ioDispatcher) {
+        val workflow = WorkflowEntity(
+            name = name,
+            triggerTime = time,
+            cronExpression = time,
+            toolName = toolName,
+            toolArgs = toolArgs,
+            promptTemplate = prompt,
+            isEnabled = true
+        )
+        db?.workflowDao()?.insertWorkflow(workflow)
+        context?.let { ctx ->
+            WorkflowScheduler.schedule(ctx, workflow)
+        }
+
+        val msg = "Đã tạo quy trình tự động hóa '$name' chạy vào lúc $time hàng ngày."
+        ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("workflowId", workflow.id)
+                .put("answer", msg)
+                .put("message", msg)
+        )
+    }
+
+    private suspend fun executeListWorkflows(): ToolResult = withContext(ioDispatcher) {
+        val list = db?.workflowDao()?.getAllWorkflows().orEmpty()
+        if (list.isEmpty()) {
+            return@withContext errorResult("Chưa có quy trình tự động hóa nào.")
+        }
+
+        val jsonArray = JSONArray()
+        list.forEach { wf ->
+            jsonArray.put(
+                JSONObject()
+                    .put("id", wf.id)
+                    .put("name", wf.name)
+                    .put("time", wf.cronExpression)
+                    .put("prompt", wf.promptTemplate)
+                    .put("isEnabled", wf.isEnabled)
+            )
+        }
+
+        val summary = "Danh sách các tự động hóa:\n\n" + list.mapIndexed { index, wf ->
+            val statusStr = if (wf.isEnabled) "Bật" else "Tắt"
+            "[${index + 1}] ${wf.name} (${wf.cronExpression} - $statusStr): ${wf.promptTemplate}"
+        }.joinToString("\n")
+
+        ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("workflows", jsonArray)
+                .put("answer", summary)
+                .put("message", summary)
+        )
+    }
+
+    private suspend fun executeDeleteWorkflow(nameOrId: String): ToolResult = withContext(ioDispatcher) {
+        val dao = db?.workflowDao()
+        val target = dao?.getWorkflowById(nameOrId) ?: dao?.getWorkflowByName(nameOrId)
+        if (target == null) {
+            return@withContext errorResult("Không tìm thấy tự động hóa '$nameOrId'.")
+        }
+
+        dao?.deleteWorkflow(target.id)
+        context?.let { ctx ->
+            WorkflowScheduler.cancel(ctx, target.id)
+        }
+
+        val msg = "Đã xóa quy trình tự động hóa '${target.name}'."
+        ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("answer", msg)
+                .put("message", msg)
+        )
     }
 }
