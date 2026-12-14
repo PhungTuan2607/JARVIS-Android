@@ -1,6 +1,10 @@
 package com.jarvis.mobile.data.repository
 
 import android.content.Context
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.jarvis.mobile.work.CleanupWorker
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -34,6 +38,14 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val VOICE_PITCH = floatPreferencesKey("voice_pitch")
         private val VOICE_ID = stringPreferencesKey("voice_id")
         private val USE_LOCAL_FALLBACK = booleanPreferencesKey("use_local_fallback")
+        private val ALLOWED_APPS = stringPreferencesKey("allowed_notification_apps")
+
+        private val DEFAULT_ALLOWED_APPS = setOf(
+            "com.zing.zalo",
+            "com.facebook.orca",
+            "org.telegram.messenger",
+            "com.whatsapp"
+        )
     }
 
     override val wakeSettingsFlow: Flow<WakeSettings> = context.dataStore.data.map { prefs ->
@@ -88,5 +100,32 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
             prefs[VOICE_PITCH] = settings.pitch
             prefs[VOICE_ID] = settings.voiceId
         }
+    }
+
+    override val allowedAppsFlow: Flow<Set<String>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[ALLOWED_APPS]
+        if (raw == null) {
+            DEFAULT_ALLOWED_APPS
+        } else if (raw.isBlank()) {
+            emptySet()
+        } else {
+            raw.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        }
+    }
+
+    override suspend fun getAllowedApps(): Set<String> = allowedAppsFlow.first()
+
+    override suspend fun setAllowedApps(apps: Set<String>) {
+        context.dataStore.edit { prefs ->
+            prefs[ALLOWED_APPS] = apps.joinToString(",")
+        }
+    }
+
+    override suspend fun runCleanupNow(context: Context) {
+        WorkManager.getInstance(context).beginUniqueWork(
+            "cleanup_now",
+            ExistingWorkPolicy.REPLACE,
+            OneTimeWorkRequestBuilder<CleanupWorker>().build()
+        ).enqueue()
     }
 }

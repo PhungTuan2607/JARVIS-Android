@@ -116,7 +116,7 @@ internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Un
         Row(
             Modifier.padding(horizontal = 4.dp).fillMaxWidth().background(JC.ChipOff, RoundedCornerShape(14.dp)).padding(2.dp),
         ) {
-            listOf("Hội thoại" to ui.sessions.size, "Trí nhớ" to ui.memories.size, "Hệ thống" to null, "Công việc" to null, "Tri thức" to ui.documents.size, "Tác vụ" to ui.tasks.size, "Tự động" to ui.workflows.size).forEachIndexed { i, (label, count) ->
+            listOf("Hội thoại" to ui.sessions.size, "Trí nhớ" to ui.memories.size, "Hệ thống" to null, "Công việc" to null, "Tri thức" to ui.documents.size, "Tác vụ" to ui.tasks.size, "Tự động" to ui.workflows.size, "Quyền riêng tư" to null, "Sức khỏe" to null).forEachIndexed { i, (label, count) ->
                 val on = tab == i
                 Row(
                     Modifier
@@ -140,7 +140,9 @@ internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Un
             3 -> TasksTab(ui, actions)
             4 -> KnowledgeBasePanel(ui, actions)
             5 -> TaskPanel(ui, actions)
-            else -> AutomationPanel(ui, actions)
+            6 -> AutomationPanel(ui, actions)
+            7 -> PrivacyPanel(ui, actions)
+            else -> HealthPanel(ui, actions)
         }
     }
 }
@@ -482,7 +484,7 @@ private fun SessionActionsSheet(s: SessionSummary, onDismiss: () -> Unit, onRena
 }
 
 @Composable
-private fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit, icon: (@Composable () -> Unit)? = null, color: Color = JC.BlueLight, enabled: Boolean = true) {
+internal fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit, icon: (@Composable () -> Unit)? = null, color: Color = JC.BlueLight, enabled: Boolean = true) {
     Row(
         modifier.height(48.dp).border(1.dp, JC.Line, RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
@@ -495,6 +497,7 @@ private fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit,
 /** Tab Hệ thống (F4): chi phí Gemini, dừng khẩn cấp, sao lưu, nhật ký lệnh, xóa mẫu giọng. */
 @Composable
 private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
+    val context = LocalContext.current
     var isProcessing by remember { mutableStateOf(false) }
 
     fun runProcessingAction(action: ((() -> Unit) -> Unit)) {
@@ -570,6 +573,18 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
                 OutlineAction("Xuất sao lưu", Modifier.weight(1f), { runProcessingAction(actions::onExportBackup) }, { Icon(Icons.Filled.Upload, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
                 OutlineAction("Khôi phục", Modifier.weight(1f), { runProcessingAction(actions::onRestoreBackup) }, { Icon(Icons.Filled.Download, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
             }
+        }
+        item(key = "manual_cleanup") {
+            OutlineAction(
+                "Chạy dọn dẹp ngay",
+                Modifier.fillMaxWidth(),
+                {
+                    actions.onRunCleanupNow()
+                    Toast.makeText(context, "Đã kích hoạt dọn dẹp dữ liệu", Toast.LENGTH_SHORT).show()
+                },
+                { Icon(Icons.Filled.Delete, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) },
+                enabled = !isProcessing
+            )
         }
         if (ui.pendingApprovals.isNotEmpty()) {
             item(key = "approvals_card_header") {
@@ -651,120 +666,7 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
 
 @Composable
 private fun MemoryTab(ui: HomeUiState, actions: HomeActions) {
-    var filterType by remember { mutableStateOf<String?>(null) }
-    var filterInferredOnly by remember { mutableStateOf(false) }
-    var editItem by remember { mutableStateOf<MemoryEntity?>(null) }
-    var editValueInput by rememberSaveable { mutableStateOf("") }
-
-    val filteredList = remember(ui.memories, filterType, filterInferredOnly) {
-        ui.memories.filter { item ->
-            val matchType = filterType == null || item.type.equals(filterType, true)
-            val matchInferred = !filterInferredOnly || item.source.equals("inferred", true)
-            matchType && matchInferred && item.supersededBy.isEmpty()
-        }
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item(key = "memory_filters") {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val filters = listOf(null to "Tất cả", "fact" to "Sự thật", "preference" to "Sở thích", "rule" to "Quy tắc")
-                    filters.forEach { (typeKey, label) ->
-                        val on = filterType == typeKey && !filterInferredOnly
-                        Box(
-                            Modifier
-                                .height(30.dp)
-                                .background(if (on) JC.ChipOn else Color.Transparent, RoundedCornerShape(15.dp))
-                                .border(1.dp, if (on) JC.Blue else JC.Line, RoundedCornerShape(15.dp))
-                                .clickable { filterType = typeKey; filterInferredOnly = false }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) { Text(label, color = if (on) JC.TextMain else JC.BlueLight, fontSize = 12.sp) }
-                    }
-                    Box(
-                        Modifier
-                            .height(30.dp)
-                            .background(if (filterInferredOnly) JC.Amber.copy(alpha = 0.2f) else Color.Transparent, RoundedCornerShape(15.dp))
-                            .border(1.dp, if (filterInferredOnly) JC.Amber else JC.Line, RoundedCornerShape(15.dp))
-                            .clickable { filterInferredOnly = !filterInferredOnly }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) { Text("Inferred", color = if (filterInferredOnly) JC.Amber else JC.IconDim, fontSize = 12.sp) }
-                }
-            }
-
-            item(key = "memory_header") {
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp)) {
-                    Text("QUẢN LÝ TRÍ NHỚ TRỢ LÝ", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.sp, modifier = Modifier.weight(1f))
-                    Text("${filteredList.size} mục", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
-                }
-            }
-
-            if (filteredList.isEmpty()) {
-                item(key = "memory_empty") {
-                    Text("Không có mục trí nhớ nào phù hợp", color = JC.TextDim, fontSize = 13.sp, modifier = Modifier.padding(vertical = 16.dp))
-                }
-            }
-
-            items(filteredList, key = { it.key }) { mem ->
-                Column(
-                    Modifier.fillMaxWidth()
-                        .background(JC.Card, RoundedCornerShape(16.dp))
-                        .border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(mem.key, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text(mem.type, color = JC.BlueLight, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                            modifier = Modifier.border(1.dp, JC.Line, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(mem.source, color = if (mem.source == "inferred") JC.Amber else JC.Green, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                            modifier = Modifier.background((if (mem.source == "inferred") JC.Amber else JC.Green).copy(alpha = 0.12f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
-                    }
-                    Text(mem.value, color = JC.TextBody, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlineAction("Sửa", Modifier.weight(1f), onClick = { editItem = mem; editValueInput = mem.value })
-                        OutlineAction("Xóa", Modifier.weight(1f), onClick = { actions.onDeleteMemory(mem.key) }, color = JC.Red)
-                    }
-                }
-            }
-        }
-
-        editItem?.let { mem ->
-            Box(Modifier.fillMaxSize().background(Color(0xB8010409)).clickable { editItem = null }) {
-                Column(
-                    Modifier.align(Alignment.Center).fillMaxWidth(0.9f).background(JC.Card, RoundedCornerShape(20.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(20.dp)).padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("SỬA TRÍ NHỚ: ${mem.key}", color = JC.TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    OutlinedTextField(
-                        value = editValueInput,
-                        onValueChange = { editValueInput = it },
-                        singleLine = false,
-                        maxLines = 4,
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = JC.Blue, unfocusedBorderColor = JC.Line, focusedTextColor = JC.TextMain, unfocusedTextColor = JC.TextMain),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlineAction("Hủy", Modifier.weight(1f), onClick = { editItem = null })
-                        Box(
-                            Modifier.weight(1f).height(48.dp).background(JC.Blue, RoundedCornerShape(14.dp)).clickable {
-                                if (editValueInput.isNotBlank()) {
-                                    actions.onUpdateMemory(mem.key, editValueInput.trim(), mem.type, "user_stated")
-                                    editItem = null
-                                }
-                            },
-                            contentAlignment = Alignment.Center
-                        ) { Text("Lưu", color = JC.OnBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
-                    }
-                }
-            }
-        }
-    }
+    MemoryPanel(ui, actions)
 }
 
 @Composable

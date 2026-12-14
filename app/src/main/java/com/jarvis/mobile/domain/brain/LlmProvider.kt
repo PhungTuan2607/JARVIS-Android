@@ -28,7 +28,9 @@ data class LlmRequest(
     val prompt: String,
     val tools: List<ToolDef> = emptyList(),
     val systemInstruction: String = "",
-    val contents: JSONArray? = null
+    val contents: JSONArray? = null,
+    val source: String = "UI",
+    val channel: String = "text"
 )
 
 interface LlmProvider {

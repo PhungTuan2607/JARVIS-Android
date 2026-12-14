@@ -1,11 +1,13 @@
 package com.jarvis.mobile.brain
 
+import com.jarvis.mobile.data.local.entity.ResearchReportEntity
 import com.jarvis.mobile.domain.brain.LlmProvider
 import com.jarvis.mobile.domain.brain.LlmResult
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.domain.repository.MemoryRepository
 import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.domain.repository.UsageRepository
+import com.jarvis.mobile.domain.search.ResearchOrchestrator
 import com.jarvis.mobile.tools.ToolExecutor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -16,7 +18,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import java.io.IOException
 
@@ -337,5 +342,31 @@ class LocalBrainTest {
         assertEquals(false, details.isPerDay)
         assertEquals(false, details.isPerMinute)
         assertEquals(60L, details.retryDelaySeconds)
+    }
+
+    @Test(timeout = 10_000L)
+    fun researchIntentTriggersResearchOrchestrator() = runTest {
+        val mockOrchestrator: ResearchOrchestrator = mock()
+        val dummyReport = ResearchReportEntity(
+            id = 1L,
+            query = "Nghiên cứu giúp tôi về công nghệ AI 2026",
+            reportMarkdown = "# Báo cáo nghiên cứu AI 2026\nNội dung chi tiết..."
+        )
+        whenever(mockOrchestrator.conductResearch(any(), anyOrNull())).thenReturn(dummyReport)
+
+        val brain = LocalBrain(
+            apiKey = "TEST_KEY",
+            toolExecutor = ToolExecutor(ioDispatcher = Dispatchers.Unconfined),
+            memoryRepository = memoryRepository,
+            usageRepository = usageRepository,
+            settingsRepository = settingsRepository,
+            researchOrchestrator = mockOrchestrator,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        val reply = brain.ask(UserInput(text = "Nghiên cứu giúp tôi về công nghệ AI 2026"))
+        assertEquals("# Báo cáo nghiên cứu AI 2026\nNội dung chi tiết...", reply.text)
+        assertTrue(reply.executedTools.contains("research_orchestrator"))
+        verify(mockOrchestrator).conductResearch(eq("Nghiên cứu giúp tôi về công nghệ AI 2026"), anyOrNull())
     }
 }

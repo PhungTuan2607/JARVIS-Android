@@ -19,6 +19,24 @@ class AndroidTextToSpeech(
 
     companion object {
         private const val TAG = "AndroidTextToSpeech"
+
+        fun stripMarkdown(text: String): String {
+            if (text.isBlank()) return ""
+            return text
+                .replace(Regex("""```[a-zA-Z]*\n?[\s\S]*?```"""), " ")
+                .replace(Regex("""`[^`]+`"""), " ")
+                .replace(Regex("""\[([^]]+)\]\([^)]+\)"""), "$1")
+                .replace(Regex("""\[\d+]"""), "")
+                .replace(Regex("""#+\s*"""), "")
+                .replace(Regex("""\*{1,3}"""), "")
+                .replace(Regex("""_{1,3}"""), "")
+                .replace(Regex("""~{1,2}"""), "")
+                .replace(Regex("""^---\s*$""", RegexOption.MULTILINE), "")
+                .replace(Regex("""^\s*[-+*]\s+""", RegexOption.MULTILINE), "")
+                .replace(Regex("""^\s*\d+\.\s+""", RegexOption.MULTILINE), "")
+                .replace(Regex("""\n{3,}"""), "\n\n")
+                .trim()
+        }
     }
 
     private val appContext = context.applicationContext
@@ -31,6 +49,12 @@ class AndroidTextToSpeech(
     private var initialized = false
     @Volatile
     private var lastQueuedUtteranceId: String? = null
+    @Volatile
+    private var currentVolume: Float = 1.0f
+
+    override fun setVolume(volume: Float) {
+        currentVolume = volume.coerceIn(0.0f, 1.0f)
+    }
 
     override fun initialize(listener: TextToSpeechEngine.Listener) {
         this.listener = listener
@@ -109,18 +133,35 @@ class AndroidTextToSpeech(
 
     fun adaptVolumeToNoiseFloor(ambientNoiseRms: Double) {
         val currentHour = ZonedDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).hour
-        voiceProfileManager.adaptVolumeToNoiseFloor(ambientNoiseRms, currentHour)
+        val adaptedVol = voiceProfileManager.adaptVolumeToNoiseFloor(ambientNoiseRms, currentHour)
+        setVolume(adaptedVol)
     }
 
     private fun splitIntoSentences(text: String): List<String> {
         if (text.isBlank()) return emptyList()
         val regex = Regex("(?<=[.!?;\n:])\\s+")
-        val parts = text.split(regex).map { it.trim() }.filter { it.isNotBlank() }
-        return if (parts.isNotEmpty()) parts else listOf(text.trim())
+        val rawParts = text.split(regex).map { it.trim() }.filter { it.isNotBlank() }
+        val result = mutableListOf<String>()
+        for (part in rawParts) {
+            if (part.length > 1000) {
+                part.chunked(1000).forEach { result.add(it) }
+            } else {
+                result.add(part)
+            }
+        }
+        return if (result.isNotEmpty()) result else listOf(text.trim().take(1000))
     }
 
     override fun speak(text: String) {
-        val sentences = splitIntoSentences(text)
+        val cleanText = stripMarkdown(text)
+        var textToSpeak = cleanText
+        if (textToSpeak.length > 3000) {
+            val truncated = textToSpeak.take(3000)
+            val lastSentenceEnd = truncated.lastIndexOfAny(charArrayOf('.', '!', '?', '\n'))
+            val safeText = if (lastSentenceEnd > 1000) truncated.substring(0, lastSentenceEnd + 1) else truncated
+            textToSpeak = safeText + " Báo cáo quá dài, tôi đã hiển thị toàn bộ trên màn hình, nhưng chỉ đọc tóm tắt."
+        }
+        val sentences = splitIntoSentences(textToSpeak)
         if (sentences.isEmpty()) {
             if (!initialized) {
                 listener?.onError("TTS chưa sẵn sàng hoặc nội dung trống")
@@ -136,16 +177,12 @@ class AndroidTextToSpeech(
             return
         }
 
-        // Request Audio Focus (USAGE_ASSISTANT + AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK) so background media ducks while JARVIS speaks
+        // Request Audio Focus (USAGE_ASSISTANT + AUDIOFOCUS_GAIN_TRANSIENT) so background media pauses while JARVIS speaks
         audioFocusManager.requestFocus(
             usage = AudioAttributes.USAGE_ASSISTANT,
-            focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+            focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
         )
         bluetoothAudioRouter.routeToBluetoothIfAvailable()
-
-        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val maxVolumeIndex = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxVolumeIndex, 0)
 
         val ttsParams = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)

@@ -19,8 +19,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.domain.task.TaskManager
+import com.jarvis.mobile.domain.workflow.WorkflowEngine
+import com.jarvis.mobile.domain.workflow.WorkflowGraph
 import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.voice.audio.AudioFocusManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -58,6 +61,45 @@ class WorkflowReceiver : BroadcastReceiver() {
                 taskManager.updateTask(taskId, "RUNNING", 10)
 
                 val toolExecutor = ToolExecutor(db = db, context = context, taskManager = taskManager)
+
+                val graphJsonStr = workflow.graphJson
+                if (!graphJsonStr.isNullOrBlank()) {
+                    Log.d("WORKFLOW_DEBUG", "Executing WorkflowGraph for workflowId=${workflow.id} name='${workflow.name}' graphJson=$graphJsonStr")
+                    val graph = WorkflowGraph.fromJson(graphJsonStr)
+                    val engine = WorkflowEngine(toolExecutor)
+                    val initialContext = JSONObject()
+                        .put("workflowId", workflow.id)
+                        .put("workflowName", workflow.name)
+                        .put("triggerTime", workflow.triggerTime)
+                    val resultContext = engine.executeGraph(graph, initialContext)
+
+                    val isSuccess = resultContext.optBoolean("success", false)
+                    val lastResult = resultContext.optJSONObject("lastResult")
+                    val executedCount = resultContext.optJSONArray("executedSteps")?.length() ?: 0
+                    if (isSuccess) {
+                        val resultText = lastResult?.optString("answer")?.ifBlank { null }
+                            ?: lastResult?.optString("message")?.ifBlank { null }
+                            ?: "Đã hoàn thành quy trình ($executedCount bước)"
+                        taskManager.updateTask(taskId, "SUCCEEDED", 100, resultText)
+                        db.workflowDao().updateLastRunAt(workflow.id, System.currentTimeMillis())
+
+                        val notifTitle = "Tự động hóa hoàn tất"
+                        val notifBody = "${workflow.name}: $resultText"
+                        showNotification(context, notifTitle, notifBody, isError = false)
+                        speakResult(context, "Thưa ngài, tự động hóa ${workflow.name} đã chạy xong. Kết quả là: $resultText")
+                    } else {
+                        val errorMsg = resultContext.optString("message").ifBlank {
+                            lastResult?.optString("message").orEmpty().ifBlank { "Không thể hoàn tất quy trình tự động hóa" }
+                        }
+                        taskManager.updateTask(taskId, "FAILED", 0, errorMsg)
+                        showNotification(context, "Tự động hóa thất bại", "${workflow.name}: $errorMsg", isError = true)
+                        speakResult(context, "Thưa ngài, tự động hóa ${workflow.name} gặp sự cố: $errorMsg")
+                    }
+
+                    WorkflowScheduler.schedule(context, workflow)
+                    return@launch
+                }
+
                 Log.d(
                     TAG,
                     "Parsing toolArgs for workflowId=${workflow.id} name='${workflow.name}' toolName='${workflow.toolName}' triggerTime='${workflow.triggerTime}' rawToolArgs='${workflow.toolArgs}'"
@@ -93,7 +135,7 @@ class WorkflowReceiver : BroadcastReceiver() {
                     WorkflowScheduler.schedule(context, workflow)
                     return@launch
                 }
-                Log.d(TAG, "Executing workflowId=${workflow.id} tool='${workflow.toolName}' with parsed argsJson=$argsJson")
+                Log.d("WORKFLOW_DEBUG", "Executing workflowId=${workflow.id} tool='${workflow.toolName}' toolArgs=$argsJson")
                 val toolRes = toolExecutor.execute(workflow.toolName, argsJson, isOwner = true, isSessionApproved = true)
 
                 val isSuccess = toolRes.data.optBoolean("success", false) || toolRes.data.optBoolean("ok", false)
@@ -126,6 +168,9 @@ class WorkflowReceiver : BroadcastReceiver() {
 
                 // Reschedule for next day
                 WorkflowScheduler.schedule(context, workflow)
+            } catch (e: CancellationException) {
+                Log.w(TAG, "WorkflowReceiver cancelled for workflowId=$workflowId", e)
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error executing workflow $workflowId: ${e.message}", e)
                 val notifTitle = "Tự động hóa thất bại"

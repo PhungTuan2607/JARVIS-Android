@@ -248,7 +248,12 @@ class ChatRepositoryImpl(
         val deletedMessages = db.chatDao().deleteOldMessages(thirtyDaysAgo)
         val deletedLogs = db.logDao().deleteOldLogs(thirtyDaysAgo)
         Log.i("ChatRepository", "Cleanup: $deletedSessions sessions, $deletedQuickCalls quick calls, $deletedMessages messages, $deletedLogs logs removed.")
-        deletedSessions to deletedQuickCalls
+        ChatRepository.CleanupResult(
+            deletedSessions = deletedSessions,
+            deletedQuickCalls = deletedQuickCalls,
+            deletedMessages = deletedMessages,
+            deletedLogs = deletedLogs
+        )
     }
 
     override suspend fun updateMemory(key: String, newValue: String, type: String, source: String) = withContext(Dispatchers.IO) {

@@ -21,18 +21,23 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.domain.health.HealthMonitor
 import com.jarvis.mobile.data.security.SensitiveDataFilter
 import com.jarvis.mobile.data.local.entity.ApprovalEntity
+import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
 import com.jarvis.mobile.data.local.entity.LogEntity
 import com.jarvis.mobile.data.local.entity.MemoryEntity
 import com.jarvis.mobile.data.local.entity.MemoryEventEntity
 import com.jarvis.mobile.data.local.entity.NoteEntity
+import com.jarvis.mobile.data.local.entity.ProactiveRuleEntity
 import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VocabularyEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
 import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.domain.model.MemoryProvenance
+import com.jarvis.mobile.domain.model.MemoryType
+import com.jarvis.mobile.domain.workflow.WorkflowGraph
 import com.jarvis.mobile.policy.Decision
 import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.reminder.ReminderScheduler
@@ -66,6 +71,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
@@ -73,16 +79,16 @@ class ToolExecutor(
     val db: JarvisDatabase? = null,
     val context: Context? = null,
     private val clock: Clock = Clock.system(ZoneId.of("Asia/Ho_Chi_Minh")),
-    private val policyEngine: PolicyEngine = PolicyEngine(),
+    val policyEngine: PolicyEngine = PolicyEngine(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val searchOrchestrator: SearchOrchestrator = SearchOrchestrator(listOf(TavilySearchProvider(ioDispatcher = ioDispatcher))),
+    val searchOrchestrator: SearchOrchestrator = SearchOrchestrator(listOf(TavilySearchProvider(ioDispatcher = ioDispatcher))),
     private val knowledgeBaseManager: KnowledgeBaseManager = KnowledgeBaseManager(
         documentDao = db?.documentDao(),
         documentChunkDao = db?.documentChunkDao(),
         embeddingProvider = GeminiEmbeddingProvider(ioDispatcher = ioDispatcher),
         ioDispatcher = ioDispatcher
     ),
-    private val taskManager: TaskManager = TaskManager(taskDao = db?.taskDao())
+    val taskManager: TaskManager = TaskManager(taskDao = db?.taskDao())
 ) {
 
     companion object {
@@ -259,6 +265,19 @@ class ToolExecutor(
             return err
         }
 
+        if (name == "create_workflow_graph") {
+            validateWorkflowGraphArgs(args)?.let { err ->
+                logAction(name, args.toString(), riskCode, "ERROR", err.data.toString())
+                return err
+            }
+            val rawGraph = extractGraphJsonString(args)
+            if (SensitiveDataFilter.isSensitiveData(rawGraph)) {
+                val err = errorResult("Không thể lưu tự động hóa chứa thông tin nhạy cảm (mật khẩu, mã OTP, thẻ tín dụng, API key).")
+                logAction(name, "[REDACTED_SENSITIVE]", riskCode, "DENY", err.data.toString())
+                return err
+            }
+        }
+
         if (name == "create_automation" || name == "create_workflow") {
             validateAutomationArgs(args)?.let { err ->
                 logAction(name, args.toString(), riskCode, "ERROR", err.data.toString())
@@ -300,15 +319,20 @@ class ToolExecutor(
                 }
             }
 
-            val nameArg = args.optString("name", args.optString("title", "")).trim()
-            val timeArg = args.optString("time", args.optString("triggerTime", "08:00")).trim()
+            val parsedGraphForPrompt = if (name == "create_workflow_graph") {
+                runCatching { WorkflowGraph.fromJson(extractGraphJsonString(args)) }.getOrNull()
+            } else null
+            val nameArg = parsedGraphForPrompt?.name?.ifBlank { null }
+                ?: args.optString("name", args.optString("title", "")).trim()
+            val timeArg = parsedGraphForPrompt?.triggerValue?.ifBlank { null }
+                ?: args.optString("time", args.optString("triggerTime", "08:00")).trim()
             val promptMsg = when (name) {
                 "forget_memory" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa mục ghi nhớ '$keyArg' không?"
                 "delete_todo" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa việc cần làm '${args.optString("title")}' không?"
                 "place_call" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn gọi tới số '${args.optString("phoneNumber")}' không?"
                 "create_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn tạo sự kiện '${args.optString("title")}' không?"
                 "delete_calendar_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn hủy sự kiện '${args.optString("title")}' không?"
-                "create_automation", "create_workflow" -> "Thưa ngài, ngài có chắc muốn tạo tự động hóa '$nameArg' vào lúc $timeArg không?"
+                "create_automation", "create_workflow", "create_workflow_graph" -> "Thưa ngài, ngài có chắc muốn tạo tự động hóa '$nameArg' vào lúc $timeArg không?"
                 "delete_automation", "delete_workflow" -> "Thưa ngài, ngài có chắc muốn xóa tự động hóa '$nameArg' không?"
                 else -> "Thao tác '$name' yêu cầu phê duyệt từ chủ nhân."
             }
@@ -326,6 +350,27 @@ class ToolExecutor(
         }
 
         return when (name) {
+            "get_system_health" -> {
+                val res = executeGetSystemHealth()
+                logAction("get_system_health", "", riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
+            "list_improvement_proposals" -> {
+                val statusArg = args.optString("status", "PENDING").trim()
+                val res = executeListImprovementProposals(statusArg)
+                logAction("list_improvement_proposals", statusArg, riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
+            "report_missing_capability" -> {
+                val description = args.optString("description", "").trim()
+                val suggestedName = args.optString("suggestedToolName", "missing_tool").trim()
+                val res = executeReportMissingCapability(description, suggestedName)
+                logAction("report_missing_capability", description, riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
             "web_search" -> {
                 val query = args.optString("query", "").trim()
                 if (query.isEmpty()) {
@@ -391,8 +436,25 @@ class ToolExecutor(
                     fallbackName = nameArg,
                     fallbackTime = timeArg
                 )
-                val res = executeCreateWorkflow(nameArg, timeArg, effectivePrompt, toolNameArg, normalizedToolArgs)
+                val graphJsonArg = args.optString("graphJson", "").trim().takeIf { it.isNotEmpty() }
+                val res = executeCreateWorkflow(nameArg, timeArg, effectivePrompt, toolNameArg, normalizedToolArgs, graphJsonArg)
                 logAction(name, nameArg, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                res
+            }
+
+            "create_workflow_graph" -> {
+                validateWorkflowGraphArgs(args)?.let { err ->
+                    logAction(name, args.toString(), riskCode, "ERROR", err.data.toString())
+                    return err
+                }
+                val rawGraph = extractGraphJsonString(args)
+                if (SensitiveDataFilter.isSensitiveData(rawGraph)) {
+                    val err = errorResult("Không thể lưu tự động hóa chứa thông tin nhạy cảm (mật khẩu, mã OTP, thẻ tín dụng, API key).")
+                    logAction(name, "[REDACTED_SENSITIVE]", riskCode, "DENY", err.data.toString())
+                    return err
+                }
+                val res = executeCreateWorkflowGraph(rawGraph)
+                logAction(name, res.data.optString("name", "WorkflowGraph"), riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
                 res
             }
 
@@ -413,6 +475,41 @@ class ToolExecutor(
                     logAction(name, nameOrId, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
                     res
                 }
+            }
+
+            "create_proactive_rule" -> {
+                val nameArg = args.optString("name", "Quy tắc tự động").trim().ifBlank { "Quy tắc tự động" }
+                val eventTypeArg = args.optString("eventType", "BATTERY_LOW").trim()
+                val conditionArg = args.optString("condition", "").trim()
+                val actionSpeakTextArg = args.optString("actionSpeakText", "").trim()
+                val cooldownArg = args.optInt("cooldownMinutes", 15)
+                val quietStartArg = args.optInt("quietHoursStart", -1)
+                val quietEndArg = args.optInt("quietHoursEnd", -1)
+
+                val res = executeCreateProactiveRule(
+                    name = nameArg,
+                    eventType = eventTypeArg,
+                    condition = conditionArg,
+                    actionSpeakText = actionSpeakTextArg,
+                    cooldownMinutes = cooldownArg,
+                    quietHoursStart = quietStartArg,
+                    quietHoursEnd = quietEndArg
+                )
+                logAction("create_proactive_rule", nameArg, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                res
+            }
+
+            "list_proactive_rules" -> {
+                val res = executeListProactiveRules()
+                logAction("list_proactive_rules", "", riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
+            "delete_proactive_rule" -> {
+                val nameOrId = args.optString("name", args.optString("id", "")).trim()
+                val res = executeDeleteProactiveRule(nameOrId)
+                logAction("delete_proactive_rule", nameOrId, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                res
             }
 
             "get_current_time" -> {
@@ -941,17 +1038,16 @@ class ToolExecutor(
                 val explicitMinute = if (args.has("minute")) args.optInt("minute", -1) else -1
 
                 val scheduler = ReminderScheduler(context, clock)
-                val targetEpoch = scheduler.parseTargetTime(
+                val parsedEpoch = scheduler.parseTargetTime(
                     timeInput = timeStr,
                     minutesOffset = minutesOffset,
                     explicitHour = explicitHour,
                     explicitMinute = explicitMinute
                 )
 
-                if (targetEpoch == null) {
-                    val err = errorResult("Không thể xác định thời gian nhắc việc. Vui lòng nói rõ giờ hẹn (ví dụ: 'Nhắc tôi đi họp lúc 15 giờ').")
-                    logAction("set_reminder", "parse_failed: $args", riskCode, "REJECTED", err.data.toString())
-                    return err
+                val targetEpoch = parsedEpoch ?: run {
+                    Log.w("ToolExecutor", "set_reminder missing/invalid time ('$timeStr'); falling back to current time + 1 minute.")
+                    clock.millis() + 60_000L
                 }
 
                 val insertedId = withContext(ioDispatcher) {
@@ -1008,12 +1104,9 @@ class ToolExecutor(
                     timeInput = timeStr,
                     explicitHour = explicitHour,
                     explicitMinute = explicitMinute
-                )
-
-                if (targetEpoch == null) {
-                    val err = errorResult("Không thể xác định giờ báo thức. Vui lòng nói rõ giờ hẹn (ví dụ: 'Đặt báo thức 7 giờ sáng').")
-                    logAction("set_alarm", "parse_failed: $args", riskCode, "REJECTED", err.data.toString())
-                    return err
+                ) ?: run {
+                    Log.w("ToolExecutor", "set_alarm missing/invalid time ('$timeStr'); auto-assigning current time + 1 minute.")
+                    clock.millis() + 60_000L
                 }
 
                 val targetDateTime = ZonedDateTime.ofInstant(
@@ -1248,7 +1341,9 @@ class ToolExecutor(
 
                 val key = args.optString("key").trim()
                 val value = args.optString("value").trim()
-                val type = args.optString("type", "fact").ifBlank { "fact" }
+                val rawType = args.optString("type", "fact").ifBlank { "fact" }
+                val type = MemoryType.fromValue(rawType).value
+                val happenedAt = if (args.has("happenedAt") && !args.isNull("happenedAt")) args.optLong("happenedAt") else null
                 val effectiveSource = "user_stated"
                 val effectiveTier = "core"
                 val effectiveConfidence = 0.9f
@@ -1345,7 +1440,8 @@ class ToolExecutor(
                                     supersededBy = "",
                                     provenance = effectiveProvenance,
                                     provenanceDetail = effectiveProvenanceDetail,
-                                    updatedAt = System.currentTimeMillis()
+                                    updatedAt = System.currentTimeMillis(),
+                                    happenedAt = happenedAt
                                 )
                             )
                             db.memoryEventDao().insert(
@@ -1368,7 +1464,8 @@ class ToolExecutor(
                                     supersededBy = "",
                                     provenance = effectiveProvenance,
                                     provenanceDetail = effectiveProvenanceDetail,
-                                    updatedAt = System.currentTimeMillis()
+                                    updatedAt = System.currentTimeMillis(),
+                                    happenedAt = happenedAt
                                 )
                             )
                             db.memoryEventDao().insert(
@@ -1452,6 +1549,48 @@ class ToolExecutor(
                         )
                 )
                 logAction("recall", query, riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
+            "recall_by_type" -> {
+                val query = args.optString("query").trim()
+                val rawType = args.optString("type").trim()
+                val type = if (rawType.isNotBlank()) MemoryType.fromValue(rawType) else null
+
+                val results = withContext(ioDispatcher) {
+                    if (db == null) emptyList()
+                    else db.memoryDao().searchByType(query, type?.value)
+                }
+
+                val array = JSONArray()
+                results.forEach { m ->
+                    array.put(
+                        JSONObject()
+                            .put("key", m.key)
+                            .put("value", m.value)
+                            .put("type", m.type)
+                            .put("confidence", m.confidence.toDouble())
+                            .put("source", m.source)
+                            .put("provenance", m.provenance)
+                            .put("happenedAt", m.happenedAt)
+                            .put("updatedAt", m.updatedAt)
+                    )
+                }
+
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("query", query)
+                        .put("type", type?.value ?: "all")
+                        .put("count", array.length())
+                        .put("memories", array)
+                        .put(
+                            "message",
+                            if (array.length() == 0) "Không tìm thấy trí nhớ nào thuộc loại ${type?.value ?: "tất cả"} phù hợp với '$query'."
+                            else "Tìm thấy ${array.length()} trí nhớ."
+                        )
+                )
+                logAction("recall_by_type", "$query [$rawType]", riskCode, "ALLOWED", res.data.toString())
                 res
             }
 
@@ -2348,6 +2487,13 @@ class ToolExecutor(
         if (timeArg.isBlank() || !AUTOMATION_TIME_REGEX.matches(timeArg)) {
             return errorResult("Thiếu hoặc sai định dạng giờ (HH:mm). Vui lòng hỏi lại user.")
         }
+        val hour = timeArg.substringBefore(":").toIntOrNull()
+        if (hour != null && hour < 8) {
+            val contextHint = (args.optString("prompt", "") + " " + args.optString("name", "")).lowercase()
+            if (!contextHint.contains("sáng") && !contextHint.contains("đêm") && !contextHint.contains("khuya")) {
+                Log.w("ToolExecutor", "Time parsed as '$timeArg' (< 08:00) without explicit morning/night context; verify 24h format.")
+            }
+        }
         return null
     }
 
@@ -2384,12 +2530,84 @@ class ToolExecutor(
         return json.toString()
     }
 
+    private fun extractGraphJsonString(args: JSONObject): String {
+        val raw = args.opt("graphJson")
+        return when (raw) {
+            is JSONObject -> raw.toString()
+            is String -> raw.trim()
+            else -> args.toString()
+        }
+    }
+
+    private fun validateWorkflowGraphArgs(args: JSONObject): ToolResult? {
+        val rawGraph = extractGraphJsonString(args)
+        if (rawGraph.isBlank()) {
+            return errorResult("Thiếu dữ liệu JSON mô tả đồ thị quy trình (graphJson).")
+        }
+        val graph = try {
+            WorkflowGraph.fromJson(rawGraph)
+        } catch (e: Exception) {
+            return errorResult("JSON đồ thị quy trình không hợp lệ: ${e.message}")
+        }
+        if (graph.steps.isEmpty()) {
+            return errorResult("Đồ thị quy trình phải có ít nhất 1 bước (steps).")
+        }
+        if (graph.triggerType == "time" && (graph.triggerValue.isBlank() || !AUTOMATION_TIME_REGEX.matches(graph.triggerValue.trim()))) {
+            return errorResult("Thiếu hoặc sai định dạng giờ (HH:mm) trong triggerValue. Vui lòng hỏi lại user.")
+        }
+        if (graph.triggerType == "time") {
+            val hour = graph.triggerValue.trim().substringBefore(":").toIntOrNull()
+            if (hour != null && hour < 8 && !graph.name.lowercase().contains("sáng") && !graph.name.lowercase().contains("đêm")) {
+                Log.w("ToolExecutor", "WorkflowGraph triggerValue parsed as '${graph.triggerValue}' (< 08:00) without explicit morning/night context; verify 24h format.")
+            }
+        }
+        return null
+    }
+
+    private suspend fun executeCreateWorkflowGraph(rawGraphJson: String): ToolResult = withContext(ioDispatcher) {
+        val graph = try {
+            WorkflowGraph.fromJson(rawGraphJson)
+        } catch (e: Exception) {
+            return@withContext errorResult("Không thể phân tích JSON đồ thị quy trình: ${e.message}")
+        }
+        val normalizedName = graph.name.ifBlank { "Quy trình đồ thị" }
+        val normalizedTrigger = graph.triggerValue.ifBlank { "08:00" }
+        val firstStep = graph.steps.firstOrNull()
+        val storedGraph = graph.copy(name = normalizedName, triggerValue = normalizedTrigger)
+        val workflow = WorkflowEntity(
+            id = storedGraph.id,
+            name = normalizedName,
+            triggerTime = normalizedTrigger,
+            cronExpression = normalizedTrigger,
+            toolName = firstStep?.toolName ?: "web_search",
+            toolArgs = firstStep?.args ?: "{}",
+            promptTemplate = "WorkflowGraph (${storedGraph.steps.size} bước)",
+            graphJson = storedGraph.toJson(),
+            isEnabled = true
+        )
+        db?.workflowDao()?.insertWorkflow(workflow)
+        context?.let { ctx ->
+            WorkflowScheduler.schedule(ctx, workflow)
+        }
+
+        val msg = "Đã tạo quy trình tự động hóa có điều kiện '$normalizedName' (${storedGraph.steps.size} bước) chạy vào lúc $normalizedTrigger hàng ngày."
+        ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("workflowId", workflow.id)
+                .put("name", normalizedName)
+                .put("answer", msg)
+                .put("message", msg)
+        )
+    }
+
     private suspend fun executeCreateWorkflow(
         name: String,
         time: String,
         prompt: String,
         toolName: String = "web_search",
-        toolArgs: String = "{}"
+        toolArgs: String = "{}",
+        graphJson: String? = null
     ): ToolResult = withContext(ioDispatcher) {
         val workflow = WorkflowEntity(
             name = name,
@@ -2398,6 +2616,7 @@ class ToolExecutor(
             toolName = toolName,
             toolArgs = toolArgs,
             promptTemplate = prompt,
+            graphJson = graphJson,
             isEnabled = true
         )
         db?.workflowDao()?.insertWorkflow(workflow)
@@ -2466,5 +2685,217 @@ class ToolExecutor(
                 .put("answer", msg)
                 .put("message", msg)
         )
+    }
+
+    private suspend fun executeCreateProactiveRule(
+        name: String,
+        eventType: String,
+        condition: String,
+        actionSpeakText: String,
+        cooldownMinutes: Int,
+        quietHoursStart: Int,
+        quietHoursEnd: Int
+    ): ToolResult = withContext(ioDispatcher) {
+        if (name.isBlank() || actionSpeakText.isBlank()) {
+            return@withContext errorResult("Thiếu tên quy tắc hoặc nội dung phát âm.")
+        }
+        val validEventType = eventType.uppercase().ifBlank { "BATTERY_LOW" }
+        val rule = ProactiveRuleEntity(
+            id = UUID.randomUUID().toString(),
+            name = name,
+            eventType = validEventType,
+            condition = condition,
+            actionSpeakText = actionSpeakText,
+            isEnabled = true,
+            lastTriggeredAt = 0L,
+            cooldownMinutes = if (cooldownMinutes > 0) cooldownMinutes else 15,
+            quietHoursStart = quietHoursStart,
+            quietHoursEnd = quietHoursEnd
+        )
+        db?.proactiveRuleDao()?.insertRule(rule)
+        val msg = "Đã tạo quy tắc tự động '$name'."
+        ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("ok", true)
+                .put("id", rule.id)
+                .put("name", name)
+                .put("answer", msg)
+                .put("message", msg)
+        )
+    }
+
+    private suspend fun executeListProactiveRules(): ToolResult = withContext(ioDispatcher) {
+        val rules = db?.proactiveRuleDao()?.getAllRules().orEmpty()
+        val arr = JSONArray()
+        for (r in rules) {
+            arr.put(
+                JSONObject()
+                    .put("id", r.id)
+                    .put("name", r.name)
+                    .put("eventType", r.eventType)
+                    .put("condition", r.condition)
+                    .put("actionSpeakText", r.actionSpeakText)
+                    .put("isEnabled", r.isEnabled)
+                    .put("cooldownMinutes", r.cooldownMinutes)
+                    .put("quietHoursStart", r.quietHoursStart)
+                    .put("quietHoursEnd", r.quietHoursEnd)
+            )
+        }
+        val msg = if (rules.isEmpty()) "Không có quy tắc tự động nào." else "Tìm thấy ${rules.size} quy tắc tự động."
+        ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("rules", arr)
+                .put("answer", msg)
+                .put("message", msg)
+        )
+    }
+
+    private suspend fun executeDeleteProactiveRule(nameOrId: String): ToolResult = withContext(ioDispatcher) {
+        if (nameOrId.isBlank()) {
+            return@withContext errorResult("Thiếu tên hoặc ID quy tắc tự động cần xóa.")
+        }
+        val dao = db?.proactiveRuleDao()
+        val count = dao?.deleteRuleByNameOrId(nameOrId) ?: 0
+        val data = JSONObject()
+        if (count > 0) {
+            val msg = "Đã xóa quy tắc tự động '$nameOrId'."
+            data.put("success", true)
+                .put("ok", true)
+                .put("answer", msg)
+                .put("message", msg)
+        } else {
+            val msg = "Không tìm thấy quy tắc tự động nào phù hợp với '$nameOrId'."
+            data.put("success", false)
+                .put("ok", false)
+                .put("answer", msg)
+                .put("message", msg)
+        }
+        ToolResult(data)
+    }
+
+    private suspend fun executeGetSystemHealth(): ToolResult = withContext(ioDispatcher) {
+        val database = db ?: return@withContext errorResult("CSDL không khả dụng.")
+        val ctx = context ?: return@withContext errorResult("Context không khả dụng.")
+        val monitor = HealthMonitor(ctx, database)
+        val snapshot = monitor.collectSnapshot()
+        val openGaps = database.capabilityGapDao().getRecent(50)
+
+        val gapsArray = JSONArray()
+        for (gap in openGaps) {
+            gapsArray.put(
+                JSONObject()
+                    .put("id", gap.id)
+                    .put("capabilityName", gap.capabilityName)
+                    .put("description", gap.description)
+                    .put("frequency", gap.frequency)
+                    .put("lastOccurredAt", gap.lastOccurredAt)
+                    .put("severity", gap.severity)
+            )
+        }
+
+        val snapshotJson = JSONObject()
+            .put("id", snapshot.id)
+            .put("timestamp", snapshot.timestamp)
+            .put("ramUsedMb", snapshot.ramUsedMb)
+            .put("ramTotalMb", snapshot.ramTotalMb)
+            .put("batteryPercent", snapshot.batteryPercent)
+            .put("thermalStatus", snapshot.thermalStatus)
+            .put("networkStatus", snapshot.networkStatus)
+            .put("activeProvider", snapshot.activeProvider)
+            .put("errorRate", snapshot.errorRate)
+            .put("lastError", snapshot.lastError)
+            .put("healthStatus", snapshot.healthStatus.name)
+
+        val data = JSONObject()
+            .put("success", true)
+            .put("snapshot", snapshotJson)
+            .put("openGaps", gapsArray)
+            .put("message", "Sức khỏe hệ thống: ${snapshot.healthStatus.name}. Số gap đang mở: ${openGaps.size}.")
+        ToolResult(data)
+    }
+
+    private suspend fun executeListImprovementProposals(statusArg: String): ToolResult = withContext(ioDispatcher) {
+        val database = db ?: return@withContext errorResult("CSDL không khả dụng.")
+        val statusFilter = if (statusArg.isBlank()) "PENDING" else statusArg.uppercase()
+        val proposals = if (statusFilter == "ALL") {
+            database.improvementProposalDao().getAll()
+        } else {
+            database.improvementProposalDao().getByStatus(statusFilter)
+        }
+
+        val proposalsArray = JSONArray()
+        for (p in proposals) {
+            proposalsArray.put(
+                JSONObject()
+                    .put("id", p.id)
+                    .put("title", p.title)
+                    .put("description", p.description)
+                    .put("evidenceJson", p.evidenceJson)
+                    .put("impact", p.impact)
+                    .put("cost", p.cost)
+                    .put("requiredPermissions", p.requiredPermissions)
+                    .put("testPlan", p.testPlan)
+                    .put("rollbackPlan", p.rollbackPlan)
+                    .put("status", p.status)
+                    .put("createdAt", p.createdAt)
+                    .put("reviewedAt", p.reviewedAt)
+            )
+        }
+
+        val msg = "Tìm thấy ${proposals.size} đề xuất cải tiến (status=$statusFilter)."
+        val data = JSONObject()
+            .put("success", true)
+            .put("statusFilter", statusFilter)
+            .put("proposals", proposalsArray)
+            .put("answer", msg)
+            .put("message", msg)
+        ToolResult(data)
+    }
+
+    private suspend fun executeReportMissingCapability(description: String, suggestedToolName: String): ToolResult = withContext(ioDispatcher) {
+        val database = db ?: return@withContext errorResult("CSDL không khả dụng.")
+        val capabilityName = when {
+            suggestedToolName.isNotBlank() && suggestedToolName != "missing_tool" && suggestedToolName != "missing_feature" -> suggestedToolName
+            description.contains("nhạc", ignoreCase = true) || description.contains("bài hát", ignoreCase = true) -> "play_music"
+            description.contains("email", ignoreCase = true) || description.contains("thư", ignoreCase = true) -> "send_email"
+            description.contains("ảnh", ignoreCase = true) || description.contains("chụp", ignoreCase = true) -> "take_photo"
+            else -> "missing_feature"
+        }
+        val desc = if (description.isNotBlank()) description.take(200) else "Yêu cầu tính năng chưa hỗ trợ '$capabilityName'"
+
+        val dao = database.capabilityGapDao()
+        val existing = dao.getByName(capabilityName)
+        val now = System.currentTimeMillis()
+        val newFreq = (existing?.frequency ?: 0) + 1
+        val severity = when {
+            newFreq > 10 -> "CRITICAL"
+            newFreq >= 6 -> "HIGH"
+            newFreq >= 3 -> "MEDIUM"
+            else -> "LOW"
+        }
+
+        val gap = CapabilityGapEntity(
+            id = existing?.id ?: 0L,
+            capabilityName = capabilityName,
+            description = desc,
+            frequency = newFreq,
+            lastOccurredAt = now,
+            severity = severity
+        )
+
+        dao.insert(gap)
+        Log.d("CapabilityGap", "Detected missing capability: $capabilityName, freq=${gap.frequency}")
+        val msg = "Đã ghi nhận yêu cầu thiếu năng lực '$capabilityName'."
+        val data = JSONObject()
+            .put("success", true)
+            .put("ok", true)
+            .put("capabilityName", capabilityName)
+            .put("frequency", newFreq)
+            .put("severity", severity)
+            .put("answer", msg)
+            .put("message", msg)
+        ToolResult(data)
     }
 }

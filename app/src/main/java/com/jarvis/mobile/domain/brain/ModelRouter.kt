@@ -7,6 +7,7 @@ import com.jarvis.mobile.domain.system.DevicePerformanceMode
 import com.jarvis.mobile.domain.system.SystemHealthMonitor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import java.io.IOException
 
 class LocalUnhealthyException(
@@ -37,6 +38,57 @@ class ModelRouter(
         localPrompt: String = request.prompt,
         localTools: List<ToolDef> = request.tools
     ): RoutedLlmResult {
+        val isProactive = request.source == "PROACTIVE" || request.channel == "background"
+        if (isProactive) {
+            Log.e("PROACTIVE_DEBUG", "3.1.1. ModelRouter chọn Local LLM cho sự kiện PROACTIVE")
+            Log.d("ProactiveDebug", "Proactive request detected (source=${request.source}): forcing ModelTier.LOCAL with 30s timeout")
+            if (isDeviceUnhealthyForLocal()) {
+                val mode = systemHealthMonitor.getPerformanceMode()
+                val throttled = systemHealthMonitor.isThermalThrottled()
+                val battery = systemHealthMonitor.getBatteryLevel()
+                Log.e("PROACTIVE_DEBUG", "3.1.1. BỊ CHẶN: Thiết bị không đủ điều kiện cho Local LLM (mode=$mode, throttled=$throttled, battery=$battery%)")
+                Log.w("ProactiveDebug", "Proactive local LLM execution skipped because device is unhealthy: mode=$mode, throttled=$throttled, battery=$battery%")
+                return RoutedLlmResult(
+                    result = LlmResult(text = ""),
+                    tier = ModelTier.LOCAL,
+                    usedFallback = true,
+                    isOffline = true
+                )
+            }
+            val localResult = try {
+                withTimeout(30_000L) {
+                    tryTier(
+                        tier = ModelTier.LOCAL,
+                        request = LlmRequest(
+                            prompt = localPrompt,
+                            tools = localTools,
+                            systemInstruction = request.systemInstruction,
+                            contents = request.contents,
+                            source = request.source,
+                            channel = request.channel
+                        ),
+                        allowNotReady = true
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("PROACTIVE_DEBUG", "3.1.1. LỖI: Local LLM bị timeout sau 30 giây")
+                Log.w("ProactiveDebug", "Proactive Local LLM execution timed out after 30 seconds")
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("PROACTIVE_DEBUG", "3.1.1. LỖI: Local LLM thất bại: ${e.javaClass.simpleName} - ${e.message}")
+                Log.w("ProactiveDebug", "Proactive Local LLM execution failed: ${e.javaClass.simpleName} - ${e.message}", e)
+                null
+            }
+            return RoutedLlmResult(
+                result = localResult ?: LlmResult(text = ""),
+                tier = ModelTier.LOCAL,
+                usedFallback = true,
+                isOffline = true
+            )
+        }
+
         if (!networkMonitor.isOnline()) {
             if (isDeviceUnhealthyForLocal()) {
                 Log.w(TAG, "Offline mode: Device performance mode is BLOCKED or unhealthy")
@@ -189,12 +241,18 @@ class ModelRouter(
     }
 
     private fun isDeviceUnhealthyForLocal(): Boolean {
-        if (systemHealthMonitor.getPerformanceMode() == DevicePerformanceMode.BLOCKED) {
+        val mode = systemHealthMonitor.getPerformanceMode()
+        if (mode == DevicePerformanceMode.BLOCKED) {
             return true
         }
-        val throttled = systemHealthMonitor.isThermalThrottled()
         val battery = systemHealthMonitor.getBatteryLevel()
-        return throttled || battery in 0 until MIN_BATTERY_FOR_LOCAL
+        if (battery in 0 until MIN_BATTERY_FOR_LOCAL) {
+            return true
+        }
+        if (mode == DevicePerformanceMode.DEGRADED) {
+            Log.d("PROACTIVE_DEBUG", "Cho phép chạy Local LLM ở chế độ DEGRADED cho Proactive")
+        }
+        return false
     }
 
     private suspend fun tryTier(

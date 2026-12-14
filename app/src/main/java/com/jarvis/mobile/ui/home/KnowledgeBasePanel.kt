@@ -51,7 +51,7 @@ internal fun KnowledgeBasePanel(ui: HomeUiState, actions: HomeActions) {
     var documentToDelete by remember { mutableStateOf<DocumentEntity?>(null) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let { actions.onImportDocument(it) }
     }
@@ -65,14 +65,14 @@ internal fun KnowledgeBasePanel(ui: HomeUiState, actions: HomeActions) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Button(
-                onClick = { filePickerLauncher.launch("text/*") },
+                onClick = { filePickerLauncher.launch(arrayOf("text/plain", "application/pdf", "image/*")) },
                 enabled = !ui.isKnowledgeProcessing,
                 colors = ButtonDefaults.buttonColors(containerColor = JC.ChipOn, contentColor = JC.TextMain),
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Nhập tài liệu (.txt)", fontSize = 14.sp)
+                Text("Nhập tài liệu (TXT, PDF, Ảnh)", fontSize = 14.sp)
             }
 
             if (ui.isKnowledgeProcessing) {

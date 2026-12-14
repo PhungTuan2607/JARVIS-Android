@@ -1,6 +1,7 @@
 package com.jarvis.mobile.domain.brain
 
 import com.jarvis.mobile.core.network.NetworkMonitor
+import com.jarvis.mobile.domain.system.DevicePerformanceMode
 import com.jarvis.mobile.domain.system.SystemHealthMonitor
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -38,6 +39,7 @@ class ModelRouterTest {
         val registry = ProviderRegistry().apply { register(local) }
         val networkMonitor = object : NetworkMonitor { override fun isOnline() = false }
         val healthMonitor: SystemHealthMonitor = mock()
+        whenever(healthMonitor.getPerformanceMode()).thenReturn(DevicePerformanceMode.BLOCKED)
         whenever(healthMonitor.isThermalThrottled()).thenReturn(true)
         whenever(healthMonitor.getBatteryLevel()).thenReturn(80)
 
@@ -93,6 +95,7 @@ class ModelRouterTest {
         }
         val networkMonitor = object : NetworkMonitor { override fun isOnline() = true }
         val healthMonitor: SystemHealthMonitor = mock()
+        whenever(healthMonitor.getPerformanceMode()).thenReturn(DevicePerformanceMode.BLOCKED)
         whenever(healthMonitor.isThermalThrottled()).thenReturn(true)
         whenever(healthMonitor.getBatteryLevel()).thenReturn(10)
 

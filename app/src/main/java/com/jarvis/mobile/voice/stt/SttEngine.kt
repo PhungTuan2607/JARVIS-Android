@@ -46,6 +46,12 @@ interface SttEngine {
     fun destroy()
 
     /**
+     * Resets/destroys the underlying recognizer so it can be re-created on next listen
+     * (e.g., when audio routing changes such as Bluetooth headset disconnect).
+     */
+    fun resetRecognizer() {}
+
+    /**
      * Returns true if currently processing PCM stream.
      */
     fun isListening(): Boolean = false

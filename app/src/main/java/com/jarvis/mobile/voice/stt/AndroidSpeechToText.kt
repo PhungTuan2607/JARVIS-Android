@@ -2,16 +2,16 @@ package com.jarvis.mobile.voice.stt
 
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import com.jarvis.mobile.data.local.JarvisDatabase
-import com.jarvis.mobile.voice.audio.AudioFocusManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -27,7 +27,7 @@ class AndroidSpeechToText(
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(Dispatchers.Main)
-    private val audioFocusManager = AudioFocusManager(appContext)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var recognizer: SpeechRecognizer? = null
     private var listener: SttEngine.Listener? = null
@@ -42,8 +42,6 @@ class AndroidSpeechToText(
         }
 
         try {
-            audioFocusManager.requestFocus(AudioAttributes.USAGE_ASSISTANT)
-
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
                 recognizer?.setRecognitionListener(recognitionListener)
@@ -57,9 +55,9 @@ class AndroidSpeechToText(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     putExtra(
                         RecognizerIntent.EXTRA_AUDIO_SOURCE,
@@ -83,22 +81,37 @@ class AndroidSpeechToText(
 
     override fun stopListening() {
         Log.i(TAG, "STT stopListening requested")
-        audioFocusManager.abandonFocus()
         recognizer?.stopListening()
     }
 
     override fun cancel() {
         Log.i(TAG, "STT cancel requested")
-        audioFocusManager.abandonFocus()
         recognizer?.cancel()
     }
 
     override fun destroy() {
         Log.i(TAG, "STT destroy requested")
-        audioFocusManager.abandonFocus()
         recognizer?.destroy()
         recognizer = null
         listener = null
+    }
+
+    override fun resetRecognizer() {
+        Log.i(TAG, "STT resetRecognizer requested")
+        val resetBlock = Runnable {
+            try {
+                recognizer?.destroy()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error destroying recognizer during reset: ${e.message}")
+            } finally {
+                recognizer = null
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            resetBlock.run()
+        } else {
+            mainHandler.post(resetBlock)
+        }
     }
 
     private val recognitionListener = object : RecognitionListener {
@@ -138,12 +151,10 @@ class AndroidSpeechToText(
                 else -> "Lỗi STT không xác định (code $error)"
             }
             Log.e(TAG, "STT error: code=$error message=$errorMsg")
-            audioFocusManager.abandonFocus()
             listener?.onError(errorMsg)
         }
 
         override fun onResults(results: Bundle?) {
-            audioFocusManager.abandonFocus()
             val text = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()

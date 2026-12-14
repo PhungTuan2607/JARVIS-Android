@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
  */
 class ServiceSttEngine(
     private val context: Context,
-    private val maxUtteranceDurationMs: Long = 15000L,
+    private val maxUtteranceDurationMs: Long = 30000L,
     private val speechToTextFallback: SttEngine = AndroidSpeechToText(context)
 ) : SttEngine {
 

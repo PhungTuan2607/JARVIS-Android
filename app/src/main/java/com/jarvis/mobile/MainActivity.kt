@@ -32,10 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.lifecycleScope
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.Constraints
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
 import com.jarvis.mobile.presentation.HomeViewModel
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.reminder.ReminderScheduler
@@ -45,9 +41,6 @@ import kotlinx.coroutines.withContext
 import com.jarvis.mobile.ui.home.JarvisHomeScreen
 import com.jarvis.mobile.ui.theme.JarvisTheme
 import com.jarvis.mobile.voice.service.JarvisState
-import com.jarvis.mobile.work.CleanupWorker
-import com.jarvis.mobile.work.DatabaseBackupWorker
-import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
 
@@ -80,8 +73,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestMissingPermissions()
-        scheduleCleanupWorker()
-        scheduleDatabaseBackupWorker()
         setContent {
             JarvisTheme {
                 val vm: HomeViewModel = viewModel()
@@ -285,30 +276,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun scheduleCleanupWorker() {
-        val request = PeriodicWorkRequestBuilder<CleanupWorker>(24, TimeUnit.HOURS).build()
-        WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
-            "jarvis_cleanup",
-            ExistingPeriodicWorkPolicy.KEEP,
-            request
-        )
-    }
-
-    private fun scheduleDatabaseBackupWorker() {
-        val constraints = Constraints.Builder()
-            .setRequiresDeviceIdle(true)
-            .setRequiresBatteryNotLow(true)
-            .build()
-        val request = PeriodicWorkRequestBuilder<DatabaseBackupWorker>(24, TimeUnit.HOURS)
-            .setConstraints(constraints)
-            .build()
-        WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
-            "jarvis_database_backup",
-            ExistingPeriodicWorkPolicy.KEEP,
-            request
-        )
-    }
-
     private fun requestMissingPermissions() {
         val preferences = getSharedPreferences("jarvis_permissions", MODE_PRIVATE)
         val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -325,6 +292,9 @@ class MainActivity : ComponentActivity() {
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
             }
         }.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED &&

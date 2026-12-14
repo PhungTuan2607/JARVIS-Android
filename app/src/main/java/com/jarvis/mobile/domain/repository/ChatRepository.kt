@@ -7,6 +7,13 @@ import com.jarvis.mobile.domain.model.SessionPreview
 import com.jarvis.mobile.domain.model.SessionSummary
 
 interface ChatRepository {
+    data class CleanupResult(
+        val deletedSessions: Int,
+        val deletedQuickCalls: Int,
+        val deletedMessages: Int,
+        val deletedLogs: Int
+    )
+
     companion object {
         const val SESSION_INACTIVITY_MS = 30L * 60 * 1000 // 30 minutes
         const val THIRTY_DAYS_MS = 30L * 24 * 60 * 60 * 1000 // 30 days
@@ -28,7 +35,7 @@ interface ChatRepository {
     suspend fun resumeSession(sessionId: Long): List<ChatMessage>
     suspend fun renameSession(sessionId: Long, newTitle: String)
     suspend fun deleteSession(sessionId: Long)
-    suspend fun cleanupExpiredData(now: Long = System.currentTimeMillis()): Pair<Int, Int>
+    suspend fun cleanupExpiredData(now: Long = System.currentTimeMillis()): CleanupResult
     suspend fun updateMemory(key: String, newValue: String, type: String = "fact", source: String = "user_stated")
     suspend fun deleteMemory(key: String, reason: String = "Xóa từ giao diện quản lý trí nhớ"): Int
 }

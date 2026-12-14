@@ -106,6 +106,30 @@ interface MemoryDao {
     @Query("DELETE FROM memories WHERE `key` = :memoryKey")
     suspend fun deleteByKey(memoryKey: String): Int
 
+    @Query("""
+        SELECT * FROM memories
+        WHERE supersededBy = ''
+          AND (:typeStr IS NULL OR :typeStr = '' OR type = :typeStr)
+          AND (:query = '' OR `key` LIKE '%' || :query || '%' OR `value` LIKE '%' || :query || '%')
+        ORDER BY updatedAt DESC
+    """)
+    suspend fun searchByType(query: String, typeStr: String?): List<MemoryEntity>
+
+    @Query("""
+        SELECT * FROM memories
+        WHERE supersededBy = ''
+        ORDER BY (importance * confidence) DESC, updatedAt DESC
+        LIMIT :limit
+    """)
+    suspend fun getTopImportant(limit: Int): List<MemoryEntity>
+
+    @Query("""
+        DELETE FROM memories
+        WHERE (expiresAt IS NOT NULL AND expiresAt <= :nowMillis)
+           OR (importance < 0.3 AND updatedAt <= :staleCutoffMillis)
+    """)
+    suspend fun deleteExpiredOrStale(nowMillis: Long, staleCutoffMillis: Long): Int
+
     @Query("DELETE FROM memories")
     suspend fun clearAll()
 }
@@ -115,8 +139,14 @@ interface CapabilityGapDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(gap: CapabilityGapEntity): Long
 
-    @Query("SELECT * FROM capability_gaps ORDER BY createdAt DESC LIMIT :limit")
+    @Query("SELECT * FROM capability_gaps ORDER BY lastOccurredAt DESC LIMIT :limit")
     suspend fun getRecent(limit: Int = 50): List<CapabilityGapEntity>
+
+    @Query("SELECT * FROM capability_gaps WHERE capabilityName = :capabilityName LIMIT 1")
+    suspend fun getByName(capabilityName: String): CapabilityGapEntity?
+
+    @Query("SELECT * FROM capability_gaps ORDER BY lastOccurredAt DESC")
+    suspend fun getAll(): List<CapabilityGapEntity>
 
     @Query("DELETE FROM capability_gaps")
     suspend fun clearAll()

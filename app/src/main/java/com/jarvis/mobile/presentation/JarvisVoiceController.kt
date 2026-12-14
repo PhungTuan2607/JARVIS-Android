@@ -6,5 +6,6 @@ interface JarvisVoiceController {
     fun stopListening()
     fun speak(text: String)
     fun setVoiceProfile(speed: Float, pitch: Float) {}
+    fun setVolume(volume: Float) {}
     fun release()
 }

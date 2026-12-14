@@ -23,8 +23,10 @@ import com.jarvis.mobile.domain.repository.ChatRepository
 import com.jarvis.mobile.domain.repository.MemoryRepository
 import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.domain.repository.UsageRepository
+import com.jarvis.mobile.domain.search.CitationValidator
 import com.jarvis.mobile.domain.search.EmbeddingProvider
 import com.jarvis.mobile.domain.search.KnowledgeBaseManager
+import com.jarvis.mobile.domain.search.ResearchOrchestrator
 import com.jarvis.mobile.domain.search.SearchOrchestrator
 import com.jarvis.mobile.domain.search.SearchProvider
 import com.jarvis.mobile.domain.system.SystemHealthMonitor
@@ -138,6 +140,15 @@ class AppContainer(context: Context) {
         )
     }
 
+    val researchOrchestrator: ResearchOrchestrator by lazy {
+        ResearchOrchestrator(
+            modelRouter = modelRouter,
+            searchOrchestrator = searchOrchestrator,
+            citationValidator = CitationValidator(),
+            researchReportDao = database?.researchReportDao()
+        )
+    }
+
     val brain: Brain by lazy {
         LocalBrain(
             apiKey = BuildConfig.GEMINI_API_KEY,
@@ -147,7 +158,8 @@ class AppContainer(context: Context) {
             settingsRepository = settingsRepository,
             memoryRepository = memoryRepository,
             usageRepository = usageRepository,
-            modelRouter = modelRouter
+            modelRouter = modelRouter,
+            researchOrchestrator = researchOrchestrator
         )
     }
 }

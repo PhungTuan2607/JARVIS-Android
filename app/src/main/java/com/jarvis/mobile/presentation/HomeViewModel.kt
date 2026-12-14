@@ -29,6 +29,7 @@ import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
 import com.jarvis.mobile.data.search.GeminiEmbeddingProvider
 import com.jarvis.mobile.domain.search.KnowledgeBaseManager
+import com.jarvis.mobile.domain.search.ResearchOrchestrator
 import com.jarvis.mobile.data.repository.ChatRepositoryImpl
 import com.jarvis.mobile.data.repository.MemoryRepositoryImpl
 import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
@@ -36,6 +37,8 @@ import com.jarvis.mobile.data.repository.UsageRepositoryImpl
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.data.security.SpeakerCipher
 import com.jarvis.mobile.data.security.DatabaseCorruptedException
+import com.jarvis.mobile.domain.health.HealthMonitor
+import com.jarvis.mobile.domain.health.ProposalGenerator
 import com.jarvis.mobile.domain.model.ApprovalItem
 import com.jarvis.mobile.domain.model.DeviceHealthStatus
 import com.jarvis.mobile.domain.model.GeminiUsage
@@ -335,7 +338,13 @@ class HomeViewModel @JvmOverloads constructor(
                     _ui.value = _ui.value.copy(
                         voice = voice.copy(voices = availableProfiles)
                     )
+                    voiceController.setVolume(voice.volume)
                     voiceController.setVoiceProfile(voice.rate, voice.pitch)
+                }
+            }
+            viewModelScope.launch {
+                repo.allowedAppsFlow.collect { apps ->
+                    _ui.value = _ui.value.copy(allowedApps = apps)
                 }
             }
         }
@@ -452,6 +461,7 @@ class HomeViewModel @JvmOverloads constructor(
             override fun stopListening() { manager.stopListening() }
             override fun speak(text: String) { manager.speak(text) }
             override fun setVoiceProfile(speed: Float, pitch: Float) { manager.setVoiceProfile(speed, pitch) }
+            override fun setVolume(volume: Float) { manager.setVolume(volume) }
             override fun release() { manager.release() }
         }
     }
@@ -649,8 +659,12 @@ class HomeViewModel @JvmOverloads constructor(
         } else null
 
         isLocalVoiceInteraction = viaVoice
+        val initialStatus = if (ResearchOrchestrator.isResearchIntent(clean)) "Đang nghiên cứu sâu..." else ""
+        (brain as? LocalBrain)?.onStatusUpdate = { status ->
+            _ui.value = _ui.value.copy(state = JarvisState.Thinking(status))
+        }
         _ui.value = _ui.value.copy(
-            state = JarvisState.Thinking(""),
+            state = JarvisState.Thinking(initialStatus),
             partialText = "",
             selectedImageUri = null,
             isInteractingViaVoice = isVoiceInteractionActive(),
@@ -661,6 +675,69 @@ class HomeViewModel @JvmOverloads constructor(
         sendMessageJob?.cancel()
         sendMessageJob = viewModelScope.launch(ioDispatcher) {
             try {
+                // Intercept text confirmation / rejection if there are pending active approvals
+                db?.approvalDao()?.expireOld()
+                val activePending = db?.approvalDao()?.getPendingActive() ?: emptyList()
+                if (activePending.isNotEmpty()) {
+                    val isConfirming = JarvisService.isUserConfirming(clean)
+                    val isRejecting = JarvisService.isUserRejecting(clean)
+
+                    if (isConfirming) {
+                        val isOwner = isOwnerSessionAuthenticated()
+                        _isOwner.value = isOwner
+                        val result = toolExecutor.executeLatestPendingApproval(speakerScore = 1.0f, isOwner = isOwner)
+                        val resultMsg = result?.data?.optString("message", result.data.optString("answer", "Đã xác nhận và thực thi thao tác."))
+                            ?: "Đã xác nhận và thực thi thao tác."
+
+                        chatRepo?.addMessageOrQuickCall(
+                            question = clean,
+                            answer = resultMsg,
+                            isForeground = true
+                        )
+
+                        val updatedMessages = chatRepo?.getActiveSessionMessages() ?: emptyList()
+                        val updatedSessions = chatRepo?.getAllSessions(_ui.value.searchQuery) ?: emptyList()
+                        val pending = db?.approvalDao()?.getPendingActive()
+                            ?.filter { it.source == "text" }
+                            ?.map { ApprovalItem(it.id, it.toolName, it.details, it.createdAt, it.expiresAt) } ?: emptyList()
+
+                        withContext(mainDispatcher) {
+                            _ui.value = _ui.value.copy(
+                                state = JarvisState.Standby,
+                                messages = updatedMessages,
+                                sessions = updatedSessions,
+                                pendingApprovals = pending
+                            )
+                        }
+                        return@launch
+                    } else if (isRejecting) {
+                        toolExecutor.rejectLatestPendingApproval()
+                        val resultMsg = "Đã hủy thao tác phê duyệt."
+
+                        chatRepo?.addMessageOrQuickCall(
+                            question = clean,
+                            answer = resultMsg,
+                            isForeground = true
+                        )
+
+                        val updatedMessages = chatRepo?.getActiveSessionMessages() ?: emptyList()
+                        val updatedSessions = chatRepo?.getAllSessions(_ui.value.searchQuery) ?: emptyList()
+                        val pending = db?.approvalDao()?.getPendingActive()
+                            ?.filter { it.source == "text" }
+                            ?.map { ApprovalItem(it.id, it.toolName, it.details, it.createdAt, it.expiresAt) } ?: emptyList()
+
+                        withContext(mainDispatcher) {
+                            _ui.value = _ui.value.copy(
+                                state = JarvisState.Standby,
+                                messages = updatedMessages,
+                                sessions = updatedSessions,
+                                pendingApprovals = pending
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
                 val promptText = if (clean.isNotBlank()) clean else "Hãy phân tích bức ảnh này."
                 val todayStr = LocalDate.now().toString()
                 val usageBefore = db?.apiUsageDao()?.getByDate(todayStr)
@@ -692,7 +769,7 @@ class HomeViewModel @JvmOverloads constructor(
                 _isOwner.value = isOwner
                 Log.i(TAG, "Submitting text input (isOwner=$isOwner, serviceBound=$isServiceBound)")
                 Log.d("BRAIN_DEBUG", "1. Bắt đầu gọi ask")
-                val reply = withTimeout(15_000L) {
+                val reply = withTimeout(90_000L) {
                     brain.ask(
                         UserInput(
                             text = promptText,
@@ -722,8 +799,7 @@ class HomeViewModel @JvmOverloads constructor(
                     if (msgCount >= 4) {
                         try {
                             val titlePrompt = "Hãy tóm tắt chủ đề chính của câu hỏi sau thành một tiêu đề ngắn dưới 6 từ bằng tiếng Việt. Không dùng dấu ngoặc hay ký tự đặc biệt: \"$clean\""
-                            val titleReply = brain.ask(UserInput(text = titlePrompt))
-                            val generatedTitle = titleReply.text.trim().removeSurrounding("\"")
+                            val generatedTitle = brain.generatePlainText(titlePrompt).trim().removeSurrounding("\"")
                             if (generatedTitle.isNotBlank() && generatedTitle.length <= 40) {
                                 chatRepo.renameSession(activeSession.id, generatedTitle)
                             }
@@ -777,10 +853,10 @@ class HomeViewModel @JvmOverloads constructor(
                     }
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.w(TAG, "brain.ask timed out after 15000ms")
+                Log.w(TAG, "brain.ask timed out after 90000ms")
                 withContext(mainDispatcher) {
                     _ui.value = _ui.value.copy(
-                        state = JarvisState.Error("Không thể kết nối, vui lòng thử lại")
+                        state = JarvisState.Error("Quá trình nghiên cứu mất quá nhiều thời gian, vui lòng thử lại sau.")
                     )
                 }
             } catch (e: Exception) {
@@ -823,6 +899,7 @@ class HomeViewModel @JvmOverloads constructor(
         _ui.value = _ui.value.copy(voice = settings)
         viewModelScope.launch {
             settingsRepo?.saveVoiceSettings(settings)
+            voiceController.setVolume(settings.volume)
             voiceController.setVoiceProfile(settings.rate, settings.pitch)
         }
     }
@@ -839,6 +916,21 @@ class HomeViewModel @JvmOverloads constructor(
             pitch = profile.pitch
         )
         onVoiceChange(newVoiceSettings)
+    }
+
+    override fun onToggleAllowedApp(packageName: String, isAllowed: Boolean) {
+        val current = _ui.value.allowedApps.toMutableSet()
+        if (isAllowed) {
+            current.add(packageName)
+        } else {
+            current.remove(packageName)
+        }
+        _ui.value = _ui.value.copy(allowedApps = current)
+        settingsRepo?.let { repo ->
+            viewModelScope.launch {
+                repo.setAllowedApps(current)
+            }
+        }
     }
 
     override fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {
@@ -1032,6 +1124,41 @@ class HomeViewModel @JvmOverloads constructor(
         if (!_backupEvents.tryEmit(BackupEvent.RequestImport(onComplete))) onComplete()
     }
 
+    override fun onRunCleanupNow() {
+        viewModelScope.launch {
+            val appContext = getApplication<Application>().applicationContext
+            val repo = settingsRepo ?: SettingsRepositoryImpl(appContext)
+            repo.runCleanupNow(appContext)
+        }
+    }
+
+    override fun onRunSelfDiagnosticsNow() {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                Log.d("HealthMonitor", "Bắt đầu chạy chẩn đoán thủ công (SelfImprovementWorker)...")
+                val appContext = getApplication<Application>().applicationContext
+                val database = db ?: JarvisDatabase.getInstance(appContext)
+                val healthMonitor = HealthMonitor(appContext, database)
+
+                val snapshot = healthMonitor.collectSnapshot()
+                Log.d("HealthMonitor", "Snapshot: status=${snapshot.healthStatus}, battery=${snapshot.batteryPercent}%, thermal=${snapshot.thermalStatus}")
+
+                val gaps = healthMonitor.detectCapabilityGaps()
+                Log.d("CapabilityGap", "Found ${gaps.size} gaps")
+
+                if (gaps.isNotEmpty()) {
+                    val proposalGenerator = ProposalGenerator(healthMonitor, modelRouter = null, proposalDao = database.improvementProposalDao())
+                    val proposals = proposalGenerator.generateProposals(gaps)
+                    Log.d("ProposalGenerator", "Generated ${proposals.size} proposals")
+                } else {
+                    Log.d("ProposalGenerator", "No gaps found, skipped proposal generation.")
+                }
+            } catch (e: Exception) {
+                Log.e("HealthMonitor", "Lỗi khi chạy chẩn đoán thủ công: ${e.message}", e)
+            }
+        }
+    }
+
     fun exportBackupToUri(uri: Uri, password: String, includeLogs: Boolean = false, onComplete: () -> Unit = {}) {
         val database = db ?: run { onComplete(); return }
         if (password.isBlank()) {
@@ -1136,6 +1263,22 @@ class HomeViewModel @JvmOverloads constructor(
                     id,
                     isOwner = isOwnerSessionAuthenticated()
                 )
+                val isSuccess = res.data.optBoolean("success", false) || res.data.optBoolean("ok", false)
+                if (isSuccess) {
+                    val waitingTask = db?.taskDao()?.getAllTasks()
+                        ?.firstOrNull { it.status == "WAITING_APPROVAL" }
+                    if (waitingTask != null) {
+                        db?.taskDao()?.updateTaskStatus(
+                            taskId = waitingTask.id,
+                            status = "SUCCEEDED",
+                            progress = 100,
+                            result = "Đã thực thi qua UI"
+                        )
+                    }
+                    withContext(mainDispatcher) {
+                        _ui.value = _ui.value.copy(state = JarvisState.Standby)
+                    }
+                }
                 val msg = res.data.optString("message", "Đã thực thi thao tác phê duyệt.")
                 _backupEvents.tryEmit(BackupEvent.Message(msg))
                 loadInitialData()
@@ -1189,18 +1332,39 @@ class HomeViewModel @JvmOverloads constructor(
         viewModelScope.launch(ioDispatcher) {
             _ui.value = _ui.value.copy(isKnowledgeProcessing = true)
             try {
-                val contentResolver = getApplication<Application>().contentResolver
-                val content = contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.bufferedReader(Charsets.UTF_8).readText()
-                }.orEmpty()
+                val app = getApplication<Application>()
+                val contentResolver = app.contentResolver
+                val rawMime = contentResolver.getType(uri).orEmpty().lowercase()
+                val fileName = getFileNameFromUri(uri).orEmpty()
+                val title = fileName.ifBlank { "Tài liệu ${System.currentTimeMillis()}" }
 
-                if (content.isBlank()) {
-                    Log.w(TAG, "Import document failed: empty content from $uri")
-                } else {
-                    val title = getFileNameFromUri(uri) ?: "Tài liệu ${System.currentTimeMillis()}"
-                    knowledgeBaseManager.ingestDocument(title, content, uri.toString(), "text/plain")
-                    loadInitialData()
+                val isPdf = rawMime == "application/pdf" || fileName.endsWith(".pdf", ignoreCase = true)
+                val isImage = rawMime.startsWith("image/") ||
+                        fileName.endsWith(".png", ignoreCase = true) ||
+                        fileName.endsWith(".jpg", ignoreCase = true) ||
+                        fileName.endsWith(".jpeg", ignoreCase = true) ||
+                        fileName.endsWith(".webp", ignoreCase = true)
+
+                when {
+                    isPdf -> {
+                        knowledgeBaseManager.ingestPdf(app, uri, title)
+                    }
+                    isImage -> {
+                        knowledgeBaseManager.ingestImage(app, uri, title)
+                    }
+                    else -> {
+                        val content = contentResolver.openInputStream(uri)?.use { stream ->
+                            stream.bufferedReader(Charsets.UTF_8).readText()
+                        }.orEmpty()
+
+                        if (content.isBlank()) {
+                            Log.w(TAG, "Import document failed: empty content from $uri")
+                        } else {
+                            knowledgeBaseManager.ingestDocument(title, content, uri.toString(), "text/plain")
+                        }
+                    }
                 }
+                loadInitialData()
             } catch (e: Exception) {
                 Log.e(TAG, "Error importing document from $uri: ${e.message}", e)
             } finally {

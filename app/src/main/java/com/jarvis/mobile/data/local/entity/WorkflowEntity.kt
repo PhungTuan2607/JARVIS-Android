@@ -14,6 +14,7 @@ data class WorkflowEntity(
     val toolName: String = "web_search",
     val toolArgs: String = "{}",
     val promptTemplate: String = "",
+    val graphJson: String? = null,
     val isEnabled: Boolean = true,
     val lastRunAt: Long = 0L,
     val createdAt: Long = System.currentTimeMillis()

@@ -106,6 +106,7 @@ data class HomeUiState(
     val isKnowledgeProcessing: Boolean = false,
     val isBackupProcessing: Boolean = false,
     val deviceHealth: DeviceHealthStatus = DeviceHealthStatus(),
+    val allowedApps: Set<String> = setOf("com.zing.zalo", "com.facebook.orca", "org.telegram.messenger", "com.whatsapp"),
 )
 
 /** Mọi thao tác người dùng trên màn hình chính. */
@@ -115,6 +116,7 @@ interface HomeActions {
     fun onSend(text: String)
     fun onWakeChange(settings: WakeSettings)
     fun onVoiceChange(settings: VoiceSettings)
+    fun onToggleAllowedApp(packageName: String, isAllowed: Boolean) {}
     fun onVoiceProfileSelected(profileId: String) {}
     fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}
@@ -129,6 +131,8 @@ interface HomeActions {
     fun onEmergencyStop()
     fun onExportBackup(onComplete: () -> Unit = {}) { onComplete() }
     fun onRestoreBackup(onComplete: () -> Unit = {}) { onComplete() }
+    fun onRunCleanupNow() {}
+    fun onRunSelfDiagnosticsNow() {}
     fun onDeleteVoicePrint()
     fun onApproveAction(id: Long, onComplete: () -> Unit = {}) { onComplete() }
     fun onRejectAction(id: Long, onComplete: () -> Unit = {}) { onComplete() }

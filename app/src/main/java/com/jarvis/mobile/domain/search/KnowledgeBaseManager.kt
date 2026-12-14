@@ -1,16 +1,27 @@
 package com.jarvis.mobile.domain.search
 
+import android.content.Context
+import android.net.Uri
 import android.util.Log
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.jarvis.mobile.data.local.dao.DocumentChunkDao
 import com.jarvis.mobile.data.local.dao.DocumentDao
 import com.jarvis.mobile.data.local.entity.DocumentChunkEntity
 import com.jarvis.mobile.data.local.entity.DocumentEntity
 import com.jarvis.mobile.data.security.SensitiveDataFilter
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.sqrt
 
 class KnowledgeBaseManager(
@@ -76,6 +87,67 @@ class KnowledgeBaseManager(
         }
 
         docId
+    }
+
+    suspend fun ingestPdf(
+        context: Context,
+        uri: Uri,
+        title: String? = null
+    ): Long = withContext(ioDispatcher) {
+        try {
+            PDFBoxResourceLoader.init(context.applicationContext)
+        } catch (_: Exception) {}
+
+        val extractedText = try {
+            context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                PDDocument.load(inputStream).use { pdDocument ->
+                    val stripper = PDFTextStripper()
+                    stripper.getText(pdDocument)
+                }
+            }.orEmpty()
+        } catch (e: Exception) {
+            Log.e("KnowledgeBaseManager", "Failed to extract text from PDF ($uri): ${e.message}", e)
+            ""
+        }
+
+        if (extractedText.isBlank()) {
+            Log.w("KnowledgeBaseManager", "ingestPdf aborted: no text extracted from PDF ($uri)")
+            return@withContext 0L
+        }
+
+        val docTitle = title.orEmpty().ifBlank { "PDF Document ${System.currentTimeMillis()}" }
+        ingestDocument(docTitle, extractedText, uri.toString(), "application/pdf")
+    }
+
+    suspend fun ingestImage(
+        context: Context,
+        uri: Uri,
+        title: String? = null
+    ): Long = withContext(ioDispatcher) {
+        val extractedText = try {
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val image = InputImage.fromFilePath(context, uri)
+            suspendCancellableCoroutine { continuation ->
+                recognizer.process(image)
+                    .addOnSuccessListener { visionText ->
+                        continuation.resume(visionText.text)
+                    }
+                    .addOnFailureListener { exception ->
+                        continuation.resumeWithException(exception)
+                    }
+            }
+        } catch (e: Exception) {
+            Log.e("KnowledgeBaseManager", "Failed to extract OCR text from image ($uri): ${e.message}", e)
+            ""
+        }
+
+        if (extractedText.isBlank()) {
+            Log.w("KnowledgeBaseManager", "ingestImage aborted: no OCR text extracted from image ($uri)")
+            return@withContext 0L
+        }
+
+        val docTitle = title.orEmpty().ifBlank { "Ảnh OCR ${System.currentTimeMillis()}" }
+        ingestDocument(docTitle, extractedText, uri.toString(), "image/*")
     }
 
     suspend fun searchKnowledge(query: String, limit: Int = 3): List<String> = withContext(ioDispatcher) {

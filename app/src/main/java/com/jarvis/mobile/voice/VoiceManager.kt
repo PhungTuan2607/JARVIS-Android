@@ -130,6 +130,10 @@ class VoiceManager(
         tts.setPitch(pitch)
     }
 
+    fun setVolume(volume: Float) {
+        tts.setVolume(volume)
+    }
+
     fun stopSpeaking() {
         tts.stop()
         updateState(

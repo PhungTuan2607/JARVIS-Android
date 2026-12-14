@@ -19,7 +19,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import dev.jeziellago.compose.markdowntext.MarkdownText
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -66,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -162,16 +168,112 @@ internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier
 }
 
 @Composable
+internal fun FullReportDialog(
+    markdownText: String,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(JC.Bg)
+                .padding(16.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Báo cáo nghiên cứu chi tiết",
+                        color = JC.TextMain,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Đóng", tint = JC.TextMain)
+                    }
+                }
+                RowDivider()
+                Spacer(modifier = Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    SelectionContainer {
+                        MarkdownText(
+                            markdown = markdownText,
+                            color = JC.TextMain,
+                            fontSize = 15.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ChatBubbleStatic(m: ChatMessage) {
     val shape = if (m.fromUser) RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp) else RoundedCornerShape(16.dp, 16.dp, 16.dp, 5.dp)
+    var showFullDialog by remember { mutableStateOf(false) }
+
+    if (showFullDialog) {
+        FullReportDialog(markdownText = m.text, onDismiss = { showFullDialog = false })
+    }
+
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Box(
             Modifier
                 .align(if (m.fromUser) Alignment.CenterEnd else Alignment.CenterStart)
-                .widthIn(max = 290.dp)
+                .widthIn(max = 320.dp)
                 .then(if (m.fromUser) Modifier.background(JC.ChipOn, shape) else Modifier.border(1.dp, JC.Line, shape))
                 .padding(horizontal = 13.dp, vertical = 9.dp),
-        ) { Text(m.text, color = if (m.fromUser) JC.TextMain else JC.TextBody, fontSize = 14.sp, lineHeight = 20.sp) }
+        ) {
+            Column {
+                Box(
+                    Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    SelectionContainer {
+                        if (m.fromUser) {
+                            Text(m.text, color = JC.TextMain, fontSize = 14.sp, lineHeight = 20.sp)
+                        } else {
+                            MarkdownText(
+                                markdown = m.text,
+                                color = JC.TextBody,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+                if (!m.fromUser && (m.text.length > 300 || m.text.contains("#"))) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { showFullDialog = true }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Xem toàn màn hình ↗",
+                            color = JC.Blue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

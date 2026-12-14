@@ -4,19 +4,26 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.jarvis.mobile.data.local.converter.AgentPlanConverter
+import com.jarvis.mobile.data.local.converter.HealthStatusConverter
 import com.jarvis.mobile.data.local.dao.ApiUsageDao
 import com.jarvis.mobile.data.local.dao.ApprovalDao
 import com.jarvis.mobile.data.local.dao.CapabilityGapDao
 import com.jarvis.mobile.data.local.dao.ChatDao
 import com.jarvis.mobile.data.local.dao.DocumentChunkDao
 import com.jarvis.mobile.data.local.dao.DocumentDao
+import com.jarvis.mobile.data.local.dao.HealthSnapshotDao
+import com.jarvis.mobile.data.local.dao.ImprovementProposalDao
 import com.jarvis.mobile.data.local.dao.LogDao
 import com.jarvis.mobile.data.local.dao.MemoryDao
 import com.jarvis.mobile.data.local.dao.MemoryEventDao
 import com.jarvis.mobile.data.local.dao.NoteDao
+import com.jarvis.mobile.data.local.dao.ProactiveRuleDao
 import com.jarvis.mobile.data.local.dao.ReminderDao
+import com.jarvis.mobile.data.local.dao.ResearchReportDao
 import com.jarvis.mobile.data.local.dao.TaskDao
 import com.jarvis.mobile.data.local.dao.TodoDao
 import com.jarvis.mobile.data.local.dao.VocabularyDao
@@ -28,6 +35,10 @@ import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
 import com.jarvis.mobile.data.local.entity.ChatMessageEntity
 import com.jarvis.mobile.data.local.entity.DocumentChunkEntity
 import com.jarvis.mobile.data.local.entity.DocumentEntity
+import com.jarvis.mobile.data.local.entity.ImprovementProposalEntity
+import com.jarvis.mobile.data.local.entity.ProactiveRuleEntity
+import com.jarvis.mobile.data.local.entity.ResearchReportEntity
+import com.jarvis.mobile.data.local.entity.SystemHealthSnapshot
 import com.jarvis.mobile.data.local.entity.TaskEntity
 import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.data.local.entity.LogEntity
@@ -46,6 +57,7 @@ import com.jarvis.mobile.data.security.DatabaseCorruptedException
 import android.util.Log
 import net.sqlcipher.database.SupportFactory
 
+@TypeConverters(AgentPlanConverter::class, HealthStatusConverter::class)
 @Database(
     entities = [
         TodoEntity::class,
@@ -66,9 +78,13 @@ import net.sqlcipher.database.SupportFactory
         DocumentEntity::class,
         DocumentChunkEntity::class,
         TaskEntity::class,
-        WorkflowEntity::class
+        WorkflowEntity::class,
+        ProactiveRuleEntity::class,
+        ResearchReportEntity::class,
+        SystemHealthSnapshot::class,
+        ImprovementProposalEntity::class
     ],
-    version = 15,
+    version = 21,
     exportSchema = true
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -89,6 +105,10 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun documentChunkDao(): DocumentChunkDao
     abstract fun taskDao(): TaskDao
     abstract fun workflowDao(): WorkflowDao
+    abstract fun healthSnapshotDao(): HealthSnapshotDao
+    abstract fun improvementProposalDao(): ImprovementProposalDao
+    abstract fun proactiveRuleDao(): ProactiveRuleDao
+    abstract fun researchReportDao(): ResearchReportDao
 
     companion object {
         @Volatile
@@ -250,6 +270,58 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `plan` TEXT")
+            }
+        }
+
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `proactive_rules` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `eventType` TEXT NOT NULL, `condition` TEXT NOT NULL, `actionSpeakText` TEXT NOT NULL, `isEnabled` INTEGER NOT NULL, `lastTriggeredAt` INTEGER NOT NULL, `cooldownMinutes` INTEGER NOT NULL, `quietHoursStart` INTEGER NOT NULL, `quietHoursEnd` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+            }
+        }
+
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `research_reports` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `query` TEXT NOT NULL, `reportMarkdown` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+            }
+        }
+
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `workflows` ADD COLUMN `graphJson` TEXT")
+            }
+        }
+
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `memories` ADD COLUMN `happenedAt` INTEGER")
+                db.execSQL("ALTER TABLE `memories` ADD COLUMN `expiresAt` INTEGER")
+                db.execSQL("ALTER TABLE `memories` ADD COLUMN `lastAccessedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `memories` ADD COLUMN `accessCount` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `system_health_snapshots` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestamp` INTEGER NOT NULL, `cpuUsage` REAL NOT NULL, `ramUsedMb` INTEGER NOT NULL, `ramTotalMb` INTEGER NOT NULL, `batteryPercent` INTEGER NOT NULL, `thermalStatus` INTEGER NOT NULL, `networkStatus` TEXT NOT NULL, `activeProvider` TEXT NOT NULL, `errorRate` REAL NOT NULL, `lastError` TEXT NOT NULL, `healthStatus` TEXT NOT NULL)"
+                )
+                db.execSQL("DROP TABLE IF EXISTS `capability_gaps`")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `capability_gaps` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `capabilityName` TEXT NOT NULL, `description` TEXT NOT NULL, `frequency` INTEGER NOT NULL, `lastOccurredAt` INTEGER NOT NULL, `severity` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `improvement_proposals` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `evidenceJson` TEXT NOT NULL, `impact` TEXT NOT NULL, `cost` TEXT NOT NULL, `requiredPermissions` TEXT NOT NULL, `testPlan` TEXT NOT NULL, `rollbackPlan` TEXT NOT NULL, `status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `reviewedAt` INTEGER)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
                 try {
@@ -277,7 +349,13 @@ abstract class JarvisDatabase : RoomDatabase() {
                             MIGRATION_11_12,
                             MIGRATION_12_13,
                             MIGRATION_13_14,
-                            MIGRATION_14_15
+                            MIGRATION_14_15,
+                            MIGRATION_15_16,
+                            MIGRATION_16_17,
+                            MIGRATION_17_18,
+                            MIGRATION_18_19,
+                            MIGRATION_19_20,
+                            MIGRATION_20_21
                         )
                         .build()
                     runCatching {

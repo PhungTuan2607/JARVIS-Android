@@ -200,6 +200,10 @@ class GeminiLlmProvider(
             ?: throw IOException("Gemini response has no candidates")
         val candidate = candidates.optJSONObject(0)
             ?: throw IOException("Gemini response has no candidate")
+        val finishReason = candidate.optString("finishReason")
+        if (finishReason == "MAX_TOKENS") {
+            Log.w(TAG, "Gemini response was truncated due to MAX_TOKENS limit (8192 tokens)")
+        }
         val content = candidate.optJSONObject("content")
             ?: throw IOException("Gemini response has no content")
         val parts = content.optJSONArray("parts")
@@ -230,7 +234,7 @@ class GeminiLlmProvider(
         val startTimeMs = System.currentTimeMillis()
         val urlStr = "https://generativelanguage.googleapis.com/v1beta/models/$targetModel:generateContent"
 
-        val genConfig = JSONObject().put("maxOutputTokens", 2048)
+        val genConfig = JSONObject().put("maxOutputTokens", 8192)
         val isThinkingModel = targetModel.contains("3.") || targetModel.contains("thinking")
         val level = thinkingLevel.trim().lowercase()
         if (isThinkingModel && level.isNotBlank() && level != "off" && level != "none") {

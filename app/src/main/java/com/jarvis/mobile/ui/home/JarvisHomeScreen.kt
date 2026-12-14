@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -72,6 +73,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -93,6 +95,7 @@ import com.jarvis.mobile.domain.model.HomeUiState
 import com.jarvis.mobile.ui.components.OrbState
 import com.jarvis.mobile.ui.components.VoiceOrb
 import com.jarvis.mobile.voice.service.JarvisState
+import com.jarvis.mobile.voice.tts.AndroidTextToSpeech
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -252,7 +255,7 @@ fun JarvisHomeScreen(
     }
     fun onSatellite(k: HomePanel) {
         menuPoke++
-        panel = if (panel == k) null else panel ?: k
+        panel = if (panel == k) null else k
     }
 
     fun LayoutCoordinates.centerInBox(): Offset =
@@ -367,8 +370,17 @@ fun JarvisHomeScreen(
 
         // Phụ đề
         val errorText = (ui.state as? JarvisState.Error)?.message
+        val thinkingPrompt = (ui.state as? JarvisState.Thinking)?.prompt
         val userLine = ui.partialText.ifBlank { shownTurn.user }
-        val replyLine = errorText ?: if (ui.partialText.isNotBlank()) "" else shownTurn.reply
+        val rawReply = errorText
+            ?: if (thinkingPrompt?.isNotBlank() == true) thinkingPrompt
+            else if (ui.partialText.isNotBlank()) ""
+            else shownTurn.reply
+        val replyLine = if (orbState == OrbState.Speaking || ui.state is JarvisState.Speaking) {
+            AndroidTextToSpeech.stripMarkdown(rawReply)
+        } else {
+            rawReply
+        }
         val listening = orbState == OrbState.Listening && ui.partialText.isNotBlank()
         Column(
             Modifier
@@ -389,16 +401,22 @@ fun JarvisHomeScreen(
                 fontSize = if (listening) 20.sp else 14.sp,
                 modifier = Modifier.onGloballyPositioned { anchors.captionUser = it.centerInBox() },
             )
-            Text(
-                replyLine, textAlign = TextAlign.Center, maxLines = 4,
-                color = when {
-                    errorText != null -> Color(0xFFFF8A8D)
-                    orbState == OrbState.Thinking -> Color(0xFFB9A27A)
-                    else -> JC.TextMain
-                },
-                fontSize = 21.sp, lineHeight = 29.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier.onGloballyPositioned { anchors.captionReply = it.centerInBox() },
-            )
+            SelectionContainer {
+                Text(
+                    replyLine, textAlign = TextAlign.Center,
+                    maxLines = if (replyLine.length > 300) 15 else 6,
+                    overflow = TextOverflow.Ellipsis,
+                    color = when {
+                        errorText != null -> Color(0xFFFF8A8D)
+                        orbState == OrbState.Thinking -> Color(0xFFB9A27A)
+                        else -> JC.TextMain
+                    },
+                    fontSize = if (replyLine.length > 200) 14.sp else 21.sp,
+                    lineHeight = if (replyLine.length > 200) 20.sp else 29.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.onGloballyPositioned { anchors.captionReply = it.centerInBox() },
+                )
+            }
         }
 
         // Danh sách chat khi kéo xuống
@@ -512,7 +530,7 @@ fun JarvisHomeScreen(
                 }
                 Satellite(
                     icon = icon, label = label, on = on || shownPanel == k, off = off,
-                    enabled = !introRunning && mm > 0.6f && (shownPanel == null || shownPanel == k),
+                    enabled = !introRunning && (mm > 0.1f || shownPanel != null),
                     onClick = { onSatellite(k) },
                     modifier = Modifier
                         .offset {
@@ -605,6 +623,8 @@ fun JarvisHomeScreen(
     }
 }
 
+fun BoxWithConstraints(modifier: Modifier, content: () -> Unit) {}
+
 internal fun formatApprovalMessage(toolName: String, jsonPayload: String): String {
     val json = try {
         if (jsonPayload.isNotBlank()) JSONObject(jsonPayload) else null
@@ -694,7 +714,7 @@ private fun FlyingBubble(m: ChatMessage, alpha: Float, onPlaced: (LayoutCoordina
         Box(
             Modifier
                 .align(if (m.fromUser) Alignment.CenterEnd else Alignment.CenterStart)
-                .widthIn(max = 280.dp)
+                .widthIn(max = 320.dp)
                 .onGloballyPositioned(onPlaced)
                 .graphicsLayer {
                     this.alpha = alpha
@@ -703,6 +723,10 @@ private fun FlyingBubble(m: ChatMessage, alpha: Float, onPlaced: (LayoutCoordina
                 }
                 .then(if (m.fromUser) Modifier.background(JC.ChipOn, shape) else Modifier.border(1.dp, JC.Line, shape))
                 .padding(horizontal = 13.dp, vertical = 9.dp),
-        ) { Text(m.text, color = if (m.fromUser) JC.TextMain else JC.TextBody, fontSize = 14.sp, lineHeight = 20.sp) }
+        ) {
+            SelectionContainer {
+                Text(m.text, color = if (m.fromUser) JC.TextMain else JC.TextBody, fontSize = 14.sp, lineHeight = 20.sp)
+            }
+        }
     }
 }

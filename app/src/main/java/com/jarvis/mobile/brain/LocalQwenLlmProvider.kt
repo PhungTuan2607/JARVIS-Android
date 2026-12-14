@@ -86,15 +86,18 @@ TOOLS: $toolJson"""
                         "<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n"
                 val generationStartedAt = System.currentTimeMillis()
                 Log.d("BRAIN_DEBUG", "3. Chuyển sang Local LLM (Qwen2.5-1.5B)")
-                val output = withTimeoutOrNull(20_000L) {
+                Log.e("PROACTIVE_DEBUG", "3.1.2. Local LLM bắt đầu generate...")
+                val output = withTimeoutOrNull(30_000L) {
                     LlamaBridge.generate(templated)
                 }
                 val generationDurationMs = System.currentTimeMillis() - generationStartedAt
                 if (output == null) {
+                    Log.e("PROACTIVE_DEBUG", "3.1.3. LỖI: Local LLM generate bị timeout sau ${generationDurationMs}ms")
                     Log.w(TAG, "Local LLM generation timed out after ${generationDurationMs}ms")
                     scheduleUnload()
                     return@withContext LlmResult(text = "Mô hình ngôn ngữ cục bộ đang phản hồi chậm, ngài có thể thử lại sau.")
                 }
+                Log.e("PROACTIVE_DEBUG", "3.1.3. Local LLM generate xong! (kích thước text=${output.length})")
 
                 val approxTokenCount = (output.length / 4).coerceAtLeast(1)
                 val durationSec = (generationDurationMs / 1000f).coerceAtLeast(0.001f)
@@ -217,7 +220,7 @@ TOOLS: $toolJson"""
         return runCatching {
             LlamaBridge.updateGenerateParams(
                 temperature = 0.4f,
-                maxTokens = 128,
+                maxTokens = 1024,
                 topP = 0.9f,
                 topK = 40,
                 repeatPenalty = 1.1f,

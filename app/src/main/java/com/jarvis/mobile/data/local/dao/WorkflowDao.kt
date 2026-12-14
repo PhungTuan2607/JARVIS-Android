@@ -22,6 +22,9 @@ interface WorkflowDao {
     @Query("UPDATE workflows SET lastRunAt = :lastRunAt WHERE id = :id")
     suspend fun updateLastRunAt(id: String, lastRunAt: Long)
 
+    @Query("UPDATE workflows SET graphJson = :graphJson WHERE id = :id")
+    suspend fun updateGraphJson(id: String, graphJson: String?)
+
     @Query("DELETE FROM workflows WHERE id = :id")
     suspend fun deleteWorkflow(id: String)
 

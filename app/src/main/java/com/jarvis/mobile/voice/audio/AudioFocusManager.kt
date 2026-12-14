@@ -22,6 +22,8 @@ class AudioFocusManager(context: Context) {
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var focusRequest: AudioFocusRequest? = null
     private var hasFocus = false
+    private var currentUsage: Int? = null
+    private var currentFocusGain: Int? = null
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         Log.d(TAG, "Audio focus change: $focusChange")
@@ -29,6 +31,8 @@ class AudioFocusManager(context: Context) {
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 hasFocus = false
+                currentUsage = null
+                currentFocusGain = null
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasFocus = true
@@ -38,9 +42,9 @@ class AudioFocusManager(context: Context) {
 
     fun requestFocus(
         usage: Int = AudioAttributes.USAGE_ASSISTANT,
-        focusGain: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        focusGain: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
     ): Boolean {
-        if (hasFocus) return true
+        if (hasFocus && currentUsage == usage && currentFocusGain == focusGain) return true
 
         val attributes = AudioAttributes.Builder()
             .setUsage(usage)
@@ -71,6 +75,10 @@ class AudioFocusManager(context: Context) {
         }
 
         hasFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        if (hasFocus) {
+            currentUsage = usage
+            currentFocusGain = focusGain
+        }
         Log.i(TAG, "Requested Audio Focus (usage=$usage, gain=$focusGain): granted=$hasFocus (result=$result)")
         return hasFocus
     }
@@ -89,6 +97,8 @@ class AudioFocusManager(context: Context) {
         }
 
         hasFocus = false
+        currentUsage = null
+        currentFocusGain = null
         Log.i(TAG, "Abandoned Audio Focus (Media apps like YouTube/TikTok can resume)")
     }
 }

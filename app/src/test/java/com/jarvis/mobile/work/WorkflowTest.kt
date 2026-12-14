@@ -3,6 +3,9 @@ package com.jarvis.mobile.work
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.dao.WorkflowDao
 import com.jarvis.mobile.data.local.entity.WorkflowEntity
+import com.jarvis.mobile.domain.workflow.WorkflowEngine
+import com.jarvis.mobile.domain.workflow.WorkflowGraph
+import com.jarvis.mobile.domain.workflow.WorkflowStep
 import com.jarvis.mobile.tools.ToolExecutor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -40,6 +43,13 @@ class WorkflowTest {
             val existing = workflows[id]
             if (existing != null) {
                 workflows[id] = existing.copy(lastRunAt = lastRunAt)
+            }
+        }
+
+        override suspend fun updateGraphJson(id: String, graphJson: String?) {
+            val existing = workflows[id]
+            if (existing != null) {
+                workflows[id] = existing.copy(graphJson = graphJson)
             }
         }
 
@@ -191,5 +201,126 @@ class WorkflowTest {
 
         assertTrue(res.data.optBoolean("success"))
         assertNull(fakeDao.getWorkflowById(wf.id))
+    }
+
+    @Test
+    fun `create_workflow_graph tool stores graphJson into DB`() = runBlocking {
+        val fakeDao = FakeWorkflowDao()
+        val mockDb = mock<JarvisDatabase>()
+        whenever(mockDb.workflowDao()).thenReturn(fakeDao)
+
+        val toolExecutor = ToolExecutor(db = mockDb)
+        val graph = WorkflowGraph(
+            id = "wf-graph-1",
+            name = "Kiểm tra thời tiết sáng",
+            triggerType = "time",
+            triggerValue = "07:00",
+            startStepId = "s1",
+            steps = listOf(
+                WorkflowStep(
+                    id = "s1",
+                    toolName = "web_search",
+                    args = """{"query":"thời tiết Hà Nội"}""",
+                    condition = "contains mưa",
+                    nextStepIdIfTrue = "s2",
+                    nextStepIdIfFalse = "s3"
+                ),
+                WorkflowStep(
+                    id = "s2",
+                    toolName = "get_current_time",
+                    args = "{}"
+                ),
+                WorkflowStep(
+                    id = "s3",
+                    toolName = "get_current_time",
+                    args = "{}"
+                )
+            )
+        )
+
+        val args = JSONObject().put("graphJson", graph.toJson())
+        val res = toolExecutor.execute("create_workflow_graph", args, isOwner = true, isSessionApproved = true)
+        assertTrue(res.data.optBoolean("success"))
+
+        val stored = fakeDao.getWorkflowById("wf-graph-1")
+        assertNotNull(stored)
+        assertNotNull(stored?.graphJson)
+        val parsed = WorkflowGraph.fromJson(stored!!.graphJson!!)
+        assertEquals(3, parsed.steps.size)
+        assertEquals("s1", parsed.startStepId)
+    }
+
+    @Test
+    fun `WorkflowEngine executes conditional true and false branches`() = runBlocking {
+        val mockToolExecutor = mock<ToolExecutor>()
+        whenever(
+            mockToolExecutor.execute(
+                name = org.mockito.kotlin.eq("check_weather"),
+                args = org.mockito.kotlin.any(),
+                speakerScore = org.mockito.kotlin.any(),
+                isOwner = org.mockito.kotlin.any(),
+                isSessionApproved = org.mockito.kotlin.any(),
+                isVoiceInput = org.mockito.kotlin.any()
+            )
+        ).thenReturn(
+            ToolExecutor.ToolResult(
+                JSONObject().put("success", true).put("answer", "Hôm nay trời có mưa to")
+            )
+        )
+        whenever(
+            mockToolExecutor.execute(
+                name = org.mockito.kotlin.eq("rain_action"),
+                args = org.mockito.kotlin.any(),
+                speakerScore = org.mockito.kotlin.any(),
+                isOwner = org.mockito.kotlin.any(),
+                isSessionApproved = org.mockito.kotlin.any(),
+                isVoiceInput = org.mockito.kotlin.any()
+            )
+        ).thenReturn(
+            ToolExecutor.ToolResult(
+                JSONObject().put("success", true).put("message", "Đã nhắc mang ô")
+            )
+        )
+        whenever(
+            mockToolExecutor.execute(
+                name = org.mockito.kotlin.eq("sunny_action"),
+                args = org.mockito.kotlin.any(),
+                speakerScore = org.mockito.kotlin.any(),
+                isOwner = org.mockito.kotlin.any(),
+                isSessionApproved = org.mockito.kotlin.any(),
+                isVoiceInput = org.mockito.kotlin.any()
+            )
+        ).thenReturn(
+            ToolExecutor.ToolResult(
+                JSONObject().put("success", true).put("message", "Chúc ngày nắng đẹp")
+            )
+        )
+
+        val graph = WorkflowGraph(
+            id = "wf-branch",
+            name = "Branch Test",
+            startStepId = "step1",
+            steps = listOf(
+                WorkflowStep(
+                    id = "step1",
+                    toolName = "check_weather",
+                    condition = "contains mưa",
+                    nextStepIdIfTrue = "step_rain",
+                    nextStepIdIfFalse = "step_sun"
+                ),
+                WorkflowStep(id = "step_rain", toolName = "rain_action"),
+                WorkflowStep(id = "step_sun", toolName = "sunny_action")
+            )
+        )
+
+        val engine = WorkflowEngine(mockToolExecutor)
+        val result = engine.executeGraph(graph, JSONObject())
+
+        assertTrue(result.optBoolean("success"))
+        val executed = result.getJSONArray("executedSteps")
+        assertEquals(2, executed.length())
+        assertEquals("step1", executed.getString(0))
+        assertEquals("step_rain", executed.getString(1))
+        assertEquals("Đã nhắc mang ô", result.getJSONObject("lastResult").getString("message"))
     }
 }

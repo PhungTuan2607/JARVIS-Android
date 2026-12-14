@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 15,
-    "identityHash": "0836cbd4b36228b7c84f670194fd2c13",
+    "identityHash": "5e4de063bf320f545718b84a9b5233ff",
     "entities": [
       {
         "tableName": "todos",
@@ -844,7 +844,7 @@
       },
       {
         "tableName": "tasks",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `status` TEXT NOT NULL, `progress` INTEGER NOT NULL, `result` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `status` TEXT NOT NULL, `progress` INTEGER NOT NULL, `result` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `plan` TEXT, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -886,6 +886,11 @@
             "columnName": "updatedAt",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "plan",
+            "columnName": "plan",
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -970,7 +975,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '0836cbd4b36228b7c84f670194fd2c13')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '5e4de063bf320f545718b84a9b5233ff')"
     ]
   }
 }
