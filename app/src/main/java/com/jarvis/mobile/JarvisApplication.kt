@@ -5,6 +5,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.jarvis.mobile.core.di.AppContainer
+import com.jarvis.mobile.work.CalendarTriggerWorker
 import com.jarvis.mobile.work.CleanupWorker
 import com.jarvis.mobile.work.DatabaseBackupWorker
 import com.jarvis.mobile.work.SelfImprovementWorker
@@ -22,6 +23,17 @@ class JarvisApplication : Application() {
         scheduleCleanupWorker()
         scheduleDatabaseBackupWorker()
         scheduleSelfImprovementWorker()
+        scheduleCalendarTriggerWorker()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun scheduleCalendarTriggerWorker() {
+        val request = PeriodicWorkRequestBuilder<CalendarTriggerWorker>(15, TimeUnit.MINUTES).build()
+        WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
+            "jarvis_calendar_triggers",
+            ExistingPeriodicWorkPolicy.UPDATE,
+            request
+        )
     }
 
     @Suppress("DEPRECATION")

@@ -21,7 +21,12 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.domain.health.HealthConnectManager
+import com.jarvis.mobile.domain.health.HealthConnectUnavailableException
+import com.jarvis.mobile.domain.health.HealthPermissionMissingException
 import com.jarvis.mobile.domain.health.HealthMonitor
+import com.jarvis.mobile.domain.repository.SettingsRepository
+import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
 import com.jarvis.mobile.data.security.SensitiveDataFilter
 import com.jarvis.mobile.data.local.entity.ApprovalEntity
 import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
@@ -88,7 +93,8 @@ class ToolExecutor(
         embeddingProvider = GeminiEmbeddingProvider(ioDispatcher = ioDispatcher),
         ioDispatcher = ioDispatcher
     ),
-    val taskManager: TaskManager = TaskManager(taskDao = db?.taskDao())
+    val taskManager: TaskManager = TaskManager(taskDao = db?.taskDao()),
+    val settingsRepository: SettingsRepository? = null
 ) {
 
     companion object {
@@ -407,6 +413,14 @@ class ToolExecutor(
             "read_notifications" -> {
                 val res = executeReadNotifications()
                 logAction("read_notifications", "", riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                res
+            }
+
+            "read_health_summary" -> {
+                val metric = args.optString("metric", "all").trim()
+                val range = args.optString("range", "24h").trim()
+                val res = executeReadHealthSummary(metric, range)
+                logAction("read_health_summary", "metric=$metric, range=$range", riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
                 res
             }
 
@@ -2382,9 +2396,21 @@ class ToolExecutor(
 
     private suspend fun executeKnowledgeSearch(query: String): ToolResult = withContext(ioDispatcher) {
         try {
-            Log.d("ToolExecutor", "executeKnowledgeSearch START (queryChars=${query.length})")
-            val results = knowledgeBaseManager.searchKnowledge(query, limit = 3)
+            val currentUserId = if (currentExecutionIsOwner) "owner" else "guest"
+            Log.d("ToolExecutor", "executeKnowledgeSearch START (queryChars=${query.length}, user=$currentUserId)")
+
+            val totalChunks = knowledgeBaseManager.getTotalChunkCount()
+            val accessibleChunkCount = knowledgeBaseManager.countAccessibleChunks(currentUserId)
+
+            if (totalChunks > 0 && accessibleChunkCount == 0) {
+                return@withContext errorResult("Không có tài liệu phù hợp với quyền truy cập hiện tại.")
+            }
+
+            val results = knowledgeBaseManager.searchKnowledge(query, limit = 3, currentUserId = currentUserId)
             if (results.isEmpty()) {
+                if (totalChunks > 0 && accessibleChunkCount == 0) {
+                    return@withContext errorResult("Không có tài liệu phù hợp với quyền truy cập hiện tại.")
+                }
                 Log.d("ToolExecutor", "executeKnowledgeSearch: empty results")
                 return@withContext errorResult("Không tìm thấy thông tin phù hợp trong tài liệu cho \"$query\".")
             }
@@ -2480,6 +2506,59 @@ class ToolExecutor(
                 .put("answer", summary)
                 .put("message", summary)
         )
+    }
+
+    private suspend fun executeReadHealthSummary(metric: String = "all", range: String = "24h"): ToolResult = withContext(ioDispatcher) {
+        val ctx = context
+        if (ctx == null) {
+            return@withContext errorResult("Thiếu Android Context để truy cập Health Connect.")
+        }
+
+        val settings = settingsRepository ?: try { SettingsRepositoryImpl(ctx) } catch (_: Exception) { null }
+        val isEnabled = settings?.isHealthConnectEnabled() ?: false
+        if (!isEnabled) {
+            return@withContext errorResult("Người dùng chưa bật tính năng đọc sức khỏe trong Cài đặt.")
+        }
+
+        val manager = HealthConnectManager(ctx)
+        if (!manager.isAvailable()) {
+            return@withContext errorResult("Health Connect không khả dụng trên thiết bị này.")
+        }
+
+        if (!manager.hasPermissions()) {
+            return@withContext errorResult("Ứng dụng chưa được cấp quyền đọc dữ liệu từ Health Connect. Vui lòng mở Trung tâm Quyền riêng tư trong app để cấp quyền.")
+        }
+
+        try {
+            val steps = if (metric == "all" || metric == "steps") manager.readStepsLast24h() else null
+            val avgHeartRate = if (metric == "all" || metric == "heart_rate") manager.readAvgHeartRateLast24h() else null
+            val sleepDuration = if (metric == "all" || metric == "sleep") manager.readSleepLast24h() else null
+
+            val sleepMins = sleepDuration?.toMinutes()
+            val hours = if (sleepMins != null) sleepMins / 60 else 0
+            val mins = if (sleepMins != null) sleepMins % 60 else 0
+            val sleepFormatted = if (sleepMins != null) {
+                if (hours > 0) "${hours}h${mins}m" else "${mins}m"
+            } else null
+
+            val resultJson = JSONObject()
+                .put("success", true)
+                .put("steps", steps ?: JSONObject.NULL)
+                .put("avgHeartRate", avgHeartRate?.let { String.format(Locale.US, "%.1f", it).toDouble() } ?: JSONObject.NULL)
+                .put("sleepDurationMinutes", sleepMins ?: JSONObject.NULL)
+                .put("sleepDurationFormatted", sleepFormatted ?: JSONObject.NULL)
+                .put("source", "Health Connect")
+                .put("message", "Đã đọc thành công dữ liệu sức khỏe từ Health Connect.")
+
+            ToolResult(resultJson)
+        } catch (e: HealthConnectUnavailableException) {
+            errorResult(e.message ?: "Health Connect không khả dụng trên thiết bị này.")
+        } catch (e: HealthPermissionMissingException) {
+            errorResult(e.message ?: "Ứng dụng chưa được cấp quyền đọc dữ liệu từ Health Connect.")
+        } catch (e: Exception) {
+            Log.e("ToolExecutor", "Lỗi khi đọc dữ liệu Health Connect", e)
+            errorResult("Không thể đọc dữ liệu sức khỏe: ${e.localizedMessage}")
+        }
     }
 
     private fun validateAutomationArgs(args: JSONObject): ToolResult? {

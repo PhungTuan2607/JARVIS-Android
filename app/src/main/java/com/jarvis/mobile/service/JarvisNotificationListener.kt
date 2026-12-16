@@ -162,7 +162,9 @@ class JarvisNotificationListener : NotificationListenerService() {
                 val allowedApps = appContainer.settingsRepository.getAllowedApps()
 
                 val lowerPkg = pkg.lowercase()
-                val isAllowed = allowedApps.any { allowed -> lowerPkg.contains(allowed.lowercase()) }
+                val isAllowed = allowedApps.isEmpty() || allowedApps.contains("*") || allowedApps.any { allowed ->
+                    allowed.isNotBlank() && lowerPkg.contains(allowed.lowercase())
+                }
                 if (!isAllowed) {
                     Log.v(TAG, "Notification from $pkg skipped: not in allowed apps list $allowedApps")
                     return@launch

@@ -10,7 +10,9 @@ data class DocumentChunkEntity(
     val documentId: Long,
     val content: String,
     val embeddingBlob: ByteArray,
-    val chunkIndex: Int
+    val chunkIndex: Int,
+    val ownerId: String = "owner",
+    val accessPolicy: String = "PRIVATE"
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -21,6 +23,8 @@ data class DocumentChunkEntity(
         if (content != other.content) return false
         if (!embeddingBlob.contentEquals(other.embeddingBlob)) return false
         if (chunkIndex != other.chunkIndex) return false
+        if (ownerId != other.ownerId) return false
+        if (accessPolicy != other.accessPolicy) return false
         return true
     }
 
@@ -30,6 +34,8 @@ data class DocumentChunkEntity(
         result = 31 * result + content.hashCode()
         result = 31 * result + embeddingBlob.contentHashCode()
         result = 31 * result + chunkIndex
+        result = 31 * result + ownerId.hashCode()
+        result = 31 * result + accessPolicy.hashCode()
         return result
     }
 }

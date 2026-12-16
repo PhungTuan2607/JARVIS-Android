@@ -66,7 +66,8 @@ class PolicyEngine {
             "delete_todo" to RiskLevel.LEVEL_2_SENSITIVE,
             "place_call" to RiskLevel.LEVEL_2_SENSITIVE,
             "create_event" to RiskLevel.LEVEL_2_SENSITIVE,
-            "delete_calendar_event" to RiskLevel.LEVEL_2_SENSITIVE
+            "delete_calendar_event" to RiskLevel.LEVEL_2_SENSITIVE,
+            "read_health_summary" to RiskLevel.LEVEL_2_SENSITIVE
         )
 
         private val PERSONAL_DATA_TOOLS = setOf(
@@ -78,7 +79,8 @@ class PolicyEngine {
             "recall_by_type",
             "remember",
             "forget_memory",
-            "delete_todo"
+            "delete_todo",
+            "read_health_summary"
         )
     }
 

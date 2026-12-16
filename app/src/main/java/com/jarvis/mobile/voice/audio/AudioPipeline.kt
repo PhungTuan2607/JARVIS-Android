@@ -118,16 +118,30 @@ class AudioPipeline(
 
         try {
             val bufferSize = minBufferSize * 2
-            audioRecord = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            var record = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 bufferSize
             )
 
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                Log.w(TAG, "VOICE_COMMUNICATION AudioRecord state not initialized, falling back to VOICE_RECOGNITION")
+                record.release()
+                record = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            }
+
+            audioRecord = record
+
             if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
-                Log.e(TAG, "AudioRecord state not initialized")
+                Log.e(TAG, "AudioRecord state not initialized after fallback")
                 release()
                 return
             }

@@ -30,7 +30,7 @@ class KnowledgeBaseManagerTest {
         private var nextId = 1L
 
         override suspend fun insertDocument(document: DocumentEntity): Long {
-            val id = nextId++
+            val id = if (document.id != 0L) document.id else nextId++
             docs[id] = document.copy(id = id)
             return id
         }
@@ -145,5 +145,95 @@ class KnowledgeBaseManagerTest {
         val resultsArr = result.data.optJSONArray("results")
         assertEquals(1, resultsArr?.length())
         assertTrue(resultsArr?.optJSONObject(0)?.optString("content")?.contains("Lich trinh hop") == true)
+    }
+
+    @Test
+    fun `ACL filtering respects accessPolicy and ownerId`() = runBlocking {
+        val docDao = FakeDocumentDao()
+        val chunkDao = FakeDocumentChunkDao()
+        val manager = KnowledgeBaseManager(
+            documentDao = docDao,
+            documentChunkDao = chunkDao,
+            embeddingProvider = MockEmbeddingProvider()
+        )
+
+        manager.ingestDocument("Owner Secret", "JARVIS private data", ownerId = "owner", accessPolicy = "PRIVATE")
+        manager.ingestDocument("Public Info", "JARVIS public announcement", ownerId = "user2", accessPolicy = "PUBLIC")
+        manager.ingestDocument("Other Secret", "JARVIS internal notes", ownerId = "user2", accessPolicy = "PRIVATE")
+
+        val ownerResults = manager.searchKnowledge("JARVIS", limit = 10, currentUserId = "owner")
+        assertEquals(2, ownerResults.size)
+        assertTrue(ownerResults.any { it.contains("private data") })
+        assertTrue(ownerResults.any { it.contains("public announcement") })
+
+        val guestResults = manager.searchKnowledge("JARVIS", limit = 10, currentUserId = "guest")
+        assertEquals(1, guestResults.size)
+        assertTrue(guestResults[0].contains("public announcement"))
+    }
+
+    @Test
+    fun `ACL restriction returns error result in ToolExecutor for unauthorized guest`() = runBlocking {
+        val docDao = FakeDocumentDao()
+        val chunkDao = FakeDocumentChunkDao()
+        val manager = KnowledgeBaseManager(
+            documentDao = docDao,
+            documentChunkDao = chunkDao,
+            embeddingProvider = MockEmbeddingProvider()
+        )
+
+        manager.ingestDocument("Private Doc", "JARVIS confidential document", ownerId = "owner", accessPolicy = "PRIVATE")
+
+        val toolExecutor = ToolExecutor(
+            db = null,
+            knowledgeBaseManager = manager
+        )
+
+        val args = JSONObject().put("query", "confidential")
+        val result = toolExecutor.execute("knowledge_search", args, isOwner = false)
+
+        assertEquals(false, result.data.optBoolean("success"))
+        assertEquals("Không có tài liệu phù hợp với quyền truy cập hiện tại.", result.data.optString("message"))
+    }
+
+    @Test
+    fun `reindexDocument increments version and updates chunks`() = runBlocking {
+        val docDao = FakeDocumentDao()
+        val chunkDao = FakeDocumentChunkDao()
+        val manager = KnowledgeBaseManager(
+            documentDao = docDao,
+            documentChunkDao = chunkDao,
+            embeddingProvider = MockEmbeddingProvider()
+        )
+
+        val docId = manager.ingestDocument("Test Doc", "Content before reindex")
+        val initialDoc = docDao.getDocumentById(docId)
+        assertEquals(1, initialDoc?.version)
+
+        val success = manager.reindexDocument(docId)
+        assertTrue(success)
+
+        val updatedDoc = docDao.getDocumentById(docId)
+        assertEquals(2, updatedDoc?.version)
+        assertTrue((updatedDoc?.updatedAt ?: 0) >= (initialDoc?.createdAt ?: 0))
+    }
+
+    @Test
+    fun `deleteDocument removes chunks and countOrphanedChunks is zero`() = runBlocking {
+        val docDao = FakeDocumentDao()
+        val chunkDao = FakeDocumentChunkDao()
+        val manager = KnowledgeBaseManager(
+            documentDao = docDao,
+            documentChunkDao = chunkDao,
+            embeddingProvider = MockEmbeddingProvider()
+        )
+
+        val docId = manager.ingestDocument("Doc to delete", "Content to be removed")
+        assertTrue(chunkDao.getAllChunks().isNotEmpty())
+
+        manager.deleteDocument(docId)
+
+        assertEquals(0, docDao.getAllDocuments().size)
+        assertEquals(0, chunkDao.getAllChunks().size)
+        assertEquals(0, manager.countOrphanedChunks())
     }
 }

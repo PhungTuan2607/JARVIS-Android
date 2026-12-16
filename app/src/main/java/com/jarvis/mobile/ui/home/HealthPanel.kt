@@ -3,6 +3,7 @@ package com.jarvis.mobile.ui.home
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,9 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -31,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,7 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
 import com.jarvis.mobile.data.local.entity.ImprovementProposalEntity
-import com.jarvis.mobile.data.local.entity.LogEntity
+import com.jarvis.mobile.data.local.entity.ProposalHistoryEntity
 import com.jarvis.mobile.data.local.entity.SystemHealthSnapshot
 import com.jarvis.mobile.domain.health.HealthMonitor
 import com.jarvis.mobile.domain.health.HealthStatus
@@ -73,6 +80,8 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
     var gaps by remember { mutableStateOf<List<CapabilityGapEntity>>(emptyList()) }
     var proposals by remember { mutableStateOf<List<ImprovementProposalEntity>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
+
+    var selectedHistoryProposal by remember { mutableStateOf<ImprovementProposalEntity?>(null) }
 
     fun refreshData() {
         scope.launch(Dispatchers.IO) {
@@ -103,6 +112,12 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
     }
 
     val currentSnapshot = snapshot
+
+    val pendingList = proposals.filter { it.status == "PENDING" }
+    val approvedList = proposals.filter { it.status == "APPROVED" }
+    val implementingList = proposals.filter { it.status == "IMPLEMENTING" }
+    val implementedList = proposals.filter { it.status == "IMPLEMENTED" }
+    val rejectedList = proposals.filter { it.status == "REJECTED" }
 
     LazyColumn(
         modifier = Modifier
@@ -212,7 +227,7 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
         // 3. Improvement Proposals Section
         item {
             Text(
-                text = "Đề Xuất Cải Tiến (${proposals.size})",
+                text = "Đề Xuất Cải Tiến Advanced (${proposals.size})",
                 color = JC.TextMain,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -228,7 +243,7 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
-                        text = "Chưa có đề xuất cải tiến nào đang chờ duyệt.",
+                        text = "Chưa có đề xuất cải tiến nào.",
                         color = JC.TextDim,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(12.dp)
@@ -236,52 +251,25 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
                 }
             }
         } else {
-            itemsIndexed(proposals, key = { index, proposal -> "proposal_${proposal.id}_$index" }) { _, proposal ->
+            // Grouped Rendering: PENDING -> APPROVED -> IMPLEMENTING -> IMPLEMENTED -> REJECTED
+            val groupedProposals = pendingList + approvedList + implementingList + implementedList + rejectedList
+            itemsIndexed(groupedProposals, key = { index, proposal -> "proposal_${proposal.id}_$index" }) { _, proposal ->
                 ProposalCard(
                     proposal = proposal,
-                    onApprove = {
-                        scope.launch(Dispatchers.IO) {
-                            val db = JarvisDatabase.getInstance(context)
-                            db.improvementProposalDao().updateStatus(proposal.id, "APPROVED", System.currentTimeMillis())
-                            db.logDao().insert(
-                                LogEntity(
-                                    userId = "owner",
-                                    action = "approve_proposal",
-                                    details = "Chủ nhân đã DUYỆT đề xuất cải tiến '${proposal.title}'",
-                                    riskLevel = 1,
-                                    decision = "ALLOWED",
-                                    result = "APPROVED"
-                                )
-                            )
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(context, "Đã duyệt đề xuất: ${proposal.title}", Toast.LENGTH_SHORT).show()
-                                refreshData()
-                            }
-                        }
-                    },
-                    onReject = {
-                        scope.launch(Dispatchers.IO) {
-                            val db = JarvisDatabase.getInstance(context)
-                            db.improvementProposalDao().updateStatus(proposal.id, "REJECTED", System.currentTimeMillis())
-                            db.logDao().insert(
-                                LogEntity(
-                                    userId = "owner",
-                                    action = "reject_proposal",
-                                    details = "Chủ nhân đã TỪ CHỐI đề xuất cải tiến '${proposal.title}'",
-                                    riskLevel = 1,
-                                    decision = "DENIED",
-                                    result = "REJECTED"
-                                )
-                            )
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(context, "Đã từ chối đề xuất: ${proposal.title}", Toast.LENGTH_SHORT).show()
-                                refreshData()
-                            }
-                        }
-                    }
+                    actions = actions,
+                    onRefresh = { refreshData() },
+                    onShowHistory = { selectedHistoryProposal = proposal }
                 )
             }
         }
+    }
+
+    selectedHistoryProposal?.let { proposal ->
+        ProposalHistoryDialog(
+            proposal = proposal,
+            actions = actions,
+            onDismiss = { selectedHistoryProposal = null }
+        )
     }
 }
 
@@ -460,14 +448,33 @@ private fun CapabilityGapCard(gap: CapabilityGapEntity) {
 @Composable
 private fun ProposalCard(
     proposal: ImprovementProposalEntity,
-    onApprove: () -> Unit,
-    onReject: () -> Unit
+    actions: HomeActions,
+    onRefresh: () -> Unit,
+    onShowHistory: () -> Unit
 ) {
+    val context = LocalContext.current
+    var isExpanded by remember { mutableStateOf(false) }
+
     val statusColor = when (proposal.status.uppercase()) {
         "APPROVED" -> Color(0xFF10B981)
+        "IMPLEMENTING" -> Color(0xFF06B6D4)
+        "IMPLEMENTED" -> Color(0xFF8B5CF6)
         "REJECTED" -> Color(0xFFEF4444)
-        "IMPLEMENTED" -> Color(0xFF3B82F6)
-        else -> Color(0xFFF59E0B)
+        else -> Color(0xFFF59E0B) // PENDING
+    }
+
+    val evidenceSummary = remember(proposal.evidenceJson) {
+        try {
+            if (proposal.evidenceJson.startsWith("{")) {
+                val json = JSONObject(proposal.evidenceJson)
+                val cap = json.optString("capabilityName", "")
+                val freq = json.optInt("frequency", 0)
+                val sev = json.optString("severity", "")
+                "Bằng chứng: '$cap' (lỗi $freq lần, mức $sev)"
+            } else proposal.evidenceJson
+        } catch (_: Exception) {
+            proposal.evidenceJson
+        }
     }
 
     Card(
@@ -481,13 +488,24 @@ private fun ProposalCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = proposal.title,
-                    color = JC.TextMain,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
-                )
+                ) {
+                    Text(
+                        text = proposal.title,
+                        color = JC.TextMain,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "v${proposal.version}",
+                        color = JC.TextDim,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
 
                 Box(
                     modifier = Modifier
@@ -506,40 +524,257 @@ private fun ProposalCard(
             Spacer(modifier = Modifier.height(6.dp))
             Text(text = proposal.description, color = JC.TextMain, fontSize = 12.sp)
 
+            if (evidenceSummary.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = evidenceSummary, color = Color(0xFF38BDF8), fontSize = 11.sp)
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
             Text(text = "Tác động (Impact): ${proposal.impact}", color = JC.TextDim, fontSize = 11.sp)
-            Text(text = "Kế hoạch Test: ${proposal.testPlan}", color = JC.TextDim, fontSize = 11.sp)
-            Text(text = "Rollback: ${proposal.rollbackPlan}", color = JC.TextDim, fontSize = 11.sp)
 
-            if (proposal.status == "PENDING") {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    OutlinedButton(
-                        onClick = onReject,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(36.dp)
-                    ) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                        Text(text = "Từ chối", fontSize = 12.sp)
-                    }
+            if (isExpanded) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = "Kế hoạch Test: ${proposal.testPlan}", color = JC.TextBody, fontSize = 11.sp)
+                Text(text = "Phương án Rollback: ${proposal.rollbackPlan}", color = JC.TextBody, fontSize = 11.sp)
+                if (proposal.requiredPermissions.isNotBlank() && proposal.requiredPermissions != "None") {
+                    Text(text = "Quyền yêu cầu: ${proposal.requiredPermissions}", color = JC.TextBody, fontSize = 11.sp)
+                }
+            }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isExpanded) "Thu gọn ▲" else "Xem thêm ▼",
+                    color = JC.TextDim,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clickable { isExpanded = !isExpanded }
+                        .padding(vertical = 4.dp)
+                )
 
-                    Button(
-                        onClick = onApprove,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(36.dp)
-                    ) {
-                        Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-                        Text(text = "Duyệt", fontSize = 12.sp, color = Color.White)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when (proposal.status.uppercase()) {
+                        "PENDING" -> {
+                            OutlinedButton(
+                                onClick = {
+                                    actions.onRejectProposal(proposal.id) {
+                                        Toast.makeText(context, "Đã từ chối đề xuất", Toast.LENGTH_SHORT).show()
+                                        onRefresh()
+                                    }
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(text = "Từ chối", fontSize = 11.sp)
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            Button(
+                                onClick = {
+                                    actions.onApproveProposal(proposal.id) {
+                                        Toast.makeText(context, "Đã duyệt đề xuất", Toast.LENGTH_SHORT).show()
+                                        onRefresh()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(text = "Duyệt", fontSize = 11.sp, color = Color.White)
+                            }
+                        }
+
+                        "APPROVED" -> {
+                            OutlinedButton(
+                                onClick = {
+                                    actions.onRollbackProposal(proposal.id) {
+                                        Toast.makeText(context, "Đã rollback đề xuất", Toast.LENGTH_SHORT).show()
+                                        onRefresh()
+                                    }
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(text = "Rollback", fontSize = 11.sp)
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            Button(
+                                onClick = {
+                                    actions.onStartImplementation(proposal.id) {
+                                        Toast.makeText(context, "Bắt đầu triển khai", Toast.LENGTH_SHORT).show()
+                                        onRefresh()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(text = "Bắt đầu triển khai", fontSize = 11.sp, color = Color.White)
+                            }
+                        }
+
+                        "IMPLEMENTING" -> {
+                            OutlinedButton(
+                                onClick = {
+                                    actions.onRollbackProposal(proposal.id) {
+                                        Toast.makeText(context, "Đã rollback đề xuất", Toast.LENGTH_SHORT).show()
+                                        onRefresh()
+                                    }
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(text = "Rollback", fontSize = 11.sp)
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            Button(
+                                onClick = {
+                                    actions.onCompleteImplementation(proposal.id) {
+                                        Toast.makeText(context, "Đã hoàn thành triển khai", Toast.LENGTH_SHORT).show()
+                                        onRefresh()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Done, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(text = "Đã triển khai xong", fontSize = 11.sp, color = Color.White)
+                            }
+                        }
+
+                        else -> { // IMPLEMENTED or REJECTED
+                            OutlinedButton(
+                                onClick = onShowHistory,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.History, contentDescription = null, modifier = Modifier.size(14.dp), tint = JC.TextMain)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(text = "Xem lịch sử", fontSize = 11.sp, color = JC.TextMain)
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ProposalHistoryDialog(
+    proposal: ImprovementProposalEntity,
+    actions: HomeActions,
+    onDismiss: () -> Unit
+) {
+    var historyList by remember { mutableStateOf<List<ProposalHistoryEntity>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()) }
+
+    LaunchedEffect(proposal.id) {
+        actions.onGetProposalHistory(proposal.id) { list ->
+            historyList = list
+            isLoading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Lịch sử đề xuất #${proposal.id}", color = JC.TextMain, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text("Tiêu đề: ${proposal.title}", color = JC.TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (isLoading) {
+                    Text("Đang tải lịch sử...", color = JC.TextDim, fontSize = 13.sp)
+                } else if (historyList.isEmpty()) {
+                    Text("Chưa có lịch sử thay đổi.", color = JC.TextDim, fontSize = 13.sp)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(historyList) { item ->
+                            val typeColor = when (item.changeType) {
+                                "CREATED" -> Color(0xFF3B82F6)
+                                "APPROVED" -> Color(0xFF10B981)
+                                "START_IMPL" -> Color(0xFF06B6D4)
+                                "COMPLETE_IMPL" -> Color(0xFF8B5CF6)
+                                "ROLLBACK", "REJECTED" -> Color(0xFFEF4444)
+                                else -> JC.TextMain
+                            }
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = JC.ChipOff),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = item.changeType,
+                                            color = typeColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = dateFormat.format(Date(item.changedAt)),
+                                            color = JC.TextDim,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Người thực hiện: ${item.changedBy}",
+                                        color = JC.TextBody,
+                                        fontSize = 11.sp
+                                    )
+                                    if (item.notes.isNotBlank()) {
+                                        Text(
+                                            text = "Ghi chú: ${item.notes}",
+                                            color = JC.TextDim,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng", color = JC.TextMain)
+            }
+        },
+        containerColor = JC.Card
+    )
 }

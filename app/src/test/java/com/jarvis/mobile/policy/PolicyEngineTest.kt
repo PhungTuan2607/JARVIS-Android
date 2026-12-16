@@ -62,6 +62,39 @@ class PolicyEngineTest {
     fun listRemindersAndCancelReminderRiskLevels() {
         assertEquals(RiskLevel.LEVEL_0_VIEW, policyEngine.getRiskLevel("list_reminders"))
         assertEquals(RiskLevel.LEVEL_1_MILD, policyEngine.getRiskLevel("cancel_reminder"))
+        assertEquals(RiskLevel.LEVEL_2_SENSITIVE, policyEngine.getRiskLevel("read_health_summary"))
+    }
+
+    @Test
+    fun healthConnectToolPolicyEvaluation() {
+        // Personal data check
+        assertEquals(true, policyEngine.isPersonalDataTool("read_health_summary"))
+
+        // Guest / Non-owner -> DENY
+        val guestDecision = policyEngine.evaluateWithSpeakerVerification(
+            toolName = "read_health_summary",
+            similarityScore = 0f,
+            isOwner = false
+        )
+        assertEquals(Decision.DENY, guestDecision)
+
+        // Owner without confirmation -> CONFIRM_REQUIRED
+        val ownerUnconfirmed = policyEngine.evaluateWithSpeakerVerification(
+            toolName = "read_health_summary",
+            similarityScore = 1.0f,
+            isOwner = true,
+            hasSessionConfirmation = false
+        )
+        assertEquals(Decision.CONFIRM_REQUIRED, ownerUnconfirmed)
+
+        // Owner with confirmation -> ALLOW
+        val ownerConfirmed = policyEngine.evaluateWithSpeakerVerification(
+            toolName = "read_health_summary",
+            similarityScore = 1.0f,
+            isOwner = true,
+            hasSessionConfirmation = true
+        )
+        assertEquals(Decision.ALLOW, ownerConfirmed)
     }
 
     @Test

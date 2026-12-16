@@ -1,6 +1,7 @@
 package com.jarvis.mobile.engine
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.jarvis.mobile.core.network.NetworkMonitor
 import com.jarvis.mobile.data.local.entity.ProactiveRuleEntity
 import com.jarvis.mobile.domain.brain.Brain
@@ -13,6 +14,8 @@ import com.jarvis.mobile.domain.brain.ProviderRegistry
 import com.jarvis.mobile.domain.brain.ToolDef
 import com.jarvis.mobile.domain.model.BrainReply
 import com.jarvis.mobile.domain.model.UserInput
+import com.jarvis.mobile.domain.proactive.CalendarTriggerManager
+import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.domain.system.DevicePerformanceMode
 import com.jarvis.mobile.domain.system.SystemHealthMonitor
 import com.jarvis.mobile.tools.ToolExecutor
@@ -37,6 +40,10 @@ class ProactiveEngineTest {
 
     @Before
     fun setUp() {
+        val mockEditor: SharedPreferences.Editor = mock()
+        val mockPrefs: SharedPreferences = mock()
+        whenever(mockPrefs.edit()).thenReturn(mockEditor)
+        whenever(mockContext.getSharedPreferences(any(), any())).thenReturn(mockPrefs)
         whenever(mockContext.applicationContext).thenReturn(mockContext)
         whenever(networkMonitor.isOnline()).thenReturn(true)
         whenever(systemHealthMonitor.getBatteryLevel()).thenReturn(100)
@@ -166,5 +173,42 @@ class ProactiveEngineTest {
         val deleteArgs = JSONObject().put("name", "Báo pin yếu")
         val deleteResult = executor.execute("delete_proactive_rule", deleteArgs, isOwner = true)
         assertTrue(deleteResult.data.has("success"))
+    }
+
+    @Test
+    fun testQuietHoursBypassForCriticalEvents() = runBlocking {
+        val mockSettings: SettingsRepository = mock()
+        whenever(mockSettings.getQuietHours()).thenReturn(Pair(0, 24)) // Always quiet hours
+
+        val mockBrain: Brain = mock()
+        var capturedInput: UserInput? = null
+        whenever(mockBrain.ask(any())).thenAnswer { invocation ->
+            capturedInput = invocation.getArgument(0)
+            BrainReply("Cảnh báo khẩn cấp")
+        }
+
+        val engine = ProactiveEventEngine(
+            mockContext,
+            db = null,
+            brain = mockBrain,
+            settingsRepository = mockSettings,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        // Non-critical event during quiet hours should be skipped
+        engine.onEventOccurred("NETWORK_LOST", "disconnected")
+        // Critical event should NOT be skipped
+        engine.onEventOccurred("BATTERY_CRITICAL", "3%")
+
+        assertNotNull(capturedInput)
+        assertTrue(capturedInput!!.text.contains("3%"))
+    }
+
+    @Test
+    fun testCalendarTriggerManagerSkipsWhenPermissionNotGranted() = runBlocking {
+        val mockBrain: Brain = mock()
+        val engine = ProactiveEventEngine(mockContext, db = null, brain = mockBrain, ioDispatcher = Dispatchers.Unconfined)
+        val manager = CalendarTriggerManager(mockContext, engine)
+        manager.checkUpcomingEvents()
     }
 }

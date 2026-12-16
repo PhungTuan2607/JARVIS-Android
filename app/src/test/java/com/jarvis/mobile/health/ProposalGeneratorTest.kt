@@ -1,9 +1,12 @@
 package com.jarvis.mobile.health
 
 import com.jarvis.mobile.data.local.dao.ImprovementProposalDao
+import com.jarvis.mobile.data.local.dao.ProposalHistoryDao
 import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
+import com.jarvis.mobile.data.local.entity.ImprovementProposalEntity
 import com.jarvis.mobile.domain.health.HealthMonitor
 import com.jarvis.mobile.domain.health.ProposalGenerator
+import com.jarvis.mobile.domain.health.ProposalManager
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -42,5 +45,39 @@ class ProposalGeneratorTest {
         assertEquals("PENDING", proposals[1].status)
         assertNotNull(proposals[0].title)
         assertNotNull(proposals[1].title)
+    }
+
+    @Test
+    fun testProposalManagerStatusWorkflowAndRollback() = runBlocking {
+        val proposalDao: ImprovementProposalDao = mock()
+        val historyDao: ProposalHistoryDao = mock()
+        val manager = ProposalManager(proposalDao, historyDao)
+
+        val pendingProposal = ImprovementProposalEntity(
+            id = 10L,
+            title = "Cải tiến Test",
+            status = "PENDING"
+        )
+        whenever(proposalDao.getById(10L)).thenReturn(pendingProposal)
+
+        // Approve
+        val approved = manager.approveProposal(10L)
+        assertEquals(true, approved)
+
+        // Start impl
+        val approvedProposal = pendingProposal.copy(status = "APPROVED")
+        whenever(proposalDao.getById(10L)).thenReturn(approvedProposal)
+        val started = manager.startImplementation(10L)
+        assertEquals(true, started)
+
+        // Complete impl
+        val implementingProposal = approvedProposal.copy(status = "IMPLEMENTING")
+        whenever(proposalDao.getById(10L)).thenReturn(implementingProposal)
+        val completed = manager.completeImplementation(10L)
+        assertEquals(true, completed)
+
+        // Rollback
+        val rollback = manager.rollbackProposal(10L)
+        assertEquals(true, rollback)
     }
 }

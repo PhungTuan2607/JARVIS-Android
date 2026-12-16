@@ -18,6 +18,7 @@ import com.jarvis.mobile.data.local.dao.DocumentDao
 import com.jarvis.mobile.data.local.dao.HealthSnapshotDao
 import com.jarvis.mobile.data.local.dao.ImprovementProposalDao
 import com.jarvis.mobile.data.local.dao.LogDao
+import com.jarvis.mobile.data.local.dao.ProposalHistoryDao
 import com.jarvis.mobile.data.local.dao.MemoryDao
 import com.jarvis.mobile.data.local.dao.MemoryEventDao
 import com.jarvis.mobile.data.local.dao.NoteDao
@@ -36,6 +37,7 @@ import com.jarvis.mobile.data.local.entity.ChatMessageEntity
 import com.jarvis.mobile.data.local.entity.DocumentChunkEntity
 import com.jarvis.mobile.data.local.entity.DocumentEntity
 import com.jarvis.mobile.data.local.entity.ImprovementProposalEntity
+import com.jarvis.mobile.data.local.entity.ProposalHistoryEntity
 import com.jarvis.mobile.data.local.entity.ProactiveRuleEntity
 import com.jarvis.mobile.data.local.entity.ResearchReportEntity
 import com.jarvis.mobile.data.local.entity.SystemHealthSnapshot
@@ -82,9 +84,10 @@ import net.sqlcipher.database.SupportFactory
         ProactiveRuleEntity::class,
         ResearchReportEntity::class,
         SystemHealthSnapshot::class,
-        ImprovementProposalEntity::class
+        ImprovementProposalEntity::class,
+        ProposalHistoryEntity::class
     ],
-    version = 21,
+    version = 23,
     exportSchema = true
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -107,6 +110,7 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun workflowDao(): WorkflowDao
     abstract fun healthSnapshotDao(): HealthSnapshotDao
     abstract fun improvementProposalDao(): ImprovementProposalDao
+    abstract fun proposalHistoryDao(): ProposalHistoryDao
     abstract fun proactiveRuleDao(): ProactiveRuleDao
     abstract fun researchReportDao(): ResearchReportDao
 
@@ -322,6 +326,32 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `documents` ADD COLUMN `ownerId` TEXT NOT NULL DEFAULT 'owner'")
+                db.execSQL("ALTER TABLE `documents` ADD COLUMN `accessPolicy` TEXT NOT NULL DEFAULT 'PRIVATE'")
+                db.execSQL("ALTER TABLE `documents` ADD COLUMN `version` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `documents` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `document_chunks` ADD COLUMN `ownerId` TEXT NOT NULL DEFAULT 'owner'")
+                db.execSQL("ALTER TABLE `document_chunks` ADD COLUMN `accessPolicy` TEXT NOT NULL DEFAULT 'PRIVATE'")
+            }
+        }
+
+        val MIGRATION_22_23 = object : Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `improvement_proposals` ADD COLUMN `version` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `improvement_proposals` ADD COLUMN `parentProposalId` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `improvement_proposals` ADD COLUMN `implementationStartedAt` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `improvement_proposals` ADD COLUMN `implementationCompletedAt` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `improvement_proposals` ADD COLUMN `rollbackTriggeredAt` INTEGER DEFAULT NULL")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `proposal_history` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `proposalId` INTEGER NOT NULL, `changeType` TEXT NOT NULL, `changedAt` INTEGER NOT NULL, `changedBy` TEXT NOT NULL, `notes` TEXT NOT NULL)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
                 try {
@@ -355,7 +385,9 @@ abstract class JarvisDatabase : RoomDatabase() {
                             MIGRATION_17_18,
                             MIGRATION_18_19,
                             MIGRATION_19_20,
-                            MIGRATION_20_21
+                            MIGRATION_20_21,
+                            MIGRATION_21_22,
+                            MIGRATION_22_23
                         )
                         .build()
                     runCatching {

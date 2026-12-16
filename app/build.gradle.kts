@@ -257,4 +257,5 @@ dependencies {
     implementation("com.github.jeziellago:compose-markdown:0.3.4")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("com.google.mlkit:text-recognition:16.0.0")
+    implementation("androidx.health.connect:connect-client:1.1.0-alpha07")
 }

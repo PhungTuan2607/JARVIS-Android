@@ -23,6 +23,7 @@ import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.ApiUsageEntity
 import com.jarvis.mobile.data.local.entity.DocumentEntity
 import com.jarvis.mobile.data.local.entity.NoteEntity
+import com.jarvis.mobile.data.local.entity.ProposalHistoryEntity
 import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
@@ -37,8 +38,10 @@ import com.jarvis.mobile.data.repository.UsageRepositoryImpl
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.data.security.SpeakerCipher
 import com.jarvis.mobile.data.security.DatabaseCorruptedException
+import com.jarvis.mobile.domain.health.HealthConnectManager
 import com.jarvis.mobile.domain.health.HealthMonitor
 import com.jarvis.mobile.domain.health.ProposalGenerator
+import com.jarvis.mobile.domain.health.ProposalManager
 import com.jarvis.mobile.domain.model.ApprovalItem
 import com.jarvis.mobile.domain.model.DeviceHealthStatus
 import com.jarvis.mobile.domain.model.GeminiUsage
@@ -53,6 +56,7 @@ import com.jarvis.mobile.domain.model.WakeSettings
 import com.jarvis.mobile.domain.repository.ChatRepository
 import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.domain.system.SystemHealthMonitor
+import com.jarvis.mobile.engine.ProactiveEventEngine
 import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.voice.VoiceManager
 import com.jarvis.mobile.voice.model.VoiceState
@@ -347,6 +351,12 @@ class HomeViewModel @JvmOverloads constructor(
                     _ui.value = _ui.value.copy(allowedApps = apps)
                 }
             }
+            viewModelScope.launch {
+                repo.healthConnectEnabledFlow.collect { enabled ->
+                    _ui.value = _ui.value.copy(isHealthConnectEnabled = enabled)
+                    refreshHealthConnectStatus()
+                }
+            }
         }
     }
 
@@ -387,6 +397,10 @@ class HomeViewModel @JvmOverloads constructor(
                 }
             val memories = database.memoryDao().getAll()
             val documents = database.documentDao().getAllDocuments()
+            val quietHours = settingsRepo?.getQuietHours() ?: Pair(22, 7)
+            refreshHealthConnectStatus()
+            val isCalendarTriggersEnabled = settingsRepo?.isCalendarTriggersEnabled() ?: true
+            val proactiveLogs = ProactiveEventEngine.getInstance(getApplication()).getProactiveAuditLog(10)
 
             withContext(mainDispatcher) {
                 rawPendingApprovals = pendingApprovals
@@ -401,7 +415,10 @@ class HomeViewModel @JvmOverloads constructor(
                     pendingApprovals = visiblePendingApprovals(),
                     isVoiceMode = effectiveVoiceMode(),
                     memories = memories,
-                    documents = documents
+                    documents = documents,
+                    quietHours = quietHours,
+                    isCalendarTriggersEnabled = isCalendarTriggersEnabled,
+                    proactiveAuditLogs = proactiveLogs
                 )
             }
         }
@@ -933,6 +950,56 @@ class HomeViewModel @JvmOverloads constructor(
         }
     }
 
+    override fun onUpdateQuietHours(startHour: Int, endHour: Int) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepo?.saveQuietHours(startHour, endHour)
+            loadInitialData()
+        }
+    }
+
+    override fun onToggleCalendarTriggers(enabled: Boolean) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepo?.saveCalendarTriggersEnabled(enabled)
+            loadInitialData()
+        }
+    }
+
+    fun refreshHealthConnectStatus() {
+        viewModelScope.launch(ioDispatcher) {
+            val manager = HealthConnectManager(getApplication())
+            val available = manager.isAvailable()
+            val granted = if (available) manager.hasPermissions() else false
+            val summary = if (available && granted && _ui.value.isHealthConnectEnabled) {
+                runCatching { manager.readHealthSummary() }.getOrNull()
+            } else null
+
+            val summaryText = summary?.let { s ->
+                val items = mutableListOf<String>()
+                s.steps?.let { items.add("Bước chân 24h: ${"%,d".format(it)}") }
+                s.avgHeartRate?.let { items.add("Nhịp tim TB: ${"%.0f".format(it)} bpm") }
+                s.sleepDurationFormatted?.let { items.add("Ngủ: $it") }
+                if (items.isNotEmpty()) items.joinToString(" | ") else null
+            }
+
+            _ui.value = _ui.value.copy(
+                isHealthConnectAvailable = available,
+                isHealthConnectGranted = granted,
+                healthSummaryText = summaryText
+            )
+        }
+    }
+
+    override fun onToggleHealthConnect(enabled: Boolean) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepo?.saveHealthConnectEnabled(enabled)
+            refreshHealthConnectStatus()
+        }
+    }
+
+    override fun onRefreshHealthConnectStatus() {
+        refreshHealthConnectStatus()
+    }
+
     override fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -1390,11 +1457,92 @@ class HomeViewModel @JvmOverloads constructor(
     override fun onDeleteDocument(documentId: Long) {
         viewModelScope.launch(ioDispatcher) {
             try {
-                db?.documentChunkDao()?.deleteChunksByDocumentId(documentId)
-                db?.documentDao()?.deleteDocument(documentId)
+                knowledgeBaseManager.deleteDocument(documentId)
                 loadInitialData()
             } catch (e: Exception) {
                 Log.e(TAG, "Error deleting document $documentId: ${e.message}", e)
+            }
+        }
+    }
+
+    override fun onApproveProposal(proposalId: Long, onComplete: () -> Unit) {
+        viewModelScope.launch(ioDispatcher) {
+            val manager = db?.let { ProposalManager(it) }
+            manager?.approveProposal(proposalId)
+            loadInitialData()
+            withContext(mainDispatcher) { onComplete() }
+        }
+    }
+
+    override fun onRejectProposal(proposalId: Long, onComplete: () -> Unit) {
+        viewModelScope.launch(ioDispatcher) {
+            val manager = db?.let { ProposalManager(it) }
+            manager?.rejectProposal(proposalId)
+            loadInitialData()
+            withContext(mainDispatcher) { onComplete() }
+        }
+    }
+
+    override fun onStartImplementation(proposalId: Long, onComplete: () -> Unit) {
+        viewModelScope.launch(ioDispatcher) {
+            val manager = db?.let { ProposalManager(it) }
+            manager?.startImplementation(proposalId)
+            loadInitialData()
+            withContext(mainDispatcher) { onComplete() }
+        }
+    }
+
+    override fun onCompleteImplementation(proposalId: Long, onComplete: () -> Unit) {
+        viewModelScope.launch(ioDispatcher) {
+            val manager = db?.let { ProposalManager(it) }
+            manager?.completeImplementation(proposalId)
+            loadInitialData()
+            withContext(mainDispatcher) { onComplete() }
+        }
+    }
+
+    override fun onRollbackProposal(proposalId: Long, onComplete: () -> Unit) {
+        viewModelScope.launch(ioDispatcher) {
+            val manager = db?.let { ProposalManager(it) }
+            manager?.rollbackProposal(proposalId)
+            loadInitialData()
+            withContext(mainDispatcher) { onComplete() }
+        }
+    }
+
+    override fun onGetProposalHistory(proposalId: Long, onResult: (List<ProposalHistoryEntity>) -> Unit) {
+        viewModelScope.launch(ioDispatcher) {
+            val manager = db?.let { ProposalManager(it) }
+            val history = manager?.getProposalHistory(proposalId).orEmpty()
+            withContext(mainDispatcher) { onResult(history) }
+        }
+    }
+
+    override fun onReindexDocument(documentId: Long, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch(ioDispatcher) {
+            _ui.value = _ui.value.copy(isKnowledgeProcessing = true)
+            val success = try {
+                val app = getApplication<Application>()
+                knowledgeBaseManager.reindexDocument(documentId, app)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error reindexing document $documentId: ${e.message}", e)
+                false
+            } finally {
+                _ui.value = _ui.value.copy(isKnowledgeProcessing = false)
+            }
+            loadInitialData()
+            withContext(mainDispatcher) {
+                onResult(success)
+            }
+        }
+    }
+
+    override fun onGetDocumentDetails(documentId: Long, onResult: (chunkCount: Int, totalSizeBytes: Long) -> Unit) {
+        viewModelScope.launch(ioDispatcher) {
+            val count = knowledgeBaseManager.getDocumentChunkCount(documentId)
+            val size = knowledgeBaseManager.getDocumentTotalSize(documentId)
+            withContext(mainDispatcher) {
+                onResult(count, size)
             }
         }
     }

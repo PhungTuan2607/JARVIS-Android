@@ -12,6 +12,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.voice.audio.BluetoothAudioRouter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,6 +43,9 @@ class AndroidSpeechToText(
         }
 
         try {
+            // Đảm bảo định tuyến audio qua tai nghe Bluetooth (SCO/VoIP mode) nếu đang kết nối
+            BluetoothAudioRouter(appContext).startBluetoothRouting()
+
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
                 recognizer?.setRecognitionListener(recognitionListener)

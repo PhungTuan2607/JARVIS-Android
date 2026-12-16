@@ -175,6 +175,9 @@ interface LogDao {
     @Query("SELECT * FROM logs ORDER BY timestamp DESC LIMIT :limit")
     suspend fun getRecent(limit: Int): List<LogEntity>
 
+    @Query("SELECT * FROM logs WHERE action LIKE 'PROACTIVE_%' ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getProactiveLogs(limit: Int = 20): List<LogEntity>
+
     @Query("SELECT * FROM logs ORDER BY timestamp DESC")
     suspend fun getAll(): List<LogEntity>
 

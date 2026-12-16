@@ -12,6 +12,7 @@ import android.util.Log
 import com.jarvis.mobile.engine.ProactiveEventEngine
 
 class BluetoothReceiver @JvmOverloads constructor(
+    private val onBluetoothConnected: (() -> Unit)? = null,
     private val onBluetoothDisconnected: (() -> Unit)? = null
 ) : BroadcastReceiver() {
 
@@ -43,6 +44,7 @@ class BluetoothReceiver @JvmOverloads constructor(
                 Log.d(TAG, "Bluetooth connection state changed: $state for $deviceName")
                 if (state == BluetoothProfile.STATE_CONNECTED) {
                     ProactiveEventEngine.getInstance(context).onEventOccurred("BLUETOOTH_CONNECTED", deviceName)
+                    onBluetoothConnected?.invoke()
                 } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                     ProactiveEventEngine.getInstance(context).onEventOccurred("BLUETOOTH_DISCONNECTED", deviceName)
                     onBluetoothDisconnected?.invoke()
@@ -51,11 +53,21 @@ class BluetoothReceiver @JvmOverloads constructor(
             BluetoothDevice.ACTION_ACL_CONNECTED -> {
                 Log.d(TAG, "Bluetooth ACL Connected: $deviceName")
                 ProactiveEventEngine.getInstance(context).onEventOccurred("BLUETOOTH_CONNECTED", deviceName)
+                onBluetoothConnected?.invoke()
             }
             BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                 Log.d(TAG, "Bluetooth ACL Disconnected: $deviceName")
                 ProactiveEventEngine.getInstance(context).onEventOccurred("BLUETOOTH_DISCONNECTED", deviceName)
                 onBluetoothDisconnected?.invoke()
+            }
+            Intent.ACTION_HEADSET_PLUG -> {
+                val state = intent.getIntExtra("state", -1)
+                Log.d(TAG, "Headset plug state changed: $state")
+                if (state == 1) {
+                    onBluetoothConnected?.invoke()
+                } else if (state == 0) {
+                    onBluetoothDisconnected?.invoke()
+                }
             }
         }
     }

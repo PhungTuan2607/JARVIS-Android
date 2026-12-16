@@ -10,5 +10,9 @@ data class DocumentEntity(
     val title: String,
     val filePath: String = "",
     val mimeType: String = "text/plain",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val ownerId: String = "owner",
+    val accessPolicy: String = "PRIVATE",
+    val version: Int = 1,
+    val updatedAt: Long = System.currentTimeMillis()
 )

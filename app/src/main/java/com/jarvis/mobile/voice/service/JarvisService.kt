@@ -62,6 +62,7 @@ import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.audio.AudioPipeline
+import com.jarvis.mobile.voice.audio.BluetoothAudioRouter
 import com.jarvis.mobile.voice.audio.SilentAudioKeeper
 import com.jarvis.mobile.voice.live.GeminiLiveEngine
 import org.json.JSONObject
@@ -363,6 +364,7 @@ class JarvisService : Service() {
     private val scope = CoroutineScope(Dispatchers.Main + Job())
 
     private var audioPipeline: AudioPipeline? = null
+    private var bluetoothAudioRouter: BluetoothAudioRouter? = null
     private var detector: WakeWordDetector? = null
     private var clapDetector: ClapDetector? = null
     private var sttEngine: SttEngine? = null
@@ -442,9 +444,17 @@ class JarvisService : Service() {
             Log.w(TAG, "Failed to register powerConnectionReceiver dynamically: ${e.message}")
         }
 
+        bluetoothAudioRouter = BluetoothAudioRouter(this)
+
         val btReceiver = BluetoothReceiver(
+            onBluetoothConnected = {
+                Log.i(TAG, "BLUETOOTH_CONNECTED: routing audio to headset")
+                bluetoothAudioRouter?.startBluetoothRouting()
+                sttEngine?.resetRecognizer()
+            },
             onBluetoothDisconnected = {
-                Log.i(TAG, "BLUETOOTH_DISCONNECTED: resetting STT recognizer and abandoning AudioFocus")
+                Log.i(TAG, "BLUETOOTH_DISCONNECTED: restoring normal audio routing")
+                bluetoothAudioRouter?.restoreNormalRouting()
                 sttEngine?.resetRecognizer()
                 audioFocusManager?.abandonFocus()
             }
@@ -454,6 +464,8 @@ class JarvisService : Service() {
             addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(Intent.ACTION_HEADSET_PLUG)
+            addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -592,9 +604,9 @@ class JarvisService : Service() {
         // Initialize 2-Clap Detector
         val clapEnabled = prefs.getBoolean("clap_enabled", true)
         val clapThreshold = try {
-            prefs.getFloat("clap_threshold", 1500f).toDouble()
+            prefs.getFloat("clap_threshold", 2800f).toDouble()
         } catch (_: Exception) {
-            1500.0
+            2800.0
         }
         val clapMinInterval = prefs.getLong("clap_min_interval", 200L)
         val clapMaxInterval = prefs.getLong("clap_max_interval", 600L)
@@ -908,6 +920,7 @@ class JarvisService : Service() {
             if (!_wakeWordOn.value && !isLiveModeEnabled) {
                 updateState(JarvisState.Muted)
             } else {
+                bluetoothAudioRouter?.startBluetoothRouting()
                 if (!pipeline.isRunning()) {
                     pipeline.start()
                 }
@@ -1095,6 +1108,7 @@ class JarvisService : Service() {
                 } else {
                     Log.i(TAG, "AudioPipeline confirmed stopped and released before sttEngine.startListening()")
                 }
+                bluetoothAudioRouter?.startBluetoothRouting()
                 val pipeline = AudioPipeline()
                 sttEngine?.startListening(pipeline, startTimestampMs, object : SttEngine.Listener {
                     override fun onReady() {
@@ -1873,6 +1887,7 @@ class JarvisService : Service() {
             Log.w(TAG, "Failed to unregister powerConnectionReceiver: ${e.message}")
         }
         Log.d(TAG, "JarvisService onDestroy")
+        bluetoothAudioRouter?.restoreNormalRouting()
         silentKeeper?.stop()
         mediaSession?.release()
         transitionToMuted()

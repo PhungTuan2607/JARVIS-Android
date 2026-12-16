@@ -119,6 +119,7 @@ class LocalBrain(
             BẮT BUỘC: Nếu người dùng hỏi bất kỳ câu hỏi nào liên quan đến thông tin cá nhân, tài liệu, ghi chú hoặc kiến thức nội bộ, bạn PHẢI gọi tool knowledge_search để tra cứu trước khi trả lời. TUYỆT ĐỐI KHÔNG ĐƯỢC trả lời trực tiếp hoặc nói 'Tôi không biết' nếu chưa gọi tool này.
             Nếu người dùng yêu cầu một công việc phức tạp cần thời gian (như nghiên cứu sâu, viết báo cáo dài), hãy sử dụng tool execute_long_task và thông báo cho người dùng rằng tác vụ đang được chạy ngầm. Họ có thể xem tiến độ ở tab Tác vụ.
             Nếu người dùng hỏi về tin nhắn, thông báo mới, hoặc có gì mới trên điện thoại, BẮT BUỘC phải gọi tool read_notifications. Không được tự bịa ra thông báo.
+            Khi user hỏi về sức khỏe, bước chân, nhịp tim, giấc ngủ → BẮT BUỘC gọi tool read_health_summary. Không tự bịa số liệu. Nếu tool trả lỗi permission → hướng dẫn user mở Health Connect để cấp quyền.
             Nếu người dùng muốn tạo, xem hoặc xóa lịch tự động hóa (quy trình lặp lại), hãy sử dụng các tool create_automation, list_automations, delete_automation tương ứng. Nếu người dùng muốn một việc gì đó tự động xảy ra hàng ngày, hãy dùng tool create_automation.
             Nếu người dùng yêu cầu tạo quy trình tự động hóa có điều kiện rẽ nhánh (Nếu/Thì - If/Else, nhiều bước nối tiếp nhau), hãy dùng tool `create_workflow_graph` và truyền tham số `graphJson` là chuỗi JSON chuẩn của WorkflowGraph:
             {"name":"Tên quy trình","triggerType":"time","triggerValue":"07:00","startStepId":"step1","steps":[{"id":"step1","toolName":"web_search","args":{"query":"thời tiết Hà Nội hôm nay"},"condition":"contains mưa","nextStepIdIfTrue":"step2","nextStepIdIfFalse":"step3"},{"id":"step2","toolName":"set_reminder","args":{"title":"Mang theo ô vì trời mưa","time":"07:05"}},{"id":"step3","toolName":"speak_tts","args":{"text":"Hôm nay trời đẹp, chúc ngài một ngày tốt lành"}}]}
@@ -383,32 +384,35 @@ class LocalBrain(
             return BrainReply("Tính năng xem ảnh yêu cầu kết nối mạng.", executedTools = emptyList())
         }
 
-        if (isDeepResearchIntent(question)) {
-            val orchestrator = researchOrchestrator ?: ResearchOrchestrator(
-                modelRouter = router,
-                searchOrchestrator = toolExecutor.searchOrchestrator,
-                citationValidator = citationValidator,
-                researchReportDao = toolExecutor.db?.researchReportDao()
-            )
-            onStatusUpdate?.invoke("Đang nghiên cứu sâu...")
-            return try {
-                val report = orchestrator.conductResearch(question, onStatusUpdate)
-                BrainReply(
-                    text = report.reportMarkdown,
-                    executedTools = listOf("research_orchestrator")
+        val isProactive = input.source == "PROACTIVE" || input.channel == "background"
+        if (!isProactive) {
+            if (isDeepResearchIntent(question)) {
+                val orchestrator = researchOrchestrator ?: ResearchOrchestrator(
+                    modelRouter = router,
+                    searchOrchestrator = toolExecutor.searchOrchestrator,
+                    citationValidator = citationValidator,
+                    researchReportDao = toolExecutor.db?.researchReportDao()
                 )
-            } catch (e: Exception) {
-                Log.e("RESEARCH_DEBUG", "Brain gặp lỗi khi Research: ${e.message}", e)
-                BrainReply(
-                    text = "Brain gặp lỗi khi Research: ${e.message}",
-                    executedTools = listOf("research_orchestrator"),
-                    isError = true
-                )
+                onStatusUpdate?.invoke("Đang nghiên cứu sâu...")
+                return try {
+                    val report = orchestrator.conductResearch(question, onStatusUpdate)
+                    BrainReply(
+                        text = report.reportMarkdown,
+                        executedTools = listOf("research_orchestrator")
+                    )
+                } catch (e: Exception) {
+                    Log.e("RESEARCH_DEBUG", "Brain gặp lỗi khi Research: ${e.message}", e)
+                    BrainReply(
+                        text = "Brain gặp lỗi khi Research: ${e.message}",
+                        executedTools = listOf("research_orchestrator"),
+                        isError = true
+                    )
+                }
             }
-        }
 
-        if (isComplexGoal(question)) {
-            return executeAgentLoop(goal = question, input = input)
+            if (isComplexGoal(question)) {
+                return executeAgentLoop(goal = question, input = input)
+            }
         }
 
         return withContext(ioDispatcher) {
@@ -1246,6 +1250,36 @@ class LocalBrain(
                 .put(
                     "parameters",
                     JSONObject().put("type", "OBJECT").put("properties", JSONObject())
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "read_health_summary")
+                .put(
+                    "description",
+                    "Đọc dữ liệu sức khỏe từ Health Connect (steps, heart_rate, sleep). Chỉ dùng khi user yêu cầu xem thông tin sức khỏe."
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put(
+                                    "metric",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Loại dữ liệu cần đọc: 'steps' | 'heart_rate' | 'sleep' | 'all'. Mặc định: 'all'")
+                                )
+                                .put(
+                                    "range",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Khoảng thời gian: '24h'. Mặc định: '24h'")
+                                )
+                        )
                 )
         )
 

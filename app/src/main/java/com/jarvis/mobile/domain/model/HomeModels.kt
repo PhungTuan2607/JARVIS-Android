@@ -2,8 +2,10 @@ package com.jarvis.mobile.domain.model
 
 import android.net.Uri
 import com.jarvis.mobile.data.local.entity.DocumentEntity
+import com.jarvis.mobile.data.local.entity.LogEntity
 import com.jarvis.mobile.data.local.entity.MemoryEntity
 import com.jarvis.mobile.data.local.entity.NoteEntity
+import com.jarvis.mobile.data.local.entity.ProposalHistoryEntity
 import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.TaskEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
@@ -107,6 +109,13 @@ data class HomeUiState(
     val isBackupProcessing: Boolean = false,
     val deviceHealth: DeviceHealthStatus = DeviceHealthStatus(),
     val allowedApps: Set<String> = setOf("com.zing.zalo", "com.facebook.orca", "org.telegram.messenger", "com.whatsapp"),
+    val quietHours: Pair<Int, Int> = Pair(22, 7),
+    val isCalendarTriggersEnabled: Boolean = true,
+    val isHealthConnectEnabled: Boolean = false,
+    val isHealthConnectAvailable: Boolean = false,
+    val isHealthConnectGranted: Boolean = false,
+    val healthSummaryText: String? = null,
+    val proactiveAuditLogs: List<LogEntity> = emptyList(),
 )
 
 /** Mọi thao tác người dùng trên màn hình chính. */
@@ -117,6 +126,10 @@ interface HomeActions {
     fun onWakeChange(settings: WakeSettings)
     fun onVoiceChange(settings: VoiceSettings)
     fun onToggleAllowedApp(packageName: String, isAllowed: Boolean) {}
+    fun onUpdateQuietHours(startHour: Int, endHour: Int) {}
+    fun onToggleCalendarTriggers(enabled: Boolean) {}
+    fun onToggleHealthConnect(enabled: Boolean) {}
+    fun onRefreshHealthConnectStatus() {}
     fun onVoiceProfileSelected(profileId: String) {}
     fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}
@@ -136,12 +149,20 @@ interface HomeActions {
     fun onDeleteVoicePrint()
     fun onApproveAction(id: Long, onComplete: () -> Unit = {}) { onComplete() }
     fun onRejectAction(id: Long, onComplete: () -> Unit = {}) { onComplete() }
+    fun onApproveProposal(proposalId: Long, onComplete: () -> Unit = {}) { onComplete() }
+    fun onRejectProposal(proposalId: Long, onComplete: () -> Unit = {}) { onComplete() }
+    fun onStartImplementation(proposalId: Long, onComplete: () -> Unit = {}) { onComplete() }
+    fun onCompleteImplementation(proposalId: Long, onComplete: () -> Unit = {}) { onComplete() }
+    fun onRollbackProposal(proposalId: Long, onComplete: () -> Unit = {}) { onComplete() }
+    fun onGetProposalHistory(proposalId: Long, onResult: (List<ProposalHistoryEntity>) -> Unit = {}) {}
     fun onUpdateMemory(key: String, newValue: String, type: String, source: String) {}
     fun onDeleteMemory(key: String) {}
     fun onCompleteTodo(id: Long) {}
     fun onDeleteTodo(id: Long) {}
     fun onImportDocument(uri: Uri) {}
     fun onDeleteDocument(documentId: Long) {}
+    fun onReindexDocument(documentId: Long, onResult: (Boolean) -> Unit = {}) {}
+    fun onGetDocumentDetails(documentId: Long, onResult: (chunkCount: Int, totalSizeBytes: Long) -> Unit = { _, _ -> }) {}
     fun onSelectImage(uri: Uri?) {}
     fun onClearImage() {}
     fun onToggleWorkflow(id: String, isEnabled: Boolean) {}

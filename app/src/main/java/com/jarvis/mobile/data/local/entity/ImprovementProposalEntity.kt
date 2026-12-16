@@ -15,7 +15,12 @@ data class ImprovementProposalEntity(
     val requiredPermissions: String = "",
     val testPlan: String = "",
     val rollbackPlan: String = "",
-    val status: String = "PENDING", // PENDING | APPROVED | REJECTED | IMPLEMENTED
+    val status: String = "PENDING", // PENDING | APPROVED | IMPLEMENTING | IMPLEMENTED | REJECTED
     val createdAt: Long = System.currentTimeMillis(),
-    val reviewedAt: Long? = null
+    val reviewedAt: Long? = null,
+    val version: Int = 1,
+    val parentProposalId: Long? = null,
+    val implementationStartedAt: Long? = null,
+    val implementationCompletedAt: Long? = null,
+    val rollbackTriggeredAt: Long? = null
 )

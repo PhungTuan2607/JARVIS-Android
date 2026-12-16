@@ -1,9 +1,11 @@
 package com.jarvis.mobile.ui.home
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,12 +34,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,7 +54,10 @@ import java.util.Locale
 
 @Composable
 internal fun KnowledgeBasePanel(ui: HomeUiState, actions: HomeActions) {
+    val context = LocalContext.current
     var documentToDelete by remember { mutableStateOf<DocumentEntity?>(null) }
+    var documentForDetail by remember { mutableStateOf<DocumentEntity?>(null) }
+    var isReindexingId by remember { mutableStateOf<Long?>(null) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -109,9 +118,33 @@ internal fun KnowledgeBasePanel(ui: HomeUiState, actions: HomeActions) {
             }
 
             items(ui.documents, key = { "doc-${it.id}" }) { doc ->
-                DocumentRow(doc = doc, onDelete = { documentToDelete = doc })
+                DocumentRow(
+                    doc = doc,
+                    isReindexing = isReindexingId == doc.id,
+                    onClick = { documentForDetail = doc },
+                    onReindex = {
+                        isReindexingId = doc.id
+                        actions.onReindexDocument(doc.id) { success ->
+                            isReindexingId = null
+                            if (success) {
+                                Toast.makeText(context, "Đã re-index thành công", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Không thể re-index tệp này", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onDelete = { documentToDelete = doc }
+                )
             }
         }
+    }
+
+    documentForDetail?.let { doc ->
+        DocumentDetailDialog(
+            doc = doc,
+            actions = actions,
+            onDismiss = { documentForDetail = null }
+        )
     }
 
     documentToDelete?.let { doc ->
@@ -138,14 +171,22 @@ internal fun KnowledgeBasePanel(ui: HomeUiState, actions: HomeActions) {
 }
 
 @Composable
-private fun DocumentRow(doc: DocumentEntity, onDelete: () -> Unit) {
+private fun DocumentRow(
+    doc: DocumentEntity,
+    isReindexing: Boolean,
+    onClick: () -> Unit,
+    onReindex: () -> Unit,
+    onDelete: () -> Unit
+) {
     val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
-    val dateStr = dateFormat.format(Date(doc.createdAt))
+    val displayDate = if (doc.updatedAt > 0) doc.updatedAt else doc.createdAt
+    val dateStr = dateFormat.format(Date(displayDate))
 
     Row(
         Modifier
             .fillMaxWidth()
             .background(JC.Card, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -158,10 +199,82 @@ private fun DocumentRow(doc: DocumentEntity, onDelete: () -> Unit) {
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(doc.title, color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text("Đã nạp: $dateStr", color = JC.TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+            Text(
+                "Owner: ${doc.ownerId} | Quyền: ${doc.accessPolicy} | v${doc.version}",
+                color = JC.TextBody,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+            Text("Cập nhật: $dateStr", color = JC.TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 1.dp))
+        }
+        if (isReindexing) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp).padding(end = 4.dp),
+                color = JC.TextMain,
+                strokeWidth = 2.dp
+            )
+        } else {
+            IconButton(onClick = onReindex) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Re-index tài liệu", tint = JC.IconDim)
+            }
         }
         IconButton(onClick = onDelete) {
             Icon(Icons.Filled.Delete, contentDescription = "Xóa tài liệu", tint = JC.IconDim)
         }
+    }
+}
+
+@Composable
+private fun DocumentDetailDialog(
+    doc: DocumentEntity,
+    actions: HomeActions,
+    onDismiss: () -> Unit
+) {
+    var chunkCount by remember { mutableStateOf(0) }
+    var totalSize by remember { mutableStateOf(0L) }
+    val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()) }
+    val displayDate = if (doc.updatedAt > 0) doc.updatedAt else doc.createdAt
+    val updatedDateStr = dateFormat.format(Date(displayDate))
+
+    LaunchedEffect(doc.id) {
+        actions.onGetDocumentDetails(doc.id) { count, size ->
+            chunkCount = count
+            totalSize = size
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Chi tiết tài liệu", color = JC.TextMain, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Tên: ${doc.title}", color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("Chủ sở hữu: ${doc.ownerId}", color = JC.TextBody, fontSize = 13.sp)
+                Text("Quyền truy cập (ACL): ${doc.accessPolicy}", color = JC.TextBody, fontSize = 13.sp)
+                Text("Phiên bản: v${doc.version}", color = JC.TextBody, fontSize = 13.sp)
+                Text("Cập nhật lần cuối: $updatedDateStr", color = JC.TextBody, fontSize = 13.sp)
+                Text("Loại tệp: ${doc.mimeType}", color = JC.TextBody, fontSize = 13.sp)
+                if (doc.filePath.isNotBlank()) {
+                    Text("Đường dẫn: ${doc.filePath}", color = JC.TextDim, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Số đoạn (chunks): $chunkCount", color = JC.TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Tổng dung lượng: ${formatBytes(totalSize)}", color = JC.TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng", color = JC.TextMain)
+            }
+        },
+        containerColor = JC.Card
+    )
+}
+
+private fun formatBytes(bytes: Long): String {
+    return when {
+        bytes >= 1_048_576 -> String.format(Locale.getDefault(), "%.2f MB", bytes / 1_048_576.0)
+        bytes >= 1024 -> String.format(Locale.getDefault(), "%.2f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 }

@@ -4,14 +4,18 @@ import android.content.Context
 import android.util.Log
 import com.jarvis.mobile.core.di.AppContainer
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.data.local.entity.LogEntity
+import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.domain.notification.NotificationCategory
+import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.voice.service.JarvisService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
@@ -19,6 +23,7 @@ class ProactiveEventEngine(
     private val context: Context,
     private val db: JarvisDatabase? = null,
     private var brain: Brain? = null,
+    private val settingsRepository: SettingsRepository? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
 
@@ -35,16 +40,40 @@ class ProactiveEventEngine(
         @Volatile
         private var INSTANCE: ProactiveEventEngine? = null
 
-        fun getInstance(context: Context, db: JarvisDatabase? = null, brain: Brain? = null): ProactiveEventEngine {
+        fun getInstance(context: Context, db: JarvisDatabase? = null, brain: Brain? = null, settingsRepository: SettingsRepository? = null): ProactiveEventEngine {
             val appCtx = runCatching { context.applicationContext ?: context }.getOrDefault(context)
+            val repo = settingsRepository ?: runCatching { SettingsRepositoryImpl(appCtx) }.getOrNull()
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: ProactiveEventEngine(appCtx, db, brain).also { INSTANCE = it }
+                INSTANCE ?: ProactiveEventEngine(appCtx, db, brain, repo).also { INSTANCE = it }
             }
         }
     }
 
     fun setBrain(brain: Brain) {
         this.brain = brain
+    }
+
+    private suspend fun logAudit(eventType: String, decision: String, details: String) {
+        try {
+            val database = db ?: try { JarvisDatabase.getInstance(context) } catch (_: Exception) { null }
+            val logEntity = LogEntity(
+                userId = "system",
+                action = "PROACTIVE_$eventType",
+                details = details,
+                riskLevel = 0,
+                decision = decision,
+                result = "OK",
+                timestamp = System.currentTimeMillis()
+            )
+            database?.logDao()?.insert(logEntity)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to write proactive audit log: ${e.message}")
+        }
+    }
+
+    suspend fun getProactiveAuditLog(limit: Int = 20): List<LogEntity> = withContext(ioDispatcher) {
+        val database = db ?: try { JarvisDatabase.getInstance(context) } catch (_: Exception) { null }
+        database?.logDao()?.getProactiveLogs(limit).orEmpty()
     }
 
     fun onEventOccurred(eventType: String, value: String) {
@@ -60,6 +89,24 @@ class ProactiveEventEngine(
                     Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Đang trong thời gian Cooldown 15 phút")
                     Log.i(TAG, "Event $eventType skipped: within 15-minute cooldown period")
                     Log.d("ProactiveDebug", "Bỏ qua sự kiện $eventType: đang trong thời gian giãn cách 15 phút")
+                    logAudit(eventType, "SKIPPED", "skipped: cooldown")
+                    return@launch
+                }
+
+                val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                val (quietStart, quietEnd) = try {
+                    settingsRepository?.getQuietHours() ?: Pair(-1, -1)
+                } catch (_: Exception) {
+                    Pair(-1, -1)
+                }
+
+                val isCritical = eventType == "BATTERY_CRITICAL" ||
+                        eventType == "THERMAL_CRITICAL" ||
+                        (eventType == "BATTERY_LOW" && (value.toIntOrNull() ?: 100) < 5)
+
+                if (!isCritical && isWithinQuietHours(quietStart, quietEnd, currentHour)) {
+                    Log.i(TAG, "Event $eventType skipped: quiet hours ($quietStart:00 - $quietEnd:00)")
+                    logAudit(eventType, "SKIPPED", "skipped: quiet hours")
                     return@launch
                 }
 
@@ -67,7 +114,6 @@ class ProactiveEventEngine(
                 val database = db ?: try { JarvisDatabase.getInstance(context) } catch (_: Exception) { null }
                 val ruleDao = database?.proactiveRuleDao()
                 val rules = ruleDao?.getEnabledRulesByEventType(eventType).orEmpty()
-                val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
 
                 var manualRuleMatched = false
                 for (rule in rules) {
@@ -81,6 +127,7 @@ class ProactiveEventEngine(
                     manualRuleMatched = true
                     Log.i(TAG, "Proactive rule triggered: '${rule.name}', text: '${rule.actionSpeakText}'")
                     Log.d("ProactiveDebug", "Kích hoạt quy tắc thủ công '${rule.name}': '${rule.actionSpeakText}'")
+                    logAudit(eventType, "ALLOWED", "triggered: ${rule.actionSpeakText}")
                     JarvisService.speakProactiveMessage(context, rule.actionSpeakText)
                     break
                 }
@@ -96,17 +143,21 @@ class ProactiveEventEngine(
                 if (activeBrain == null) {
                     Log.w(TAG, "Brain instance not available for proactive event $eventType")
                     Log.d("ProactiveDebug", "Không tìm thấy bộ não (Brain) để xử lý sự kiện $eventType")
+                    logAudit(eventType, "SKIPPED", "skipped: brain unavailable")
                     return@launch
                 }
 
                 val promptText = when (eventType) {
                     "BATTERY_LOW" -> "Hệ thống báo cáo: Pin đã tụt xuống $value%. Hãy phản hồi với tư cách quản gia để nhắc nhở chủ nhân."
+                    "BATTERY_CRITICAL" -> "Hệ thống báo cáo khẩn cấp: Pin sắp cạn kiệt (chỉ còn $value%). Hãy phản hồi khẩn cấp với tư cách quản gia để yêu cầu cắm sạc ngay."
                     "NETWORK_LOST" -> "Hệ thống báo cáo: Mất kết nối Internet. Hãy phản hồi với tư cách quản gia để thông báo chủ nhân."
                     "THERMAL_HIGH" -> "Hệ thống báo cáo: Thiết bị đang bị quá nhiệt. Hãy phản hồi với tư cách quản gia để khuyên chủ nhân tạm nghỉ sử dụng."
+                    "THERMAL_CRITICAL" -> "Hệ thống báo cáo khẩn cấp: Thiết bị quá nhiệt nghiêm trọng ($value). Hãy khuyên chủ nhân tắt ứng dụng và để máy nghỉ ngay."
                     "POWER_CONNECTED" -> "Hệ thống báo cáo: Thiết bị vừa được cắm sạc. Hãy phản hồi với tư cách quản gia."
                     "POWER_DISCONNECTED" -> "Hệ thống báo cáo: Thiết bị vừa ngắt kết nối sạc. Hãy phản hồi với tư cách quản gia."
                     "BLUETOOTH_CONNECTED" -> "Hệ thống báo cáo: Đã kết nối thiết bị tai nghe $value. Hãy phản hồi với tư cách quản gia."
                     "BLUETOOTH_DISCONNECTED" -> "Hệ thống báo cáo: Mất kết nối thiết bị Bluetooth $value. Hãy phản hồi với tư cách quản gia."
+                    "CALENDAR_UPCOMING" -> "Hệ thống báo cáo: $value. Hãy phản hồi với tư cách quản gia để thông báo sự kiện sắp tới cho chủ nhân."
                     else -> "Hệ thống báo cáo: Sự kiện $eventType ($value). Hãy phản hồi ngắn gọn với tư cách quản gia."
                 }
 
@@ -118,12 +169,15 @@ class ProactiveEventEngine(
 
                 val fallbackText = when (eventType) {
                     "BATTERY_LOW" -> "Thưa ngài, dung lượng pin đang ở mức $value%, ngài nên cắm sạc."
+                    "BATTERY_CRITICAL" -> "Thưa ngài, dung lượng pin sắp cạn chỉ còn $value%, ngài cần cắm sạc ngay lập tức."
                     "NETWORK_LOST" -> "Thưa ngài, thiết bị đã mất kết nối mạng."
                     "THERMAL_HIGH" -> "Thưa ngài, thiết bị đang quá nhiệt, tôi khuyên ngài nên tạm nghỉ sử dụng."
+                    "THERMAL_CRITICAL" -> "Thưa ngài, thiết bị đang ở nhiệt độ rất cao, ngài cần để máy nghỉ ngay."
                     "POWER_CONNECTED" -> "Thưa ngài, thiết bị đã được cắm sạc."
                     "POWER_DISCONNECTED" -> "Thưa ngài, thiết bị đã ngắt sạc."
                     "BLUETOOTH_CONNECTED" -> if (value == "bluetooth") "Thưa ngài, đã kết nối với thiết bị Bluetooth." else "Thưa ngài, đã kết nối với tai nghe $value."
                     "BLUETOOTH_DISCONNECTED" -> "Thưa ngài, thiết bị Bluetooth đã mất kết nối."
+                    "CALENDAR_UPCOMING" -> "Thưa ngài, $value."
                     else -> "Thưa ngài, hệ thống vừa ghi nhận sự kiện $eventType."
                 }
 
@@ -145,6 +199,7 @@ class ProactiveEventEngine(
 
                 Log.i(TAG, "Proactive LLM generated text: '$finalSpeakText'")
                 Log.d("ProactiveDebug", "Phát câu thông báo proactive: '$finalSpeakText'")
+                logAudit(eventType, "ALLOWED", "triggered: $finalSpeakText")
                 JarvisService.speakProactiveMessage(context, finalSpeakText)
             } catch (e: Exception) {
                 Log.e("PROACTIVE_DEBUG", "LỖI: ${e.message}", e)
@@ -165,13 +220,30 @@ class ProactiveEventEngine(
                 if (!isTestMode && now - lastTime < DEFAULT_COOLDOWN_MS) {
                     Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Đang trong thời gian Cooldown 15 phút cho $packageName")
                     Log.i(TAG, "Notification from $packageName skipped: within 15-minute cooldown")
+                    logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: cooldown")
                     return@launch
                 }
                 lastEventTimes[eventKey] = now
                 Log.e("PROACTIVE_DEBUG", "3. Đã qua Cooldown. Đang gọi Local LLM cho thông báo $packageName...")
 
+                val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                val (quietStart, quietEnd) = try {
+                    settingsRepository?.getQuietHours() ?: Pair(-1, -1)
+                } catch (_: Exception) {
+                    Pair(-1, -1)
+                }
+
+                if (isWithinQuietHours(quietStart, quietEnd, currentHour)) {
+                    Log.i(TAG, "Notification from $packageName skipped: quiet hours ($quietStart:00 - $quietEnd:00)")
+                    logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: quiet hours")
+                    return@launch
+                }
+
                 val activeBrain = brain ?: try { AppContainer(context).brain } catch (_: Exception) { null }
-                if (activeBrain == null) return@launch
+                if (activeBrain == null) {
+                    logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: brain unavailable")
+                    return@launch
+                }
 
                 val appName = when {
                     packageName.contains("zalo", ignoreCase = true) -> "Zalo"
@@ -207,6 +279,7 @@ class ProactiveEventEngine(
                 }
 
                 Log.i(TAG, "Proactive Notification text: '$finalSpeakText'")
+                logAudit("NOTIFICATION:$packageName", "ALLOWED", "triggered: $finalSpeakText")
                 JarvisService.speakProactiveMessage(context, finalSpeakText)
             } catch (e: Exception) {
                 Log.e("PROACTIVE_DEBUG", "LỖI: ${e.message}", e)
@@ -220,6 +293,7 @@ class ProactiveEventEngine(
             try {
                 if (category == NotificationCategory.ADVERTISEMENT) {
                     Log.i(TAG, "Notification from $packageName classified as ADVERTISEMENT -> skipped")
+                    logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: advertisement")
                     return@launch
                 }
 
@@ -229,9 +303,23 @@ class ProactiveEventEngine(
 
                 if (!isTestMode && now - lastTime < DEFAULT_COOLDOWN_MS) {
                     Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Cooldown 15 phút cho $packageName ($category)")
+                    logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: cooldown")
                     return@launch
                 }
                 lastEventTimes[eventKey] = now
+
+                val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                val (quietStart, quietEnd) = try {
+                    settingsRepository?.getQuietHours() ?: Pair(-1, -1)
+                } catch (_: Exception) {
+                    Pair(-1, -1)
+                }
+
+                if (isWithinQuietHours(quietStart, quietEnd, currentHour)) {
+                    Log.i(TAG, "Notification Category $category from $packageName skipped: quiet hours")
+                    logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: quiet hours")
+                    return@launch
+                }
 
                 val appName = when {
                     packageName.contains("zalo", ignoreCase = true) -> "Zalo"
@@ -252,6 +340,7 @@ class ProactiveEventEngine(
                 }
 
                 Log.i(TAG, "Notification Category $category -> speaking: '$speakText'")
+                logAudit("NOTIFICATION:$packageName", "ALLOWED", "triggered: $speakText")
                 JarvisService.speakProactiveMessage(context, speakText)
             } catch (e: Exception) {
                 Log.e(TAG, "Error processing notification category $category from $packageName: ${e.message}", e)
@@ -277,10 +366,13 @@ class ProactiveEventEngine(
 
     fun isWithinQuietHours(startHour: Int, endHour: Int, currentHour: Int): Boolean {
         if (startHour < 0 || endHour < 0) return false
-        return if (startHour <= endHour) {
-            currentHour in startHour..endHour
+        if (startHour == 0 && endHour >= 23) return true
+        return if (startHour < endHour) {
+            currentHour in startHour until endHour
+        } else if (startHour > endHour) {
+            currentHour >= startHour || currentHour < endHour
         } else {
-            currentHour >= startHour || currentHour <= endHour
+            false
         }
     }
 }

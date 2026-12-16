@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.jarvis.mobile.domain.model.VoiceSettings
@@ -39,12 +40,24 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val VOICE_ID = stringPreferencesKey("voice_id")
         private val USE_LOCAL_FALLBACK = booleanPreferencesKey("use_local_fallback")
         private val ALLOWED_APPS = stringPreferencesKey("allowed_notification_apps")
+        private val QUIET_HOURS_START = intPreferencesKey("quiet_hours_start")
+        private val QUIET_HOURS_END = intPreferencesKey("quiet_hours_end")
+        private val CALENDAR_TRIGGERS_ENABLED = booleanPreferencesKey("calendar_triggers_enabled")
+        private val HEALTH_CONNECT_ENABLED = booleanPreferencesKey("health_connect_enabled")
 
         private val DEFAULT_ALLOWED_APPS = setOf(
             "com.zing.zalo",
             "com.facebook.orca",
             "org.telegram.messenger",
-            "com.whatsapp"
+            "com.whatsapp",
+            "com.vcb",
+            "com.vietcombank",
+            "com.mbmobile",
+            "com.techcombank",
+            "com.google.android.apps.messaging",
+            "com.android.mms",
+            "com.google.android.calendar",
+            "com.android.calendar"
         )
     }
 
@@ -118,6 +131,43 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
     override suspend fun setAllowedApps(apps: Set<String>) {
         context.dataStore.edit { prefs ->
             prefs[ALLOWED_APPS] = apps.joinToString(",")
+        }
+    }
+
+    override val quietHoursFlow: Flow<Pair<Int, Int>> = context.dataStore.data.map { prefs ->
+        Pair(prefs[QUIET_HOURS_START] ?: 22, prefs[QUIET_HOURS_END] ?: 7)
+    }
+
+    override suspend fun getQuietHours(): Pair<Int, Int> = quietHoursFlow.first()
+
+    override suspend fun saveQuietHours(startHour: Int, endHour: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[QUIET_HOURS_START] = startHour
+            prefs[QUIET_HOURS_END] = endHour
+        }
+    }
+
+    override val calendarTriggersEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[CALENDAR_TRIGGERS_ENABLED] ?: true
+    }
+
+    override suspend fun isCalendarTriggersEnabled(): Boolean = calendarTriggersEnabledFlow.first()
+
+    override suspend fun saveCalendarTriggersEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[CALENDAR_TRIGGERS_ENABLED] = enabled
+        }
+    }
+
+    override val healthConnectEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[HEALTH_CONNECT_ENABLED] ?: false
+    }
+
+    override suspend fun isHealthConnectEnabled(): Boolean = healthConnectEnabledFlow.first()
+
+    override suspend fun saveHealthConnectEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[HEALTH_CONNECT_ENABLED] = enabled
         }
     }
 
