@@ -11,6 +11,7 @@ import com.jarvis.mobile.data.local.entity.TaskEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.voice.service.JarvisState
+import org.json.JSONObject
 
 /** Một đoạn chat (session) trong Nhật ký. */
 data class SessionSummary(
@@ -51,6 +52,14 @@ data class ApprovalItem(
     val details: String,
     val createdAt: Long,
     val expiresAt: Long
+)
+
+data class PendingBiometricAction(
+    val toolName: String,
+    val argsJson: String = "",
+    val description: String = "",
+    val rawArgs: JSONObject? = null,
+    val message: String = ""
 )
 
 data class WakeSettings(
@@ -115,6 +124,7 @@ data class HomeUiState(
     val isHealthConnectAvailable: Boolean = false,
     val isHealthConnectGranted: Boolean = false,
     val healthSummaryText: String? = null,
+    val pendingBiometricAction: PendingBiometricAction? = null,
     val proactiveAuditLogs: List<LogEntity> = emptyList(),
 )
 
@@ -130,6 +140,10 @@ interface HomeActions {
     fun onToggleCalendarTriggers(enabled: Boolean) {}
     fun onToggleHealthConnect(enabled: Boolean) {}
     fun onRefreshHealthConnectStatus() {}
+    fun onBiometricAuthResult(success: Boolean) {}
+    fun onBiometricSuccess() {}
+    fun onBiometricCancel() {}
+    fun onBiometricNotSupported() {}
     fun onVoiceProfileSelected(profileId: String) {}
     fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}

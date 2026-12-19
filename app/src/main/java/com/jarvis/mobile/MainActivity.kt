@@ -1,12 +1,14 @@
 package com.jarvis.mobile
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.fragment.app.FragmentActivity
 import com.jarvis.mobile.presentation.HomeViewModel
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.reminder.ReminderScheduler
@@ -40,17 +43,51 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.jarvis.mobile.ui.home.JarvisHomeScreen
 import com.jarvis.mobile.ui.theme.JarvisTheme
+import com.jarvis.mobile.voice.service.JarvisService
 import com.jarvis.mobile.voice.service.JarvisState
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private var showMicPermissionRationale by mutableStateOf(false)
+    private var showFsiPermissionRationale by mutableStateOf(false)
     private var returningFromAppSettings = false
+
+    private fun checkFsiPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val notificationManager = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
+            val canUseFsi = notificationManager?.canUseFullScreenIntent() == true
+            val preferences = getSharedPreferences("jarvis_permissions", MODE_PRIVATE)
+            val askedFsi = preferences.getBoolean("asked_fsi_guide", false) || preferences.getBoolean("fsi_requested", false)
+            if (!canUseFsi && !askedFsi) {
+                showFsiPermissionRationale = true
+            }
+        }
+    }
+
+    private fun startJarvisServiceIfPermitted() {
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            Log.i("MainActivity", "RECORD_AUDIO not granted yet. Skip starting JarvisService.")
+            return
+        }
+        val intent = Intent(this, JarvisService::class.java).apply { action = JarvisService.ACTION_START }
+        ContextCompat.startForegroundService(this, intent)
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        showMicPermissionRationale = results[Manifest.permission.RECORD_AUDIO] != true
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true
+        showMicPermissionRationale = !micGranted
+        if (micGranted) {
+            startJarvisServiceIfPermitted()
+        } else {
+            Toast.makeText(
+                this,
+                "Cần quyền Micro để bật Wake Word. Bạn có thể dùng chế độ nhập chữ.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private var onExportUriReady: ((Uri) -> Unit)? = null
@@ -73,6 +110,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestMissingPermissions()
+        startJarvisServiceIfPermitted()
+        checkFsiPermission()
         setContent {
             JarvisTheme {
                 val vm: HomeViewModel = viewModel()
@@ -159,6 +198,55 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                if (showFsiPermissionRationale) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            showFsiPermissionRationale = false
+                            getSharedPreferences("jarvis_permissions", MODE_PRIVATE)
+                                .edit()
+                                .putBoolean("asked_fsi_guide", true)
+                                .putBoolean("fsi_requested", true)
+                                .apply()
+                        },
+                        title = { Text("Quyền Mở màn hình gọi") },
+                        text = { Text("Để JARVIS tự mở màn hình gọi khi bạn xác nhận bằng giọng, vui lòng cấp quyền Full-screen Intent trong Cài đặt.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showFsiPermissionRationale = false
+                                getSharedPreferences("jarvis_permissions", MODE_PRIVATE)
+                                    .edit()
+                                    .putBoolean("asked_fsi_guide", true)
+                                    .putBoolean("fsi_requested", true)
+                                    .apply()
+                                try {
+                                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                        Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                            data = Uri.fromParts("package", packageName, null)
+                                        }
+                                    } else {
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.fromParts("package", packageName, null)
+                                        }
+                                    }
+                                    startActivity(intent)
+                                } catch (e: Exception) {
+                                    Log.w("MainActivity", "Failed to launch ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT: ${e.message}")
+                                }
+                            }) { Text("Mở Cài đặt") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                showFsiPermissionRationale = false
+                                getSharedPreferences("jarvis_permissions", MODE_PRIVATE)
+                                    .edit()
+                                    .putBoolean("asked_fsi_guide", true)
+                                    .putBoolean("fsi_requested", true)
+                                    .apply()
+                            }) { Text("Để sau") }
+                        }
+                    )
+                }
+
                 if (uiState.isBackupProcessing) {
                     AlertDialog(
                         onDismissRequest = {},
@@ -239,6 +327,15 @@ class MainActivity : ComponentActivity() {
             returningFromAppSettings = false
             val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             showMicPermissionRationale = !micGranted
+            if (micGranted) {
+                startJarvisServiceIfPermitted()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Cần quyền Micro để bật Wake Word. Bạn có thể dùng chế độ nhập chữ.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
         reschedulePendingReminders()
     }

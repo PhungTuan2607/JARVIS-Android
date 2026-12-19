@@ -6,6 +6,7 @@ import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.security.SpeakerCipher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
@@ -226,11 +227,21 @@ class ONNXSpeakerVerifier(
         val result = withTimeoutOrNull(remainingTimeoutMs) {
             val currentEmbedding = extractEmbedding(pcmChunks)
 
-            val ownerEntity = speakersDb?.speakerDao()?.getOwnerSpeaker()
+            var ownerEntity = speakersDb?.speakerDao()?.getOwnerSpeaker()
+            if (ownerEntity == null) {
+                delay(200)
+                ownerEntity = speakersDb?.speakerDao()?.getOwnerSpeaker()
+            }
+
+            Log.d(
+                TAG,
+                "verifySpeaker: owner=${ownerEntity?.name}, dbReady=${speakersDb != null}"
+            )
+
             if (ownerEntity == null) {
                 Log.w(
                     TAG,
-                    "No registered Owner speaker found. Rejecting owner verification until enrollment completes."
+                    "No registered Owner speaker found after retry. Rejecting owner verification until enrollment completes."
                 )
                 return@withTimeoutOrNull VerificationResult(
                     isOwner = false,

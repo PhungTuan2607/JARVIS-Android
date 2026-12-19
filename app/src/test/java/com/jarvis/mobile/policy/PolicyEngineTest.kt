@@ -63,6 +63,7 @@ class PolicyEngineTest {
         assertEquals(RiskLevel.LEVEL_0_VIEW, policyEngine.getRiskLevel("list_reminders"))
         assertEquals(RiskLevel.LEVEL_1_MILD, policyEngine.getRiskLevel("cancel_reminder"))
         assertEquals(RiskLevel.LEVEL_2_SENSITIVE, policyEngine.getRiskLevel("read_health_summary"))
+        assertEquals(RiskLevel.LEVEL_3_HIGH, policyEngine.getRiskLevel("wipe_data"))
     }
 
     @Test
@@ -95,6 +96,39 @@ class PolicyEngineTest {
             hasSessionConfirmation = true
         )
         assertEquals(Decision.ALLOW, ownerConfirmed)
+    }
+
+    @Test
+    fun level3ToolsRequireTwoFactor() {
+        assertEquals(RiskLevel.LEVEL_3_HIGH, policyEngine.getRiskLevel("wipe_data"))
+        assertEquals(RiskLevel.LEVEL_3_HIGH, policyEngine.getRiskLevel("delete_all_memories"))
+
+        // Unverified owner -> TWO_FACTOR
+        val unverifiedDecision = policyEngine.evaluateWithSpeakerVerification(
+            toolName = "wipe_data",
+            similarityScore = 1.0f,
+            isOwner = true,
+            isPinVerified = false
+        )
+        assertEquals(Decision.TWO_FACTOR, unverifiedDecision)
+
+        // Verified owner (isPinVerified = true) -> ALLOW
+        val verifiedDecision = policyEngine.evaluateWithSpeakerVerification(
+            toolName = "wipe_data",
+            similarityScore = 1.0f,
+            isOwner = true,
+            isPinVerified = true
+        )
+        assertEquals(Decision.ALLOW, verifiedDecision)
+
+        // Non-owner -> DENY
+        val guestDecision = policyEngine.evaluateWithSpeakerVerification(
+            toolName = "wipe_data",
+            similarityScore = 1.0f,
+            isOwner = false,
+            isPinVerified = true
+        )
+        assertEquals(Decision.DENY, guestDecision)
     }
 
     @Test

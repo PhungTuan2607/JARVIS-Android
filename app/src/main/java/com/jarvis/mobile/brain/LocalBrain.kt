@@ -606,16 +606,20 @@ class LocalBrain(
                         }
                     }
 
-                    if (result.data.optBoolean("requires_confirmation", false)) {
+                    val isBiometricReq = result.data.optBoolean("requires_biometric", false)
+                    if (result.data.optBoolean("requires_confirmation", false) || isBiometricReq) {
                         val confirmMsg = result.data.optString("message").ifBlank {
                             "Thao tác '$name' yêu cầu phê duyệt từ chủ nhân."
                         }
+                        val pendingToolName = result.data.optString("toolName").ifBlank { name }
+                        val pendingToolArgs = result.data.optJSONObject("args") ?: args
                         return@withContext BrainReply(
                             text = confirmMsg,
                             executedTools = executedTools,
                             requiresConfirmation = true,
-                            pendingActionName = name,
-                            pendingArgs = args
+                            requiresBiometric = isBiometricReq,
+                            pendingActionName = pendingToolName,
+                            pendingArgs = pendingToolArgs
                         )
                     }
 
@@ -898,17 +902,21 @@ class LocalBrain(
                 )
                 executedTools.add(step.toolName)
 
-                if (toolResult.data.optBoolean("requires_confirmation", false)) {
+                val isBiometricReq = toolResult.data.optBoolean("requires_biometric", false)
+                if (toolResult.data.optBoolean("requires_confirmation", false) || isBiometricReq) {
                     val confirmMsg = toolResult.data.optString("message").ifBlank {
                         "Thao tác '${step.toolName}' yêu cầu phê duyệt từ chủ nhân."
                     }
+                    val pendingToolName = toolResult.data.optString("toolName").ifBlank { step.toolName }
+                    val pendingToolArgs = toolResult.data.optJSONObject("args") ?: jsonArgs
                     toolExecutor.taskManager.updateTask(taskId, "WAITING_APPROVAL", progressPercent, confirmMsg, currentPlan)
                     return@withContext BrainReply(
                         text = confirmMsg,
                         executedTools = executedTools,
                         requiresConfirmation = true,
-                        pendingActionName = step.toolName,
-                        pendingArgs = jsonArgs
+                        requiresBiometric = isBiometricReq,
+                        pendingActionName = pendingToolName,
+                        pendingArgs = pendingToolArgs
                     )
                 }
 
@@ -1281,6 +1289,35 @@ class LocalBrain(
                                 )
                         )
                 )
+        )
+
+        // TODO: Remove before release.
+        declarations.put(
+            JSONObject()
+                .put("name", "test_biometric_action")
+                .put("description", "Tool test cho BiometricPrompt (không gây hại).")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "delete_all_memories")
+                .put("description", "Xóa toàn bộ trí nhớ và thông tin đã lưu của chủ nhân.")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "wipe_data")
+                .put("description", "Xóa toàn bộ dữ liệu ứng dụng (KHÔNG THỂ HOÀN TÁC).")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "export_master_key")
+                .put("description", "Xuất khóa chính bảo mật hệ thống.")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
         )
 
         declarations.put(

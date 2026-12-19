@@ -16,6 +16,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 
@@ -260,7 +261,8 @@ class WorkflowTest {
                 speakerScore = org.mockito.kotlin.any(),
                 isOwner = org.mockito.kotlin.any(),
                 isSessionApproved = org.mockito.kotlin.any(),
-                isVoiceInput = org.mockito.kotlin.any()
+                isVoiceInput = any(),
+                isBiometricVerified = any()
             )
         ).thenReturn(
             ToolExecutor.ToolResult(
@@ -274,7 +276,8 @@ class WorkflowTest {
                 speakerScore = org.mockito.kotlin.any(),
                 isOwner = org.mockito.kotlin.any(),
                 isSessionApproved = org.mockito.kotlin.any(),
-                isVoiceInput = org.mockito.kotlin.any()
+                isVoiceInput = any(),
+                isBiometricVerified = any()
             )
         ).thenReturn(
             ToolExecutor.ToolResult(
@@ -288,7 +291,8 @@ class WorkflowTest {
                 speakerScore = org.mockito.kotlin.any(),
                 isOwner = org.mockito.kotlin.any(),
                 isSessionApproved = org.mockito.kotlin.any(),
-                isVoiceInput = org.mockito.kotlin.any()
+                isVoiceInput = any(),
+                isBiometricVerified = any()
             )
         ).thenReturn(
             ToolExecutor.ToolResult(

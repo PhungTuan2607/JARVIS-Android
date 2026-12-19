@@ -106,6 +106,9 @@ interface MemoryDao {
     @Query("DELETE FROM memories WHERE `key` = :memoryKey")
     suspend fun deleteByKey(memoryKey: String): Int
 
+    @Query("DELETE FROM memories")
+    suspend fun deleteAll(): Int
+
     @Query("""
         SELECT * FROM memories
         WHERE supersededBy = ''

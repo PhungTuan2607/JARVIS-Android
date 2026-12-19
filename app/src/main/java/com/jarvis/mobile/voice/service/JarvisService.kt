@@ -3,6 +3,8 @@ package com.jarvis.mobile.voice.service
 import android.Manifest
 import android.R
 import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -37,8 +39,11 @@ import android.util.Log
 import android.view.KeyEvent
 import java.util.Locale
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.media.session.MediaButtonReceiver
 import com.jarvis.mobile.BuildConfig
+import com.jarvis.mobile.MainActivity
 import com.jarvis.mobile.core.navigation.LauncherIntentFactory
 import com.jarvis.mobile.brain.LocalBrain
 import com.jarvis.mobile.domain.search.ResearchOrchestrator
@@ -92,6 +97,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.TimeoutCancellationException
 
 /**
@@ -106,7 +112,9 @@ class JarvisService : Service() {
         private const val TAG = "JarvisService"
 
         const val CHANNEL_ID = "jarvis_wake_word_channel"
+        const val PROACTIVE_CHANNEL_ID = "jarvis_proactive_channel"
         const val NOTIFICATION_ID = 1001
+        private const val PROACTIVE_NOTIFICATION_ID_BASE = 2000
 
         const val ACTION_START = "com.jarvis.mobile.action.START"
         const val ACTION_STOP = "com.jarvis.mobile.action.STOP"
@@ -122,39 +130,121 @@ class JarvisService : Service() {
         var activeInstance: JarvisService? = null
 
         fun speakText(context: Context, text: String) {
+            if (text.isBlank()) return
             val instance = activeInstance
             if (instance != null) {
                 instance.mainHandler.post {
                     instance.transitionToSpeaking(text)
                 }
-            } else {
+            } else if (isAppInForeground(context)) {
                 val intent = Intent(context, JarvisService::class.java).apply {
                     action = ACTION_SPEAK
                     putExtra(EXTRA_SPEAK_TEXT, text)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+                startForegroundServiceSafely(context, intent, text)
+            } else {
+                postProactiveNotification(context, text)
+                Log.i(TAG, "Proactive message posted as Notification (Service not active)")
             }
         }
 
         fun speakProactiveMessage(context: Context, text: String) {
+            if (text.isBlank()) return
             val instance = activeInstance
             if (instance != null) {
                 instance.speakProactiveMessage(text)
-            } else {
+            } else if (isAppInForeground(context)) {
                 val intent = Intent(context, JarvisService::class.java).apply {
                     action = ACTION_SPEAK_PROACTIVE
                     putExtra(EXTRA_PROACTIVE_TEXT, text)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundServiceSafely(context, intent, text)
+            } else {
+                postProactiveNotification(context, text)
+                Log.i(TAG, "Proactive message posted as Notification (Service not active)")
+            }
+        }
+
+        private fun isAppInForeground(context: Context): Boolean {
+            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return false
+            val appProcesses = activityManager.runningAppProcesses ?: return false
+            val packageName = context.packageName
+            return appProcesses.any { processInfo ->
+                processInfo.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND &&
+                    processInfo.processName == packageName
+            }
+        }
+
+        @SuppressLint("NewApi")
+        private fun startForegroundServiceSafely(context: Context, intent: Intent, fallbackText: String) {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                Log.w(TAG, "RECORD_AUDIO not granted. Cannot start service for speak. Posting notification instead.")
+                postProactiveNotification(context, fallbackText)
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
                     context.startForegroundService(intent)
-                } else {
+                } catch (e: ForegroundServiceStartNotAllowedException) {
+                    Log.w(TAG, "Cannot start FGS from background, posting notification only", e)
+                    postProactiveNotification(context, fallbackText)
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "Cannot start Service (Android 8+ BG restriction), posting notification only", e)
+                    postProactiveNotification(context, fallbackText)
+                }
+            } else {
+                try {
                     context.startService(intent)
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "Cannot start Service, posting notification only", e)
+                    postProactiveNotification(context, fallbackText)
                 }
             }
+        }
+
+        fun postProactiveNotification(context: Context, text: String) {
+            if (text.isBlank()) return
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    PROACTIVE_CHANNEL_ID,
+                    "J.A.R.V.I.S Proactive Alerts",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Thông báo chủ động từ J.A.R.V.I.S"
+                }
+                manager?.createNotificationChannel(channel)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                Log.w(TAG, "Cannot post proactive notification: POST_NOTIFICATIONS permission not granted")
+                return
+            }
+
+            val openAppIntent = LauncherIntentFactory.createOpenAppIntent(context)
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                openAppIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val notification = NotificationCompat.Builder(context, PROACTIVE_CHANNEL_ID)
+                .setContentTitle("J.A.R.V.I.S")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setSmallIcon(R.drawable.ic_btn_speak_now)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build()
+
+            val notificationId = PROACTIVE_NOTIFICATION_ID_BASE + (text.hashCode() and 0x0FFF)
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
         }
 
         private const val TIMEOUT_LISTENING_NO_SPEECH_MS = 30000L
@@ -689,7 +779,7 @@ class JarvisService : Service() {
                 return@post
             }
             Log.i(TAG, "Speaking proactive message: $text")
-            transitionToSpeaking(text)
+            transitionToSpeaking(text, isProactive = true)
         }
     }
 
@@ -1151,18 +1241,27 @@ class JarvisService : Service() {
                         }
 
                         scope.launch {
-                            val correctedText = runCatching {
-                                val currentBrain = brain
-                                if (currentBrain != null) {
-                                    withTimeout(5000L) {
-                                        currentBrain.correctSttErrors(cleanText)
+                            val startCorrectionTime = System.currentTimeMillis()
+                            val correctedText = when {
+                                isListeningForConfirmation -> cleanText
+                                cleanText.length < 5 -> cleanText
+                                isUserConfirming(cleanText) || isUserRejecting(cleanText) -> cleanText
+                                else -> runCatching {
+                                    val currentBrain = brain
+                                    if (currentBrain != null) {
+                                        withTimeoutOrNull(3000L) {
+                                            withContext(Dispatchers.IO) {
+                                                currentBrain.correctSttErrors(cleanText)
+                                            }
+                                        }
+                                    } else {
+                                        cleanText
                                     }
-                                } else {
-                                    cleanText
-                                }
-                            }.getOrDefault(cleanText).ifBlank { cleanText }
+                                }.getOrNull() ?: cleanText
+                            }.ifBlank { cleanText }
 
-                            Log.i(TAG, "STT final result corrected: '$correctedText'")
+                            val duration = System.currentTimeMillis() - startCorrectionTime
+                            Log.i(TAG, "STT correction took ${duration}ms, result: '$correctedText'")
 
                             if (isListeningForConfirmation) {
                                 onConfirmationResult(correctedText)
@@ -1319,11 +1418,34 @@ class JarvisService : Service() {
                     return@launch
                 }
 
+                if (reply?.requiresBiometric == true) {
+                    Log.i(TAG, "TWO_FACTOR via voice: user must open app for biometric")
+                    val biometricText = "Thao tác này yêu cầu xác thực sinh trắc học trên điện thoại. Vui lòng mở ứng dụng để xác thực."
+                    _isInteractingViaVoice.value = false
+                    _isVoiceMode.value = false
+                    _isWaitingForVoiceConfirm.value = false
+                    awaitingConfirmation = false
+                    _conversationVersion.value += 1
+
+                    try {
+                        val openIntent = Intent(this@JarvisService, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        }
+                        startActivity(openIntent)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to launch MainActivity for biometric authentication: ${e.message}")
+                    }
+
+                    transitionToSpeaking(biometricText)
+                    return@launch
+                }
+
                 if (reply?.requiresConfirmation == true) {
                     val hasMicPermission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                         android.content.pm.PackageManager.PERMISSION_GRANTED
                     pendingVoiceToolName = reply.pendingActionName
                     pendingVoiceAction = reply.pendingArgs
+                    Log.i(TAG, "Pending voice action saved: tool=${pendingVoiceToolName}, hasArgs=${pendingVoiceAction != null}")
                     _isInteractingViaVoice.value = true
                     _isVoiceMode.value = true
                     _isWaitingForVoiceConfirm.value = true
@@ -1410,38 +1532,52 @@ class JarvisService : Service() {
                     isListeningForConfirmation = false
                     _isWaitingForVoiceConfirm.value = false
 
-                    val res = withContext(Dispatchers.IO) {
-                        if (toolName != null) {
+                    if (toolName != null && toolArgs != null) {
+                        val res = withContext(Dispatchers.IO) {
                             toolExecutor?.execute(
                                 name = toolName,
-                                args = toolArgs ?: JSONObject(),
+                                args = toolArgs,
                                 speakerScore = lastSpeakerVerifyScore,
                                 isOwner = isOwnerSessionAuthenticated(),
                                 isSessionApproved = true,
                                 isVoiceInput = true
                             )
-                        } else {
-                            toolExecutor?.executeLatestPendingApproval(
-                                speakerScore = lastSpeakerVerifyScore,
-                                isOwner = isOwnerSessionAuthenticated()
-                            )
                         }
-                    }
-                    _conversationVersion.value += 1
-                    val rawMsg = res?.data?.optString("message").orEmpty().ifBlank { "Đã thực hiện." }
-                    val msg = if (res?.data?.optBoolean("success", false) == true) {
-                        val localBrain = brain as? LocalBrain
-                        if (localBrain != null) {
-                            withContext(Dispatchers.IO) {
-                                localBrain.rephraseToolResult("xác nhận thao tác", rawMsg)
+                        _conversationVersion.value += 1
+
+                        val isSuccess = res?.data?.optBoolean("success", false) == true
+
+                        if (isSuccess && (toolName == "place_call" || toolName == "open_settings")) {
+                            Log.i(TAG, "$toolName succeeded, skipping rephrase + TTS")
+                            transitionToStandby()
+                            return@launch
+                        }
+
+                        val externalUiTools = setOf("set_alarm", "create_event")
+                        if (isSuccess && toolName in externalUiTools) {
+                            Log.i(TAG, "$toolName succeeded. Skipping TTS (external app takes over audio/UI)")
+                            transitionToStandby()
+                            return@launch
+                        }
+
+                        val rawMsg = res?.data?.optString("message").orEmpty().ifBlank { "Đã thực hiện." }
+                        val msg = if (isSuccess) {
+                            val localBrain = brain as? LocalBrain
+                            if (localBrain != null) {
+                                withContext(Dispatchers.IO) {
+                                    localBrain.rephraseToolResult("xác nhận thao tác", rawMsg)
+                                }
+                            } else {
+                                rawMsg
                             }
                         } else {
                             rawMsg
                         }
+                        transitionToSpeaking(msg)
                     } else {
-                        rawMsg
+                        Log.w(TAG, "Pending voice action lost, cannot execute")
+                        transitionToSpeaking("Không tìm thấy thao tác đang chờ, vui lòng thử lại.")
                     }
-                    transitionToSpeaking(msg)
                 }
             }
 
@@ -1482,23 +1618,29 @@ class JarvisService : Service() {
         }
     }
 
+    private var speakingStartedAt = 0L
+    private var isSpeakingProactive = false
+
     /**
      * SPEAKING: Trạng thái phát âm phản hồi (Speaking)
      * Đọc câu trả lời hoặc câu hỏi xin phép phê duyệt bằng tổng hợp giọng nói TTS.
      */
-    private fun transitionToSpeaking(text: String) {
+    private fun transitionToSpeaking(text: String, isProactive: Boolean = false) {
         _isInteractingViaVoice.value = true
         cancelTimeouts()
         bargeInJob?.cancel()
         bargeInJob = null
         _audioLevel.value = 0f
+        speakingStartedAt = System.currentTimeMillis()
+        isSpeakingProactive = isProactive
+
         val cleanText = AndroidTextToSpeech.stripMarkdown(text)
         updateState(JarvisState.Speaking(text = cleanText))
-        Log.i(TAG, "TTS started (chars=${cleanText.length})")
+        Log.i(TAG, "TTS started (chars=${cleanText.length}, isProactive=$isProactive)")
 
         // MỤC 3.5: Kích hoạt Barge-in (Ngắt lời khi người dùng nói to)
         val pipeline = audioPipeline
-        if (pipeline != null && !awaitingConfirmation) {
+        if (pipeline != null && !awaitingConfirmation && !isSpeakingProactive) {
             if (!pipeline.isRunning()) {
                 pipeline.start()
             }
@@ -1506,8 +1648,8 @@ class JarvisService : Service() {
                 pipeline.pcmFlow.collect {
                     if (_state.value is JarvisState.Speaking) {
                         val currentRms = pipeline.currentRms
-                        if (currentRms > 1000.0) {
-                            Log.i(TAG, "Barge-in detected! Stopping TTS.")
+                        if (currentRms > 2500.0 && System.currentTimeMillis() - speakingStartedAt > 1500L) {
+                            Log.i(TAG, "Barge-in detected! Stopping TTS. (rms=$currentRms)")
                             tts?.stop()
                             transitionToStandby()
                         }
@@ -1701,10 +1843,14 @@ class JarvisService : Service() {
 
     @SuppressLint("InlinedApi")
     private fun startForegroundNotification() {
-        val notification = buildNotification(JarvisState.Standby)
         val hasMicPermission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasMicPermission) {
+        if (!hasMicPermission) {
+            Log.w(TAG, "RECORD_AUDIO not granted. Cannot start FGS microphone. Stopping service.")
+            stopSelf()
+            return
+        }
+        val notification = buildNotification(JarvisState.Standby)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 startForeground(
                     NOTIFICATION_ID,
@@ -1712,14 +1858,16 @@ class JarvisService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 )
             } catch (e: Exception) {
-                Log.w("JarvisService", "startForeground với FGS_TYPE_MICROPHONE không thành công (${e.message}), fallback về notification thường", e)
-                startForeground(NOTIFICATION_ID, notification)
+                Log.e(TAG, "startForeground MICROPHONE failed: ${e.message}", e)
+                stopSelf()
             }
         } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                Log.w("JarvisService", "Thiếu quyền RECORD_AUDIO để khởi chạy FGS microphone. Khởi chạy notification thường.")
+            try {
+                startForeground(NOTIFICATION_ID, notification)
+            } catch (e: Exception) {
+                Log.e(TAG, "startForeground failed: ${e.message}", e)
+                stopSelf()
             }
-            startForeground(NOTIFICATION_ID, notification)
         }
     }
 

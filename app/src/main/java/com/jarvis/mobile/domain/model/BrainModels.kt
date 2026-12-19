@@ -50,6 +50,7 @@ data class BrainReply(
     val executedTools: List<String> = emptyList(),
     val isError: Boolean = false,
     val requiresConfirmation: Boolean = false,
+    val requiresBiometric: Boolean = false,
     val pendingActionName: String? = null,
     val pendingArgs: JSONObject? = null
 )

@@ -1,10 +1,16 @@
 package com.jarvis.mobile
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.os.Build
+import android.util.Log
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.jarvis.mobile.core.di.AppContainer
+import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.work.CalendarTriggerWorker
 import com.jarvis.mobile.work.CleanupWorker
 import com.jarvis.mobile.work.DatabaseBackupWorker
@@ -20,10 +26,30 @@ class JarvisApplication : Application() {
         super.onCreate()
         PDFBoxResourceLoader.init(applicationContext)
         container = AppContainer(this)
+        try {
+            SpeakersDatabase.getInstance(this)
+        } catch (e: Exception) {
+            Log.w("JarvisApp", "Speakers DB warm-up failed (will retry lazy): ${e.message}")
+        }
+        createCallNotificationChannel()
         scheduleCleanupWorker()
         scheduleDatabaseBackupWorker()
         scheduleSelfImprovementWorker()
         scheduleCalendarTriggerWorker()
+    }
+
+    private fun createCallNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val name = "J.A.R.V.I.S Call Triggers"
+            val descriptionText = "Thông báo thực hiện cuộc gọi từ J.A.R.V.I.S"
+            val importance = NotificationManager.IMPORTANCE_HIGH
+            val channel = NotificationChannel("jarvis_call_channel", name, importance).apply {
+                description = descriptionText
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            val notificationManager = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
+            notificationManager?.createNotificationChannel(channel)
+        }
     }
 
     @Suppress("DEPRECATION")

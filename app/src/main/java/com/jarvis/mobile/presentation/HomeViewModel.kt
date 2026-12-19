@@ -1,10 +1,12 @@
 package com.jarvis.mobile.presentation
 
+import android.Manifest
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -12,6 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jarvis.mobile.BuildConfig
@@ -47,6 +50,7 @@ import com.jarvis.mobile.domain.model.DeviceHealthStatus
 import com.jarvis.mobile.domain.model.GeminiUsage
 import com.jarvis.mobile.domain.model.HomeActions
 import com.jarvis.mobile.domain.model.HomeUiState
+import com.jarvis.mobile.domain.model.PendingBiometricAction
 import com.jarvis.mobile.domain.model.SessionPreview
 import com.jarvis.mobile.domain.model.ToolLogItem
 import com.jarvis.mobile.domain.model.UserInput
@@ -837,7 +841,19 @@ class HomeViewModel @JvmOverloads constructor(
                         ApprovalItem(it.id, it.toolName, it.details, it.createdAt, it.expiresAt)
                     } ?: emptyList()
 
+                val pendingBioAction = if (reply.requiresBiometric && reply.pendingActionName != null) {
+                    val argsStr = reply.pendingArgs?.toString().orEmpty()
+                    PendingBiometricAction(
+                        toolName = reply.pendingActionName,
+                        argsJson = argsStr,
+                        description = replyText,
+                        rawArgs = reply.pendingArgs,
+                        message = replyText
+                    )
+                } else null
+
                 val targetState = when {
+                    reply.requiresBiometric -> JarvisState.WaitingApproval(reply.pendingActionName.orEmpty(), replyText)
                     reply.requiresConfirmation -> JarvisState.WaitingApproval(reply.pendingActionName.orEmpty(), replyText)
                     reply.isError && (replyText.contains("kết nối") || replyText.contains("Offline") || replyText.contains("mạng")) -> JarvisState.Offline
                     reply.isError -> JarvisState.Error(replyText)
@@ -855,6 +871,7 @@ class HomeViewModel @JvmOverloads constructor(
                         memories = updatedMemories,
                         usage = updatedUsage,
                         pendingApprovals = visiblePendingApprovals(),
+                        pendingBiometricAction = pendingBioAction,
                         isInteractingViaVoice = isVoiceInteractionActive(),
                         isVoiceMode = effectiveVoiceMode()
                     )
@@ -897,6 +914,11 @@ class HomeViewModel @JvmOverloads constructor(
         _ui.value = _ui.value.copy(wake = settings)
         viewModelScope.launch {
             settingsRepo?.saveWakeSettings(settings)
+            val hasMic = ContextCompat.checkSelfPermission(getApplication(), Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic && settings.enabled) {
+                Log.w(TAG, "RECORD_AUDIO not granted. Cannot start JarvisService in onWakeChange.")
+                return@launch
+            }
             val intent = Intent(getApplication(), JarvisService::class.java).apply {
                 action = if (settings.enabled) JarvisService.ACTION_START else JarvisService.ACTION_STOP
             }
@@ -998,6 +1020,93 @@ class HomeViewModel @JvmOverloads constructor(
 
     override fun onRefreshHealthConnectStatus() {
         refreshHealthConnectStatus()
+    }
+
+    override fun onBiometricAuthResult(success: Boolean) {
+        if (success) {
+            onBiometricSuccess()
+        } else {
+            onBiometricCancel()
+        }
+    }
+
+    override fun onBiometricSuccess() {
+        val action = _ui.value.pendingBiometricAction ?: return
+        viewModelScope.launch(ioDispatcher) {
+            _ui.value = _ui.value.copy(pendingBiometricAction = null)
+            val isOwner = isOwnerSessionAuthenticated()
+            _isOwner.value = isOwner
+            val targetArgs = action.rawArgs ?: try { JSONObject(action.argsJson) } catch (_: Exception) { JSONObject() }
+            val result = toolExecutor.executeAfterBiometric(
+                name = action.toolName,
+                args = targetArgs,
+                isOwner = isOwner
+            )
+            val resultMsg = result.data.optString("message", result.data.optString("answer", "Đã xác thực sinh trắc học và thực thi thành công."))
+            chatRepo?.addMessageOrQuickCall(
+                question = action.message,
+                answer = resultMsg,
+                isForeground = true
+            )
+            val updatedMessages = chatRepo?.getActiveSessionMessages() ?: emptyList()
+            val updatedSessions = chatRepo?.getAllSessions(_ui.value.searchQuery) ?: emptyList()
+            withContext(mainDispatcher) {
+                _ui.value = _ui.value.copy(
+                    state = JarvisState.Standby,
+                    messages = updatedMessages,
+                    sessions = updatedSessions
+                )
+            }
+            loadInitialData()
+        }
+    }
+
+    override fun onBiometricCancel() {
+        val action = _ui.value.pendingBiometricAction
+        viewModelScope.launch(ioDispatcher) {
+            _ui.value = _ui.value.copy(pendingBiometricAction = null)
+            val msg = "Đã hủy thao tác do không xác thực được sinh trắc học."
+            if (action != null) {
+                chatRepo?.addMessageOrQuickCall(
+                    question = action.message,
+                    answer = msg,
+                    isForeground = true
+                )
+            }
+            val updatedMessages = chatRepo?.getActiveSessionMessages() ?: emptyList()
+            val updatedSessions = chatRepo?.getAllSessions(_ui.value.searchQuery) ?: emptyList()
+            withContext(mainDispatcher) {
+                _ui.value = _ui.value.copy(
+                    state = JarvisState.Standby,
+                    messages = updatedMessages,
+                    sessions = updatedSessions
+                )
+            }
+        }
+    }
+
+    override fun onBiometricNotSupported() {
+        val action = _ui.value.pendingBiometricAction
+        viewModelScope.launch(ioDispatcher) {
+            _ui.value = _ui.value.copy(pendingBiometricAction = null)
+            val msg = "Thiết bị chưa cài khóa màn hình/sinh trắc học. Vui lòng thiết lập trong Cài đặt Android."
+            if (action != null) {
+                chatRepo?.addMessageOrQuickCall(
+                    question = action.message,
+                    answer = msg,
+                    isForeground = true
+                )
+            }
+            val updatedMessages = chatRepo?.getActiveSessionMessages() ?: emptyList()
+            val updatedSessions = chatRepo?.getAllSessions(_ui.value.searchQuery) ?: emptyList()
+            withContext(mainDispatcher) {
+                _ui.value = _ui.value.copy(
+                    state = JarvisState.Standby,
+                    messages = updatedMessages,
+                    sessions = updatedSessions
+                )
+            }
+        }
     }
 
     override fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {

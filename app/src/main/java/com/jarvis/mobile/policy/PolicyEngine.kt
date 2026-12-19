@@ -11,6 +11,7 @@ enum class RiskLevel(val code: Int) {
 enum class Decision {
     ALLOW,
     CONFIRM_REQUIRED,
+    TWO_FACTOR,
     DENY
 }
 
@@ -67,7 +68,11 @@ class PolicyEngine {
             "place_call" to RiskLevel.LEVEL_2_SENSITIVE,
             "create_event" to RiskLevel.LEVEL_2_SENSITIVE,
             "delete_calendar_event" to RiskLevel.LEVEL_2_SENSITIVE,
-            "read_health_summary" to RiskLevel.LEVEL_2_SENSITIVE
+            "read_health_summary" to RiskLevel.LEVEL_2_SENSITIVE,
+            "wipe_data" to RiskLevel.LEVEL_3_HIGH,
+            "delete_all_memories" to RiskLevel.LEVEL_3_HIGH,
+            "export_master_key" to RiskLevel.LEVEL_3_HIGH,
+            "test_biometric_action" to RiskLevel.LEVEL_3_HIGH
         )
 
         private val PERSONAL_DATA_TOOLS = setOf(
@@ -80,7 +85,10 @@ class PolicyEngine {
             "remember",
             "forget_memory",
             "delete_todo",
-            "read_health_summary"
+            "read_health_summary",
+            "wipe_data",
+            "delete_all_memories",
+            "test_biometric_action"
         )
     }
 
@@ -128,7 +136,14 @@ class PolicyEngine {
                 }
             }
 
-            RiskLevel.LEVEL_3_HIGH,
+            RiskLevel.LEVEL_3_HIGH -> {
+                if (isPinVerified) {
+                    Decision.ALLOW
+                } else {
+                    Decision.TWO_FACTOR
+                }
+            }
+
             RiskLevel.LEVEL_4_BLOCKED -> Decision.DENY
         }
     }

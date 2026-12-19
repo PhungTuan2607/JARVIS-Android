@@ -1,22 +1,32 @@
 package com.jarvis.mobile.tools
 
 import android.Manifest
+import android.R
 import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import android.hardware.camera2.CameraManager
 import android.location.Geocoder
 import android.location.LocationManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
+import android.provider.Settings
+import android.telecom.TelecomManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
@@ -99,6 +109,9 @@ class ToolExecutor(
 
     companion object {
         private val AUTOMATION_TIME_REGEX = Regex("^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$")
+        private const val CALL_CHANNEL_ID = "jarvis_call_channel"
+        private const val CALL_NOTIFICATION_ID_BASE = 3000
+        private const val TAG = "ToolExecutor"
     }
 
     data class Todo(
@@ -218,6 +231,23 @@ class ToolExecutor(
         pendingSessionConfirmations.clear()
     }
 
+    suspend fun executeAfterBiometric(
+        name: String,
+        args: JSONObject,
+        speakerScore: Float = 1.0f,
+        isOwner: Boolean = true
+    ): ToolResult {
+        return execute(
+            name = name,
+            args = args,
+            speakerScore = speakerScore,
+            isOwner = isOwner,
+            isSessionApproved = true,
+            isVoiceInput = false,
+            isBiometricVerified = true
+        )
+    }
+
     /**
      * Thực thi một công cụ (Tool) theo tên và các tham số truyền vào.
      * 
@@ -237,7 +267,8 @@ class ToolExecutor(
         speakerScore: Float = 1.0f,
         isOwner: Boolean = false,
         isSessionApproved: Boolean = false,
-        isVoiceInput: Boolean = false
+        isVoiceInput: Boolean = false,
+        isBiometricVerified: Boolean = false
     ): ToolResult {
         currentExecutionIsOwner = isOwner
         val keyArg = args.optString("key").trim()
@@ -258,7 +289,7 @@ class ToolExecutor(
             toolName = name,
             similarityScore = speakerScore,
             isOwner = isOwner,
-            isPinVerified = false,
+            isPinVerified = isBiometricVerified,
             isConfirmedArg = isConfirmedArg,
             hasSessionConfirmation = hasSessionConfirm
         )
@@ -270,6 +301,22 @@ class ToolExecutor(
             logAction(name, args.toString(), riskCode, "DENY", err.data.toString())
             return err
         }
+        if (decision == Decision.TWO_FACTOR) {
+            val details = args.toString()
+            val promptMsg = "Thao tác mức độ rủi ro cao '$name' yêu cầu xác thực sinh trắc học (vân tay/khuôn mặt hoặc mã PIN) từ chủ nhân."
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", false)
+                    .put("requires_confirmation", true)
+                    .put("requires_biometric", true)
+                    .put("toolName", name)
+                    .put("args", args)
+                    .put("message", promptMsg)
+            )
+            logAction(name, details, riskCode, "TWO_FACTOR_REQUIRED", res.data.toString())
+            return res
+        }
+
 
         if (name == "create_workflow_graph") {
             validateWorkflowGraphArgs(args)?.let { err ->
@@ -307,22 +354,28 @@ class ToolExecutor(
             val expiresAt = System.currentTimeMillis() + (10 * 60 * 1000L)
             val sourceVal = if (isVoiceInput) "voice" else "text"
 
-            val existing = withContext(ioDispatcher) {
-                db?.approvalDao()?.getPendingActive()?.any { it.toolName == name && it.details == details } ?: false
-            }
-
-            if (!existing) {
-                withContext(ioDispatcher) {
-                    db?.approvalDao()?.insert(
-                        ApprovalEntity(
-                            toolName = name,
-                            details = details,
-                            expiresAt = expiresAt,
-                            status = "PENDING",
-                            source = sourceVal
-                        )
-                    )
+            // CHỈ lưu DB khi KHÔNG phải voice input
+            if (!isVoiceInput) {
+                Log.i("ToolExecutor", "CONFIRM_REQUIRED via text: inserting ApprovalEntity for UI popup")
+                val existing = withContext(ioDispatcher) {
+                    db?.approvalDao()?.getPendingActive()?.any { it.toolName == name && it.details == details } ?: false
                 }
+
+                if (!existing) {
+                    withContext(ioDispatcher) {
+                        db?.approvalDao()?.insert(
+                            ApprovalEntity(
+                                toolName = name,
+                                details = details,
+                                expiresAt = expiresAt,
+                                status = "PENDING",
+                                source = sourceVal
+                            )
+                        )
+                    }
+                }
+            } else {
+                Log.i("ToolExecutor", "CONFIRM_REQUIRED via voice: skipping DB insert (prevent popup)")
             }
 
             val parsedGraphForPrompt = if (name == "create_workflow_graph") {
@@ -413,6 +466,58 @@ class ToolExecutor(
             "read_notifications" -> {
                 val res = executeReadNotifications()
                 logAction("read_notifications", "", riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
+                res
+            }
+
+            "test_biometric_action" -> {
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("message", "Test biometric action executed")
+                )
+                logAction("test_biometric_action", "", riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
+            "delete_all_memories" -> {
+                val count = withContext(ioDispatcher) {
+                    val current = db?.memoryDao()?.getAll()?.size ?: 0
+                    db?.memoryDao()?.deleteAll()
+                    current
+                }
+                val msg = "Đã xóa toàn bộ $count mục trí nhớ của hệ thống."
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("deletedCount", count)
+                        .put("message", msg)
+                )
+                logAction("delete_all_memories", "", riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
+            "wipe_data" -> {
+                withContext(ioDispatcher) {
+                    db?.clearAllTables()
+                }
+                val msg = "Đã xóa toàn bộ dữ liệu ứng dụng."
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("message", msg)
+                )
+                logAction("wipe_data", "", riskCode, "ALLOWED", res.data.toString())
+                res
+            }
+
+            "export_master_key" -> {
+                val msg = "Khóa chính MASTER_KEY: [REDACTED_SECURE_KEY]"
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("message", msg)
+                )
+                logAction("export_master_key", "", riskCode, "ALLOWED", res.data.toString())
                 res
             }
 
@@ -1939,6 +2044,8 @@ class ToolExecutor(
         return res
     }
 
+
+
     private suspend fun placeCall(phoneNumber: String, riskCode: Int): ToolResult {
         val ctx = context
         if (ctx == null) {
@@ -1957,16 +2064,118 @@ class ToolExecutor(
             return err
         }
 
+        // Try TelecomManager.placeCall first
+        try {
+            val tm = ctx.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            if (tm != null) {
+                tm.placeCall(Uri.parse("tel:$phoneNumber"), Bundle())
+                Log.i(TAG, "placeCall via TelecomManager succeeded for $phoneNumber")
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("phoneNumber", phoneNumber)
+                        .put("via_telecom_manager", true)
+                        .put("message", "Đang thực hiện cuộc gọi tới $phoneNumber.")
+                )
+                logAction("place_call", phoneNumber, riskCode, "ALLOWED", res.data.toString())
+                return res
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "TelecomManager.placeCall failed, falling back to FSI notification: ${e.message}")
+        }
+
         return try {
-            val intent = Intent(Intent.ACTION_CALL).apply {
+            val callIntent = Intent(Intent.ACTION_CALL).apply {
                 data = Uri.parse("tel:$phoneNumber")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            ctx.startActivity(intent)
+            val pendingIntent = PendingIntent.getActivity(
+                ctx,
+                phoneNumber.hashCode(),
+                callIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    CALL_CHANNEL_ID,
+                    "J.A.R.V.I.S Call Triggers",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Thông báo thực hiện cuộc gọi từ J.A.R.V.I.S"
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                nm?.createNotificationChannel(channel)
+            }
+
+            val canUseFsi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                nm?.canUseFullScreenIntent() == true
+            } else {
+                true
+            }
+
+            if (!canUseFsi) {
+                Log.w(TAG, "canUseFullScreenIntent() is false. FULL_SCREEN_INTENT permission denied on Android 14+.")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val defaultChannel = NotificationChannel(
+                        "jarvis_default_channel",
+                        "Hệ thống J.A.R.V.I.S",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    )
+                    nm?.createNotificationChannel(defaultChannel)
+                }
+
+                val guideIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                        data = Uri.parse("package:${ctx.packageName}")
+                    }
+                } else {
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:${ctx.packageName}")
+                    }
+                }
+                val guidePendingIntent = PendingIntent.getActivity(
+                    ctx,
+                    1001,
+                    guideIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+
+                val guideBuilder = NotificationCompat.Builder(ctx, "jarvis_default_channel")
+                    .setSmallIcon(R.drawable.ic_menu_call)
+                    .setContentTitle("Yêu cầu quyền màn hình khóa")
+                    .setContentText("Cấp quyền Full-screen Intent để JARVIS tự mở màn hình gọi")
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setContentIntent(guidePendingIntent)
+                    .setAutoCancel(true)
+
+                nm?.notify(3001, guideBuilder.build())
+            }
+
+            val builder = NotificationCompat.Builder(ctx, CALL_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_menu_call)
+                .setContentTitle("Cuộc gọi đến")
+                .setContentText("Đang thực hiện cuộc gọi tới $phoneNumber")
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+
+            if (canUseFsi) {
+                builder.setFullScreenIntent(pendingIntent, true)
+            }
+
+            val notifId = CALL_NOTIFICATION_ID_BASE + (phoneNumber.hashCode() and 0x0FFF)
+            NotificationManagerCompat.from(ctx).notify(notifId, builder.build())
+            Log.i(TAG, "placeCall: posted full-screen notification (canUseFsi=$canUseFsi)")
+
             val res = ToolResult(
                 JSONObject()
                     .put("success", true)
                     .put("phoneNumber", phoneNumber)
+                    .put("via_full_screen_intent", true)
                     .put("message", "Đang thực hiện cuộc gọi tới $phoneNumber.")
             )
             logAction("place_call", phoneNumber, riskCode, "ALLOWED", res.data.toString())

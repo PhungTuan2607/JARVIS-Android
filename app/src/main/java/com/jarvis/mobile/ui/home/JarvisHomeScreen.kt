@@ -1,7 +1,13 @@
 package com.jarvis.mobile.ui.home
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import org.json.JSONObject
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
+import androidx.fragment.app.FragmentActivity
+import com.jarvis.mobile.core.security.BiometricPromptHelper
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -106,6 +112,15 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.time.Duration.Companion.milliseconds
 
+fun Context.findActivity(): Activity? {
+    var ctx = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
+
 /** 5 nút vệ tinh của menu vòng, theo thứ tự từ đỉnh, chiều kim đồng hồ. */
 enum class HomePanel { Wake, NewChat, Log, Voice, Keyboard }
 
@@ -147,6 +162,7 @@ fun JarvisHomeScreen(
     val orbState = ui.state.toOrbState()
     val tint by animateColorAsState(stateColor(orbState), tween(400), label = "stateTint")
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val density = LocalDensity.current
 
     // ---------- Cảnh mở app ----------
@@ -597,6 +613,31 @@ fun JarvisHomeScreen(
             Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { skipIntro() })
         }
 
+        val pendingBioAction = ui.pendingBiometricAction
+        if (pendingBioAction != null) {
+            LaunchedEffect(pendingBioAction) {
+                val activity = context.findActivity() as? FragmentActivity
+                if (activity == null) {
+                    actions.onBiometricAuthResult(false)
+                    return@LaunchedEffect
+                }
+                val helper = BiometricPromptHelper(activity)
+                if (!helper.canAuthenticate()) {
+                    actions.onBiometricNotSupported()
+                    return@LaunchedEffect
+                }
+                val desc = pendingBioAction.description.ifBlank {
+                    formatApprovalMessage(pendingBioAction.toolName, pendingBioAction.argsJson)
+                }
+                val ok = helper.authenticate(
+                    title = "Xác thực chủ nhân",
+                    subtitle = desc,
+                    description = "Vui lòng xác thực vân tay/khuôn mặt/PIN để tiếp tục."
+                )
+                actions.onBiometricAuthResult(ok)
+            }
+        }
+
         val approval = ui.pendingApprovals.firstOrNull { it.id !in dismissedApprovalIds }
         if (approval != null && !ui.isInteractingViaVoice && !ui.isVoiceMode && !ui.isWaitingForVoiceConfirm && ui.state !is JarvisState.WaitingApproval) {
             AlertDialog(
@@ -632,6 +673,14 @@ internal fun formatApprovalMessage(toolName: String, jsonPayload: String): Strin
         null
     }
     return when (toolName) {
+        "forget_memory" -> {
+            val key = json?.optString("key", "").orEmpty().trim()
+            if (key.isNotBlank()) "Xóa mục trí nhớ '$key'" else "Xóa mục trí nhớ"
+        }
+        "delete_all_memories" -> "Xóa toàn bộ trí nhớ"
+        "wipe_data" -> "Xóa toàn bộ dữ liệu ứng dụng (KHÔNG THỂ HOÀN TÁC)"
+        "export_master_key" -> "Xuất khóa chính (dữ liệu nhạy cảm)"
+        "test_biometric_action" -> "Thử nghiệm sinh trắc học (test)"
         "create_automation", "create_workflow" -> {
             val name = json?.optString("name", "")
                 ?.ifBlank { json.optString("title", "") }
