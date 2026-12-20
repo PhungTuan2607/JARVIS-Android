@@ -22,18 +22,24 @@ class BluetoothAudioRouter(context: Context) {
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    @Volatile
-    private var scoStarted = false
-
-    @Volatile
-    private var communicationDeviceSet = false
+    /**
+     * Activates phone-call style Bluetooth SCO communication routing.
+     * ONLY used for real phone calls (placeCall).
+     */
+    fun routeForCall() {
+        activateScoOrCommunicationDevice("placeCall")
+    }
 
     /**
-     * Activates phone-call style Bluetooth SCO communication routing for both Mic input and Audio output.
+     * Activates Bluetooth SCO audio routing specifically during voice input (STT Listening phase).
+     * Ensures the Bluetooth headset microphone is used for input instead of the phone mic.
      */
-    fun startBluetoothRouting() {
+    fun routeForVoiceInput() {
+        activateScoOrCommunicationDevice("routeForVoiceInput")
+    }
+
+    private fun activateScoOrCommunicationDevice(reason: String) {
         try {
-            // Set audio mode to MODE_IN_COMMUNICATION (telephony/VoIP call mode)
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -47,30 +53,41 @@ class BluetoothAudioRouter(context: Context) {
 
                 if (headsetDevice != null) {
                     val success = audioManager.setCommunicationDevice(headsetDevice)
-                    communicationDeviceSet = success
-                    Log.i(TAG, "Telephony voice call routing enabled via setCommunicationDevice (${headsetDevice.productName}, type=${headsetDevice.type}) success=$success")
+                    Log.i(TAG, "$reason: setCommunicationDevice (${headsetDevice.productName}, type=${headsetDevice.type}) success=$success")
                 } else {
-                    Log.d(TAG, "No Bluetooth SCO/BLE or Wired headset found in availableCommunicationDevices, using MODE_IN_COMMUNICATION fallback")
+                    Log.d(TAG, "$reason: No Bluetooth SCO/BLE/wired headset found in availableCommunicationDevices")
                 }
             } else {
                 @Suppress("DEPRECATION")
                 if (audioManager.isBluetoothScoAvailableOffCall) {
                     audioManager.startBluetoothSco()
                     audioManager.isBluetoothScoOn = true
-                    scoStarted = true
-                    Log.i(TAG, "Bluetooth SCO started in MODE_IN_COMMUNICATION (API < 31)")
+                    Log.i(TAG, "$reason: Bluetooth SCO started (API < 31)")
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to start phone-call bluetooth audio routing: ${e.message}")
+            Log.w(TAG, "$reason: Failed to activate SCO/communication device: ${e.message}")
         }
     }
 
     /**
-     * Legacy method alias for backward compatibility.
+     * Returns true if Bluetooth SCO (or BLE headset communication device on API 31+) is currently active.
      */
-    fun routeToBluetoothIfAvailable() {
-        startBluetoothRouting()
+    fun isScoActuallyActive(): Boolean {
+        return try {
+            @Suppress("DEPRECATION")
+            val legacyScoOn = audioManager.isBluetoothScoOn
+            val commType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.communicationDevice?.type
+            } else {
+                null
+            }
+            legacyScoOn ||
+                commType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                commType == AudioDeviceInfo.TYPE_BLE_HEADSET
+        } catch (e: Exception) {
+            false
+        }
     }
 
     /**
@@ -79,20 +96,15 @@ class BluetoothAudioRouter(context: Context) {
     fun restoreNormalRouting() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (communicationDeviceSet) {
-                    audioManager.clearCommunicationDevice()
-                    communicationDeviceSet = false
-                    Log.i(TAG, "Communication device cleared")
-                }
+                audioManager.clearCommunicationDevice()
+                Log.i(TAG, "Communication device cleared")
             }
-            if (scoStarted) {
-                @Suppress("DEPRECATION")
-                audioManager.isBluetoothScoOn = false
-                @Suppress("DEPRECATION")
-                audioManager.stopBluetoothSco()
-                scoStarted = false
-                Log.i(TAG, "Bluetooth SCO stopped")
-            }
+            @Suppress("DEPRECATION")
+            audioManager.isBluetoothScoOn = false
+            @Suppress("DEPRECATION")
+            audioManager.stopBluetoothSco()
+            Log.i(TAG, "Bluetooth SCO stopped")
+
             audioManager.mode = AudioManager.MODE_NORMAL
         } catch (e: Exception) {
             Log.w(TAG, "Failed to restore normal audio routing: ${e.message}")

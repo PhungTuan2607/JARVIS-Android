@@ -75,6 +75,8 @@ import com.jarvis.mobile.domain.search.KnowledgeBaseManager
 import com.jarvis.mobile.domain.search.SearchOrchestrator
 import com.jarvis.mobile.domain.task.TaskManager
 import com.jarvis.mobile.service.JarvisNotificationListener
+import com.jarvis.mobile.voice.audio.AudioRouteManager
+import com.jarvis.mobile.voice.audio.AudioRouteState
 import com.jarvis.mobile.work.WorkflowScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -2062,6 +2064,14 @@ class ToolExecutor(
             val err = errorResult("Chưa được cấp quyền gọi điện (CALL_PHONE). Vui lòng cấp quyền cho ứng dụng.")
             logAction("place_call", phoneNumber, riskCode, "ERROR", err.data.toString())
             return err
+        }
+
+        // Route Bluetooth SCO audio for telephony call if headset connected
+        try {
+            AudioRouteManager.getInstance(ctx).applyForState(AudioRouteState.CALL)
+            Log.i(TAG, "placeCall: AudioRouteManager.applyForState(CALL)")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to set bluetooth communication device for call: ${e.message}")
         }
 
         // Try TelecomManager.placeCall first

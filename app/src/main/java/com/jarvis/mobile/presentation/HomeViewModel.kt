@@ -62,7 +62,10 @@ import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.domain.system.SystemHealthMonitor
 import com.jarvis.mobile.engine.ProactiveEventEngine
 import com.jarvis.mobile.tools.ToolExecutor
+import android.media.AudioAttributes
+import android.media.AudioManager
 import com.jarvis.mobile.voice.VoiceManager
+import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.model.VoiceState
 import com.jarvis.mobile.voice.model.VoiceStatus
 import com.jarvis.mobile.voice.service.JarvisService
@@ -468,6 +471,12 @@ class HomeViewModel @JvmOverloads constructor(
         lastLatencyMs = lastLatencyMs
     )
 
+    private val audioFocusManager: AudioFocusManager? by lazy {
+        runCatching { AudioFocusManager.getInstance(getApplication<Application>().applicationContext) }.getOrNull()
+    }
+    @Volatile
+    private var localTtsFocusRequested = false
+
     private fun createVoiceController(application: Application): JarvisVoiceController {
         val manager = VoiceManager(
             stt = AndroidSpeechToText(application.applicationContext),
@@ -480,10 +489,24 @@ class HomeViewModel @JvmOverloads constructor(
             override fun initialize() { manager.initialize() }
             override fun startListening() { manager.startListening() }
             override fun stopListening() { manager.stopListening() }
-            override fun speak(text: String) { manager.speak(text) }
+            override fun speak(text: String) {
+                if (text.isNotBlank()) {
+                    localTtsFocusRequested = audioFocusManager?.requestFocus(
+                        usage = AudioAttributes.USAGE_MEDIA,
+                        focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                    ) == true
+                }
+                manager.speak(text)
+            }
             override fun setVoiceProfile(speed: Float, pitch: Float) { manager.setVoiceProfile(speed, pitch) }
             override fun setVolume(volume: Float) { manager.setVolume(volume) }
-            override fun release() { manager.release() }
+            override fun release() {
+                if (localTtsFocusRequested) {
+                    localTtsFocusRequested = false
+                    audioFocusManager?.abandonFocus()
+                }
+                manager.release()
+            }
         }
     }
 
@@ -557,6 +580,10 @@ class HomeViewModel @JvmOverloads constructor(
                 isLocalVoiceInteraction = true
             }
             VoiceStatus.IDLE, VoiceStatus.ERROR -> {
+                if (localTtsFocusRequested) {
+                    localTtsFocusRequested = false
+                    audioFocusManager?.abandonFocus()
+                }
                 if (_ui.value.state !is JarvisState.Thinking && _ui.value.state !is JarvisState.WaitingApproval) {
                     isLocalVoiceInteraction = false
                 }

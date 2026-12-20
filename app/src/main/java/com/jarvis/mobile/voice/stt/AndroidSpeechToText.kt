@@ -12,14 +12,15 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import com.jarvis.mobile.data.local.JarvisDatabase
-import com.jarvis.mobile.voice.audio.BluetoothAudioRouter
+import com.jarvis.mobile.voice.audio.AudioRouteManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class AndroidSpeechToText(
-    context: Context
+    context: Context,
+    private val audioRouteManager: AudioRouteManager = AudioRouteManager.getInstance(context.applicationContext)
 ) : SttEngine {
 
     companion object {
@@ -43,14 +44,13 @@ class AndroidSpeechToText(
         }
 
         try {
-            // Đảm bảo định tuyến audio qua tai nghe Bluetooth (SCO/VoIP mode) nếu đang kết nối
-            BluetoothAudioRouter(appContext).startBluetoothRouting()
 
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
                 recognizer?.setRecognitionListener(recognitionListener)
             }
 
+            val audioSource = audioRouteManager.getAudioSourceForRecording()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -65,13 +65,16 @@ class AndroidSpeechToText(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     putExtra(
                         RecognizerIntent.EXTRA_AUDIO_SOURCE,
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION
+                        audioSource
                     )
                 }
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             }
 
-            Log.i(TAG, "STT start: SpeechRecognizer starting with language=vi-VN")
+            Log.i(
+                TAG,
+                "STT audioSource=${if (audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) "VOICE_COMMUNICATION" else "VOICE_RECOGNITION"}"
+            )
             recognizer?.startListening(intent)
 
         } catch (e: SecurityException) {

@@ -67,7 +67,8 @@ import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.audio.AudioPipeline
-import com.jarvis.mobile.voice.audio.BluetoothAudioRouter
+import com.jarvis.mobile.voice.audio.AudioRouteManager
+import com.jarvis.mobile.voice.audio.AudioRouteState
 import com.jarvis.mobile.voice.audio.SilentAudioKeeper
 import com.jarvis.mobile.voice.live.GeminiLiveEngine
 import org.json.JSONObject
@@ -454,7 +455,7 @@ class JarvisService : Service() {
     private val scope = CoroutineScope(Dispatchers.Main + Job())
 
     private var audioPipeline: AudioPipeline? = null
-    private var bluetoothAudioRouter: BluetoothAudioRouter? = null
+    private var audioRouteManager: AudioRouteManager? = null
     private var detector: WakeWordDetector? = null
     private var clapDetector: ClapDetector? = null
     private var sttEngine: SttEngine? = null
@@ -471,6 +472,7 @@ class JarvisService : Service() {
     private var thinkingTimeoutRunnable: Runnable? = null
     private var thinkingJob: Job? = null
     private var bargeInJob: Job? = null
+    private var listeningSetupJob: Job? = null
     private var currentThinkingRequestId = 0L
     private val sessionHistory = mutableListOf<ChatMessage>()
     private var lastInteractionTimeMs = 0L
@@ -534,17 +536,17 @@ class JarvisService : Service() {
             Log.w(TAG, "Failed to register powerConnectionReceiver dynamically: ${e.message}")
         }
 
-        bluetoothAudioRouter = BluetoothAudioRouter(this)
+        audioRouteManager = AudioRouteManager.getInstance(this)
 
         val btReceiver = BluetoothReceiver(
             onBluetoothConnected = {
-                Log.i(TAG, "BLUETOOTH_CONNECTED: routing audio to headset")
-                bluetoothAudioRouter?.startBluetoothRouting()
+                Log.i(TAG, "BLUETOOTH_CONNECTED: applying STANDBY audio route")
+                audioRouteManager?.applyForState(AudioRouteState.STANDBY)
                 sttEngine?.resetRecognizer()
             },
             onBluetoothDisconnected = {
-                Log.i(TAG, "BLUETOOTH_DISCONNECTED: restoring normal audio routing")
-                bluetoothAudioRouter?.restoreNormalRouting()
+                Log.i(TAG, "BLUETOOTH_DISCONNECTED: restoring STANDBY audio route")
+                audioRouteManager?.applyForState(AudioRouteState.STANDBY)
                 sttEngine?.resetRecognizer()
                 audioFocusManager?.abandonFocus()
             }
@@ -626,7 +628,7 @@ class JarvisService : Service() {
             }
         }
 
-        audioFocusManager = AudioFocusManager(this)
+        audioFocusManager = AudioFocusManager.getInstance(this)
 
         silentKeeper = SilentAudioKeeper()
         silentKeeper?.start()
@@ -731,6 +733,7 @@ class JarvisService : Service() {
 
             override fun onSpeechCompleted() {
                 Log.d(TAG, "TTS speech completed. Tail delay ($TTS_AUDIO_TAIL_DELAY_MS ms)")
+                Log.i(TAG, "TTS done: scoActive=${audioRouteManager?.isScoActive()}, route=${audioRouteManager?.currentState()}")
                 activeErrorSpeech = false
                 _audioLevel.value = 0f
                 if (awaitingConfirmation) {
@@ -983,9 +986,11 @@ class JarvisService : Service() {
         }
         bargeInJob?.cancel()
         bargeInJob = null
+        listeningSetupJob?.cancel()
         cancelTimeouts()
         activeErrorSpeech = false
         _audioLevel.value = 0f
+        audioRouteManager?.applyForState(AudioRouteState.STANDBY)
         audioFocusManager?.abandonFocus()
         tts?.stop()
         sttEngine?.stopListening()
@@ -1010,7 +1015,6 @@ class JarvisService : Service() {
             if (!_wakeWordOn.value && !isLiveModeEnabled) {
                 updateState(JarvisState.Muted)
             } else {
-                bluetoothAudioRouter?.startBluetoothRouting()
                 if (!pipeline.isRunning()) {
                     pipeline.start()
                 }
@@ -1109,6 +1113,8 @@ class JarvisService : Service() {
 
         if (_state.value !is JarvisState.Standby) return
 
+        listeningSetupJob?.cancel()
+        audioRouteManager?.applyForState(AudioRouteState.STANDBY)
         _isVoiceMode.value = true
         detector?.stopListening()
         clapDetector?.stopListening()
@@ -1150,6 +1156,7 @@ class JarvisService : Service() {
      */
     private fun transitionToListening(startTimestampMs: Long) {
         cancelTimeouts()
+        listeningSetupJob?.cancel()
 
         // 1. Nhả AudioPipeline và WakeWord Detectors để giải phóng phần cứng Mic cho SpeechRecognizer
         try {
@@ -1185,8 +1192,24 @@ class JarvisService : Service() {
         }
         mainHandler.postDelayed(listeningTimeoutRunnable!!, timeoutMs)
 
-        // Delay 500ms cho hệ thống Android AudioFlinger nhả hoàn toàn phần cứng Mic trước khi SpeechRecognizer kích hoạt
-        mainHandler.postDelayed({
+        listeningSetupJob = scope.launch {
+            val routeManager = audioRouteManager ?: AudioRouteManager.getInstance(this@JarvisService).also {
+                audioRouteManager = it
+            }
+            val routeState = routeManager.resolveListeningState()
+            routeManager.applyForState(routeState)
+            val scoReady = if (routeState == AudioRouteState.LISTENING_BT) {
+                val ok = routeManager.awaitScoReady(1200L)
+                Log.i(TAG, "SCO ready after await: $ok")
+                ok
+            } else {
+                true
+            }
+
+            if (!scoReady && routeState == AudioRouteState.LISTENING_BT) {
+                Log.w(TAG, "SCO not ready in 1200ms. Proceeding with PhoneMic (graceful degradation).")
+            }
+
             if (_state.value is JarvisState.Listening) {
                 if (audioPipeline != null) {
                     Log.w(TAG, "audioPipeline was still non-null before STT start (isRunning=${audioPipeline?.isRunning()}); stopping and releasing.")
@@ -1198,7 +1221,6 @@ class JarvisService : Service() {
                 } else {
                     Log.i(TAG, "AudioPipeline confirmed stopped and released before sttEngine.startListening()")
                 }
-                bluetoothAudioRouter?.startBluetoothRouting()
                 val pipeline = AudioPipeline()
                 sttEngine?.startListening(pipeline, startTimestampMs, object : SttEngine.Listener {
                     override fun onReady() {
@@ -1289,7 +1311,7 @@ class JarvisService : Service() {
                     }
                 })
             }
-        }, 500L)
+        }
     }
 
     private fun getActiveSessionHistory(): List<ChatMessage> {
@@ -1322,7 +1344,9 @@ class JarvisService : Service() {
      */
     private fun transitionToThinking(prompt: String) {
         thinkingJob?.cancel()
+        listeningSetupJob?.cancel()
         cancelTimeouts()
+        audioRouteManager?.applyForState(AudioRouteState.THINKING)
         _audioLevel.value = 0f
         try {
             audioPipeline?.stop()
@@ -1628,11 +1652,16 @@ class JarvisService : Service() {
     private fun transitionToSpeaking(text: String, isProactive: Boolean = false) {
         _isInteractingViaVoice.value = true
         cancelTimeouts()
+        listeningSetupJob?.cancel()
         bargeInJob?.cancel()
         bargeInJob = null
         _audioLevel.value = 0f
         speakingStartedAt = System.currentTimeMillis()
         isSpeakingProactive = isProactive
+
+        audioFocusManager?.requestFocus()
+        audioRouteManager?.applyForState(AudioRouteState.SPEAKING)
+        Log.i(TAG, "TTS start: scoActive=${audioRouteManager?.isScoActive()}, route=${audioRouteManager?.currentState()}")
 
         val cleanText = AndroidTextToSpeech.stripMarkdown(text)
         updateState(JarvisState.Speaking(text = cleanText))
@@ -1723,7 +1752,10 @@ class JarvisService : Service() {
         bargeInJob = null
         thinkingJob?.cancel()
         thinkingJob = null
+        listeningSetupJob?.cancel()
         cancelTimeouts()
+        audioRouteManager?.applyForState(AudioRouteState.MUTED)
+        audioFocusManager?.abandonFocus()
         _audioLevel.value = 0f
         silentKeeper?.stop()
         detector?.stopListening()
@@ -1825,6 +1857,7 @@ class JarvisService : Service() {
     }
 
     private fun cancelTimeouts() {
+        listeningSetupJob?.cancel()
         cancelListeningTimeout()
         cancelThinkingTimeout()
     }
@@ -2035,7 +2068,8 @@ class JarvisService : Service() {
             Log.w(TAG, "Failed to unregister powerConnectionReceiver: ${e.message}")
         }
         Log.d(TAG, "JarvisService onDestroy")
-        bluetoothAudioRouter?.restoreNormalRouting()
+        listeningSetupJob?.cancel()
+        audioRouteManager?.applyForState(AudioRouteState.MUTED)
         silentKeeper?.stop()
         mediaSession?.release()
         transitionToMuted()

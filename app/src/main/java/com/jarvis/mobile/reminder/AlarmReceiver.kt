@@ -18,7 +18,8 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.voice.audio.AudioFocusManager
-import com.jarvis.mobile.voice.audio.BluetoothAudioRouter
+import com.jarvis.mobile.voice.audio.AudioRouteManager
+import com.jarvis.mobile.voice.audio.AudioRouteState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -127,14 +128,14 @@ class AlarmReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         val handler = Handler(Looper.getMainLooper())
         val finished = AtomicBoolean(false)
-        val audioFocusManager = AudioFocusManager(context)
-        val bluetoothAudioRouter = BluetoothAudioRouter(context)
+        val audioFocusManager = AudioFocusManager.getInstance(context)
+        val audioRouteManager = AudioRouteManager.getInstance(context)
         var tts: TextToSpeech? = null
 
         val finishSpeech = {
             if (finished.compareAndSet(false, true)) {
                 handler.removeCallbacksAndMessages(null)
-                bluetoothAudioRouter.restoreNormalRouting()
+                audioRouteManager.applyForState(AudioRouteState.STANDBY)
                 audioFocusManager.abandonFocus()
                 tts?.stop()
                 tts?.shutdown()
@@ -174,7 +175,7 @@ class AlarmReceiver : BroadcastReceiver() {
                     usage = AudioAttributes.USAGE_ALARM,
                     focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
                 )
-                bluetoothAudioRouter.routeToBluetoothIfAvailable()
+                audioRouteManager.applyForState(AudioRouteState.SPEAKING)
 
                 val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 val maxVolumeIndex = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)

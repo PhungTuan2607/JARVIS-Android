@@ -23,6 +23,8 @@ import com.jarvis.mobile.domain.workflow.WorkflowEngine
 import com.jarvis.mobile.domain.workflow.WorkflowGraph
 import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.voice.audio.AudioFocusManager
+import com.jarvis.mobile.voice.audio.AudioRouteManager
+import com.jarvis.mobile.voice.audio.AudioRouteState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -231,10 +233,42 @@ class WorkflowReceiver : BroadcastReceiver() {
     }
 
     private fun speakResult(context: Context, text: String) {
-        val audioFocusManager = AudioFocusManager(context)
+        val audioRouteManager = AudioRouteManager.getInstance(context)
+        val initialRoute = audioRouteManager.currentState()
+        if (initialRoute == AudioRouteState.LISTENING_BT ||
+            initialRoute == AudioRouteState.LISTENING_PHONE ||
+            initialRoute == AudioRouteState.THINKING
+        ) {
+            Log.w(TAG, "Workflow TTS skipped — Jarvis is $initialRoute")
+            showNotification(context, "Workflow hoàn tất", text, isError = false)
+            return
+        }
+
+        val audioFocusManager = AudioFocusManager.getInstance(context)
+        var routeChanged = false
         var tts: TextToSpeech? = null
+        val cleanupSpeech = {
+            if (routeChanged) {
+                routeChanged = false
+                audioRouteManager.applyForState(AudioRouteState.STANDBY)
+            }
+            audioFocusManager.abandonFocus()
+            runCatching { tts?.shutdown() }
+        }
+
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                val current = audioRouteManager.currentState()
+                if (current == AudioRouteState.LISTENING_BT ||
+                    current == AudioRouteState.LISTENING_PHONE ||
+                    current == AudioRouteState.THINKING
+                ) {
+                    Log.w(TAG, "Workflow TTS skipped — Jarvis is $current")
+                    showNotification(context, "Workflow hoàn tất", text, isError = false)
+                    runCatching { tts?.shutdown() }
+                    return@TextToSpeech
+                }
+
                 tts?.language = Locale.forLanguageTag("vi-VN")
                 tts?.setAudioAttributes(
                     AudioAttributes.Builder()
@@ -246,38 +280,35 @@ class WorkflowReceiver : BroadcastReceiver() {
                     override fun onStart(utteranceId: String?) {}
                     override fun onDone(utteranceId: String?) {
                         Log.d(TAG, "TTS utterance completed: $utteranceId")
-                        audioFocusManager.abandonFocus()
-                        runCatching { tts?.shutdown() }
+                        cleanupSpeech()
                     }
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        audioFocusManager.abandonFocus()
-                        runCatching { tts?.shutdown() }
+                        cleanupSpeech()
                     }
                     override fun onError(utteranceId: String?, errorCode: Int) {
-                        audioFocusManager.abandonFocus()
-                        runCatching { tts?.shutdown() }
+                        cleanupSpeech()
                     }
                     override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                        audioFocusManager.abandonFocus()
-                        runCatching { tts?.shutdown() }
+                        cleanupSpeech()
                     }
                 })
                 audioFocusManager.requestFocus(
                     usage = AudioAttributes.USAGE_ALARM,
                     focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
+                audioRouteManager.applyForState(AudioRouteState.SPEAKING)
+                routeChanged = true
                 val params = Bundle()
                 val id = "workflow_speak_${System.currentTimeMillis()}"
                 params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id)
                 val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, id)
                 if (result == TextToSpeech.ERROR) {
-                    audioFocusManager.abandonFocus()
-                    runCatching { tts?.shutdown() }
+                    cleanupSpeech()
                 }
             } else {
                 Log.w(TAG, "TTS initialization failed with status $status")
-                audioFocusManager.abandonFocus()
+                cleanupSpeech()
             }
         }
     }

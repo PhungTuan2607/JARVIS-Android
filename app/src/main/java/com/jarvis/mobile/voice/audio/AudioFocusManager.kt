@@ -13,10 +13,19 @@ import android.util.Log
  * Spotify immediately PAUSE or DUCK their audio when J.A.R.V.I.S speaks/listens,
  * and RESUME playback smoothly when J.A.R.V.I.S finishes.
  */
-class AudioFocusManager(context: Context) {
+class AudioFocusManager private constructor(context: Context) {
 
     companion object {
         private const val TAG = "AudioFocusManager"
+
+        @Volatile
+        private var INSTANCE: AudioFocusManager? = null
+
+        fun getInstance(context: Context): AudioFocusManager {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: AudioFocusManager(context.applicationContext).also { INSTANCE = it }
+            }
+        }
     }
 
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -42,7 +51,7 @@ class AudioFocusManager(context: Context) {
 
     fun requestFocus(
         usage: Int = AudioAttributes.USAGE_ASSISTANT,
-        focusGain: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        focusGain: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
     ): Boolean {
         if (hasFocus && currentUsage == usage && currentFocusGain == focusGain) return true
 

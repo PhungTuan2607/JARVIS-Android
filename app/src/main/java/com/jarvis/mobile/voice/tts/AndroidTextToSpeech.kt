@@ -2,12 +2,9 @@ package com.jarvis.mobile.voice.tts
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioManager
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import com.jarvis.mobile.voice.audio.AudioFocusManager
-import com.jarvis.mobile.voice.audio.BluetoothAudioRouter
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -40,8 +37,6 @@ class AndroidTextToSpeech(
     }
 
     private val appContext = context.applicationContext
-    private val audioFocusManager = AudioFocusManager(appContext)
-    private val bluetoothAudioRouter = BluetoothAudioRouter(appContext)
     private val voiceProfileManager = VoiceProfileManager(appContext)
 
     private var engine: TextToSpeech? = null
@@ -86,31 +81,20 @@ class AndroidTextToSpeech(
 
                         override fun onDone(utteranceId: String?) {
                             if (utteranceId == lastQueuedUtteranceId) {
-                                bluetoothAudioRouter.restoreNormalRouting()
-                                audioFocusManager.abandonFocus()
                                 this@AndroidTextToSpeech.listener?.onSpeechCompleted()
                             }
                         }
 
                         override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                            if (utteranceId == lastQueuedUtteranceId || interrupted) {
-                                bluetoothAudioRouter.restoreNormalRouting()
-                                audioFocusManager.abandonFocus()
-                            }
+                            // Routing and AudioFocus are managed centrally by JarvisService / AudioRouteManager
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
-                            // FIX: Luôn nhả AudioFocus nếu có lỗi, bất kể là câu thứ mấy
-                            bluetoothAudioRouter.restoreNormalRouting()
-                            audioFocusManager.abandonFocus()
                             this@AndroidTextToSpeech.listener?.onError("TTS playback failed")
                         }
 
                         override fun onError(utteranceId: String?, errorCode: Int) {
-                            // FIX: Tương tự cho hàm onError có errorCode
-                            bluetoothAudioRouter.restoreNormalRouting()
-                            audioFocusManager.abandonFocus()
                             this@AndroidTextToSpeech.listener?.onError("TTS error: $errorCode")
                         }
                     }
@@ -177,13 +161,6 @@ class AndroidTextToSpeech(
             return
         }
 
-        // Request Audio Focus (USAGE_ASSISTANT + AUDIOFOCUS_GAIN_TRANSIENT) so background media pauses while JARVIS speaks
-        audioFocusManager.requestFocus(
-            usage = AudioAttributes.USAGE_ASSISTANT,
-            focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-        )
-        bluetoothAudioRouter.routeToBluetoothIfAvailable()
-
         val ttsParams = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
@@ -208,8 +185,6 @@ class AndroidTextToSpeech(
 
         if (!anyQueued) {
             lastQueuedUtteranceId = null
-            bluetoothAudioRouter.restoreNormalRouting()
-            audioFocusManager.abandonFocus()
             listener?.onError("Không thể phát giọng nói")
         }
     }
@@ -224,14 +199,10 @@ class AndroidTextToSpeech(
 
     override fun stop() {
         lastQueuedUtteranceId = null
-        bluetoothAudioRouter.restoreNormalRouting()
-        audioFocusManager.abandonFocus()
         engine?.stop()
     }
 
     override fun shutdown() {
-        bluetoothAudioRouter.restoreNormalRouting()
-        audioFocusManager.abandonFocus()
         engine?.stop()
         engine?.shutdown()
         engine = null
