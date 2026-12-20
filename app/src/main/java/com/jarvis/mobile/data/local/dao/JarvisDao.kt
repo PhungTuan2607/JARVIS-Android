@@ -15,6 +15,7 @@ import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VocabularyEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TodoDao {
@@ -25,7 +26,7 @@ interface TodoDao {
     suspend fun getPending(): List<TodoEntity>
 
     @Query("SELECT * FROM todos ORDER BY createdAt DESC")
-    suspend fun getAll(): List<TodoEntity>
+    fun getAll(): Flow<List<TodoEntity>>
 
     @Query("UPDATE todos SET isCompleted = 1 WHERE id = :id")
     suspend fun markCompleted(id: Long): Int
@@ -46,7 +47,7 @@ interface NoteDao {
     suspend fun insert(note: NoteEntity): Long
 
     @Query("SELECT * FROM notes ORDER BY createdAt DESC")
-    suspend fun getAll(): List<NoteEntity>
+    fun getAll(): Flow<List<NoteEntity>>
 
     @Query("DELETE FROM notes")
     suspend fun clearAll()
@@ -99,11 +100,41 @@ interface MemoryDao {
     @Query("SELECT * FROM memories ORDER BY updatedAt DESC")
     suspend fun getAll(): List<MemoryEntity>
 
+    @Query("SELECT * FROM memories WHERE supersededBy = '' ORDER BY updatedAt DESC")
+    suspend fun getValidMemories(): List<MemoryEntity>
+
     @Query("SELECT * FROM memories WHERE `key` = :memoryKey LIMIT 1")
     suspend fun getByKey(memoryKey: String): MemoryEntity?
 
     @Query("DELETE FROM memories WHERE `key` = :memoryKey")
     suspend fun deleteByKey(memoryKey: String): Int
+
+    @Query("DELETE FROM memories")
+    suspend fun deleteAll(): Int
+
+    @Query("""
+        SELECT * FROM memories
+        WHERE supersededBy = ''
+          AND (:typeStr IS NULL OR :typeStr = '' OR type = :typeStr)
+          AND (:query = '' OR `key` LIKE '%' || :query || '%' OR `value` LIKE '%' || :query || '%')
+        ORDER BY updatedAt DESC
+    """)
+    suspend fun searchByType(query: String, typeStr: String?): List<MemoryEntity>
+
+    @Query("""
+        SELECT * FROM memories
+        WHERE supersededBy = ''
+        ORDER BY (importance * confidence) DESC, updatedAt DESC
+        LIMIT :limit
+    """)
+    suspend fun getTopImportant(limit: Int): List<MemoryEntity>
+
+    @Query("""
+        DELETE FROM memories
+        WHERE (expiresAt IS NOT NULL AND expiresAt <= :nowMillis)
+           OR (importance < 0.3 AND updatedAt <= :staleCutoffMillis)
+    """)
+    suspend fun deleteExpiredOrStale(nowMillis: Long, staleCutoffMillis: Long): Int
 
     @Query("DELETE FROM memories")
     suspend fun clearAll()
@@ -114,8 +145,14 @@ interface CapabilityGapDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(gap: CapabilityGapEntity): Long
 
-    @Query("SELECT * FROM capability_gaps ORDER BY createdAt DESC LIMIT :limit")
+    @Query("SELECT * FROM capability_gaps ORDER BY lastOccurredAt DESC LIMIT :limit")
     suspend fun getRecent(limit: Int = 50): List<CapabilityGapEntity>
+
+    @Query("SELECT * FROM capability_gaps WHERE capabilityName = :capabilityName LIMIT 1")
+    suspend fun getByName(capabilityName: String): CapabilityGapEntity?
+
+    @Query("SELECT * FROM capability_gaps ORDER BY lastOccurredAt DESC")
+    suspend fun getAll(): List<CapabilityGapEntity>
 
     @Query("DELETE FROM capability_gaps")
     suspend fun clearAll()
@@ -144,8 +181,14 @@ interface LogDao {
     @Query("SELECT * FROM logs ORDER BY timestamp DESC LIMIT :limit")
     suspend fun getRecent(limit: Int): List<LogEntity>
 
+    @Query("SELECT * FROM logs WHERE action LIKE 'PROACTIVE_%' ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getProactiveLogs(limit: Int = 20): List<LogEntity>
+
     @Query("SELECT * FROM logs ORDER BY timestamp DESC")
     suspend fun getAll(): List<LogEntity>
+
+    @Query("DELETE FROM logs WHERE timestamp < :threshold")
+    suspend fun deleteOldLogs(threshold: Long): Int
 
     @Query("DELETE FROM logs")
     suspend fun clearAll()
@@ -202,7 +245,7 @@ interface ReminderDao {
     suspend fun getPending(): List<ReminderEntity>
 
     @Query("SELECT * FROM reminders ORDER BY targetEpochMillis DESC")
-    suspend fun getAll(): List<ReminderEntity>
+    fun getAll(): Flow<List<ReminderEntity>>
 
     @Query("UPDATE reminders SET isCompleted = 1 WHERE id = :id")
     suspend fun markCompleted(id: Long)

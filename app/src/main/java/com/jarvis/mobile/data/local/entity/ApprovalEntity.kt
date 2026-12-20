@@ -11,5 +11,6 @@ data class ApprovalEntity(
     val details: String,
     val expiresAt: Long,
     val status: String = "PENDING",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val source: String = "text"
 )

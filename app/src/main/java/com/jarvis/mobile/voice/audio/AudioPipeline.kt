@@ -16,11 +16,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.log10
-import kotlin.math.sqrt
 
 data class PcmChunk(
     val data: ByteArray,
@@ -121,16 +118,30 @@ class AudioPipeline(
 
         try {
             val bufferSize = minBufferSize * 2
-            audioRecord = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            var record = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 bufferSize
             )
 
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                Log.w(TAG, "VOICE_COMMUNICATION AudioRecord state not initialized, falling back to VOICE_RECOGNITION")
+                record.release()
+                record = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            }
+
+            audioRecord = record
+
             if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
-                Log.e(TAG, "AudioRecord state not initialized")
+                Log.e(TAG, "AudioRecord state not initialized after fallback")
                 release()
                 return
             }
@@ -155,7 +166,7 @@ class AudioPipeline(
                         val timestamp = System.currentTimeMillis()
                         val seq = ++currentSequenceNumber
 
-                        val rms = calculateRms(chunkData)
+                        val rms = AudioUtils.computeRms(chunkData)
                         currentRms = rms
                         if (rms < ambientNoiseFloorRms * 1.5 && rms > 1.0) {
                             ambientNoiseFloorRms = 0.98 * ambientNoiseFloorRms + 0.02 * rms
@@ -184,17 +195,7 @@ class AudioPipeline(
         }
     }
 
-    private fun calculateRms(pcmBytes: ByteArray): Double {
-        if (pcmBytes.isEmpty()) return 0.0
-        var sum = 0.0
-        val shorts = ShortArray(pcmBytes.size / 2)
-        ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
-        for (s in shorts) {
-            val f = s.toFloat()
-            sum += f * f
-        }
-        return sqrt(sum / shorts.size)
-    }
+
 
     private fun cleanPreRollBuffer(currentTimestampMs: Long) {
         val cutoffMs = currentTimestampMs - preRollCapacityMs

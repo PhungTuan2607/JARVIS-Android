@@ -42,8 +42,8 @@ class SilentAudioKeeper {
                 )
 
                 val attributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
 
                 val format = AudioFormat.Builder()
@@ -64,12 +64,11 @@ class SilentAudioKeeper {
                 } else {
                     @Suppress("DEPRECATION")
                     AudioTrack(
-                        AudioManager.STREAM_MUSIC,
-                        SAMPLE_RATE,
-                        AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
+                        attributes,
+                        format,
                         bufferSize,
-                        AudioTrack.MODE_STREAM
+                        AudioTrack.MODE_STREAM,
+                        AudioManager.AUDIO_SESSION_ID_GENERATE
                     )
                 }
 

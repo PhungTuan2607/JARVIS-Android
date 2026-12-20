@@ -1,7 +1,6 @@
 package com.jarvis.mobile.voice.tts
 
 import android.content.Context
-import android.media.AudioManager
 import android.util.Log
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
 
@@ -11,7 +10,7 @@ import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
  * based on ambient room noise floor (RMS).
  */
 class VoiceProfileManager(
-    private val context: Context?
+    val context: Context? = null
 ) {
 
     companion object {
@@ -40,6 +39,8 @@ class VoiceProfileManager(
             pitch = 1.0f,
             isDefault = false
         )
+
+        fun getAvailableProfiles(): List<VoiceProfileEntity> = listOf(BUTLER_MALE, NIGHT_MODE, ALERT_MODE)
     }
 
     private fun safeLog(msg: String) {
@@ -47,37 +48,18 @@ class VoiceProfileManager(
     }
 
     /**
-     * Dynamically adapts STREAM_MUSIC volume based on ambient noise floor RMS and current hour.
+     * Dynamically calculates TTS volume scale (0.0..1.0) based on ambient noise floor RMS and current hour.
      */
-    fun adaptVolumeToNoiseFloor(ambientNoiseRms: Double, currentHour: Int) {
-        val ctx = context ?: return
-        val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-
-        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-
-        val targetVol = when {
+    fun adaptVolumeToNoiseFloor(ambientNoiseRms: Double, currentHour: Int): Float {
+        val targetRatio = when {
             // Night time (22:00 - 06:00) or quiet room (< 80 RMS) -> Soft volume (~40%)
-            currentHour >= 22 || currentHour < 6 || ambientNoiseRms < 80.0 -> {
-                (maxVol * 0.40f).toInt().coerceAtLeast(1)
-            }
+            currentHour >= 22 || currentHour < 6 || ambientNoiseRms < 80.0 -> 0.40f
             // Noisy room (> 600 RMS) -> Boost volume (~85%)
-            ambientNoiseRms > 600.0 -> {
-                (maxVol * 0.85f).toInt().coerceAtMost(maxVol)
-            }
-            // Normal environment -> Medium volume (~65%)
-            else -> {
-                (maxVol * 0.65f).toInt()
-            }
+            ambientNoiseRms > 600.0 -> 0.85f
+            // Normal environment -> Medium volume (~70%)
+            else -> 0.70f
         }
-
-        if (targetVol != currentVol) {
-            try {
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                safeLog("Adapted TTS volume from $currentVol to $targetVol (noiseFloorRms=${"%.0f".format(ambientNoiseRms)}, hour=$currentHour)")
-            } catch (e: Exception) {
-                safeLog("Failed to set stream volume: ${e.message}")
-            }
-        }
+        safeLog("Calculated adaptive TTS volume ratio $targetRatio (noiseFloorRms=${"%.0f".format(ambientNoiseRms)}, hour=$currentHour)")
+        return targetRatio
     }
 }

@@ -37,6 +37,9 @@ fun stateColor(s: OrbState): Color = when (s) {
     OrbState.Speaking -> Color(0xFF3FE6B4)
     OrbState.Muted -> Color(0xFF3A5470)
     OrbState.Error -> Color(0xFFFF5A5F)
+    OrbState.Offline -> Color(0xFF6B7280)
+    OrbState.LocalOnly -> Color(0xFF4ADE80)
+    OrbState.WaitingApproval -> Color(0xFFFFB547)
 }
 
 fun JarvisState.toOrbState(): OrbState = when (this) {
@@ -46,6 +49,9 @@ fun JarvisState.toOrbState(): OrbState = when (this) {
     is JarvisState.Speaking -> OrbState.Speaking
     is JarvisState.Muted -> OrbState.Muted
     is JarvisState.Error -> OrbState.Error
+    is JarvisState.Offline -> OrbState.Offline
+    is JarvisState.LocalOnly -> OrbState.LocalOnly
+    is JarvisState.WaitingApproval -> OrbState.WaitingApproval
 }
 
 internal fun stateLabel(s: OrbState) = when (s) {
@@ -55,4 +61,7 @@ internal fun stateLabel(s: OrbState) = when (s) {
     OrbState.Speaking -> "SPEAKING"
     OrbState.Muted -> "MUTED"
     OrbState.Error -> "ERROR"
+    OrbState.Offline -> "OFFLINE"
+    OrbState.LocalOnly -> "LOCAL"
+    OrbState.WaitingApproval -> "APPROVAL"
 }

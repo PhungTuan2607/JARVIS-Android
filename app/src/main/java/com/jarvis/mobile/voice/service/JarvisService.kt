@@ -3,18 +3,32 @@ package com.jarvis.mobile.voice.service
 import android.Manifest
 import android.R
 import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import com.jarvis.mobile.receiver.BluetoothReceiver
+import android.net.ConnectivityManager
+import android.net.Network
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -25,24 +39,36 @@ import android.util.Log
 import android.view.KeyEvent
 import java.util.Locale
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.media.session.MediaButtonReceiver
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.MainActivity
-import com.jarvis.mobile.brain.Brain
+import com.jarvis.mobile.core.navigation.LauncherIntentFactory
 import com.jarvis.mobile.brain.LocalBrain
+import com.jarvis.mobile.domain.search.ResearchOrchestrator
+import com.jarvis.mobile.receiver.BatteryReceiver
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.engine.ProactiveEventEngine
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.security.DatabaseCorruptedException
 import com.jarvis.mobile.data.local.entity.LogEntity
-import com.jarvis.mobile.data.repository.ChatRepository
-import com.jarvis.mobile.data.repository.SettingsRepository
+import com.jarvis.mobile.data.repository.ChatRepositoryImpl
+import com.jarvis.mobile.data.repository.MemoryRepositoryImpl
+import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
+import com.jarvis.mobile.data.repository.UsageRepositoryImpl
 import com.jarvis.mobile.data.security.SpeakerCipher
+import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.domain.model.UserInput
+import com.jarvis.mobile.domain.repository.ChatRepository
+import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.audio.AudioPipeline
+import com.jarvis.mobile.voice.audio.AudioRouteManager
+import com.jarvis.mobile.voice.audio.AudioRouteState
 import com.jarvis.mobile.voice.audio.SilentAudioKeeper
 import com.jarvis.mobile.voice.live.GeminiLiveEngine
 import org.json.JSONObject
@@ -72,6 +98,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.TimeoutCancellationException
 
 /**
@@ -86,16 +113,143 @@ class JarvisService : Service() {
         private const val TAG = "JarvisService"
 
         const val CHANNEL_ID = "jarvis_wake_word_channel"
+        const val PROACTIVE_CHANNEL_ID = "jarvis_proactive_channel"
         const val NOTIFICATION_ID = 1001
+        private const val PROACTIVE_NOTIFICATION_ID_BASE = 2000
 
         const val ACTION_START = "com.jarvis.mobile.action.START"
         const val ACTION_STOP = "com.jarvis.mobile.action.STOP"
         const val ACTION_TOGGLE_MUTE = "com.jarvis.mobile.action.TOGGLE_MUTE"
         const val ACTION_TOGGLE_LIVE_MODE = "com.jarvis.mobile.action.TOGGLE_LIVE_MODE"
         const val ACTION_TOGGLE_WAKE = "com.jarvis.mobile.action.TOGGLE_WAKE"
+        const val ACTION_SPEAK = "com.jarvis.mobile.action.SPEAK"
+        const val EXTRA_SPEAK_TEXT = "extra_speak_text"
+        const val ACTION_SPEAK_PROACTIVE = "com.jarvis.mobile.action.SPEAK_PROACTIVE"
+        const val EXTRA_PROACTIVE_TEXT = "extra_proactive_text"
 
-        private const val TIMEOUT_LISTENING_NO_SPEECH_MS = 10000L
-        private const val TIMEOUT_THINKING_MS = 15000L
+        @Volatile
+        var activeInstance: JarvisService? = null
+
+        fun speakText(context: Context, text: String) {
+            if (text.isBlank()) return
+            val instance = activeInstance
+            if (instance != null) {
+                instance.mainHandler.post {
+                    instance.transitionToSpeaking(text)
+                }
+            } else if (isAppInForeground(context)) {
+                val intent = Intent(context, JarvisService::class.java).apply {
+                    action = ACTION_SPEAK
+                    putExtra(EXTRA_SPEAK_TEXT, text)
+                }
+                startForegroundServiceSafely(context, intent, text)
+            } else {
+                postProactiveNotification(context, text)
+                Log.i(TAG, "Proactive message posted as Notification (Service not active)")
+            }
+        }
+
+        fun speakProactiveMessage(context: Context, text: String) {
+            if (text.isBlank()) return
+            val instance = activeInstance
+            if (instance != null) {
+                instance.speakProactiveMessage(text)
+            } else if (isAppInForeground(context)) {
+                val intent = Intent(context, JarvisService::class.java).apply {
+                    action = ACTION_SPEAK_PROACTIVE
+                    putExtra(EXTRA_PROACTIVE_TEXT, text)
+                }
+                startForegroundServiceSafely(context, intent, text)
+            } else {
+                postProactiveNotification(context, text)
+                Log.i(TAG, "Proactive message posted as Notification (Service not active)")
+            }
+        }
+
+        private fun isAppInForeground(context: Context): Boolean {
+            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return false
+            val appProcesses = activityManager.runningAppProcesses ?: return false
+            val packageName = context.packageName
+            return appProcesses.any { processInfo ->
+                processInfo.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND &&
+                    processInfo.processName == packageName
+            }
+        }
+
+        @SuppressLint("NewApi")
+        private fun startForegroundServiceSafely(context: Context, intent: Intent, fallbackText: String) {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                Log.w(TAG, "RECORD_AUDIO not granted. Cannot start service for speak. Posting notification instead.")
+                postProactiveNotification(context, fallbackText)
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    context.startForegroundService(intent)
+                } catch (e: ForegroundServiceStartNotAllowedException) {
+                    Log.w(TAG, "Cannot start FGS from background, posting notification only", e)
+                    postProactiveNotification(context, fallbackText)
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "Cannot start Service (Android 8+ BG restriction), posting notification only", e)
+                    postProactiveNotification(context, fallbackText)
+                }
+            } else {
+                try {
+                    context.startService(intent)
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "Cannot start Service, posting notification only", e)
+                    postProactiveNotification(context, fallbackText)
+                }
+            }
+        }
+
+        fun postProactiveNotification(context: Context, text: String) {
+            if (text.isBlank()) return
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    PROACTIVE_CHANNEL_ID,
+                    "J.A.R.V.I.S Proactive Alerts",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Thông báo chủ động từ J.A.R.V.I.S"
+                }
+                manager?.createNotificationChannel(channel)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                Log.w(TAG, "Cannot post proactive notification: POST_NOTIFICATIONS permission not granted")
+                return
+            }
+
+            val openAppIntent = LauncherIntentFactory.createOpenAppIntent(context)
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                openAppIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val notification = NotificationCompat.Builder(context, PROACTIVE_CHANNEL_ID)
+                .setContentTitle("J.A.R.V.I.S")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setSmallIcon(R.drawable.ic_btn_speak_now)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build()
+
+            val notificationId = PROACTIVE_NOTIFICATION_ID_BASE + (text.hashCode() and 0x0FFF)
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        }
+
+        private const val TIMEOUT_LISTENING_NO_SPEECH_MS = 30000L
+        private const val TIMEOUT_THINKING_MS = 90000L
         private const val TTS_AUDIO_TAIL_DELAY_MS = 300L
         private const val MAX_HISTORY_MESSAGES = 10
         private const val SESSION_TIMEOUT_MS = 3 * 60 * 1000L
@@ -130,6 +284,36 @@ class JarvisService : Service() {
             )
             return emergencyPhrases.contains(clean)
         }
+
+        fun isUserConfirming(text: String): Boolean {
+            if (isUserRejecting(text)) return false
+            val clean = text.lowercase(Locale.getDefault())
+                .replace(Regex("[.,!?]"), " ")
+                .trim()
+            val confirmPhrases = setOf(
+                "đồng ý", "ừ", "ừm", "uh", "ờ", "đúng rồi", "đúng", "có", "ok", "okay", "okie",
+                "duyệt", "phê duyệt", "chấp nhận", "xác nhận", "thực hiện đi", "làm đi", "gọi đi", "yes"
+            )
+            if (confirmPhrases.contains(clean)) return true
+            return confirmPhrases.any { phrase ->
+                clean.split(Regex("\\s+")).contains(phrase) || clean.contains(phrase)
+            }
+        }
+
+        fun isUserRejecting(text: String): Boolean {
+            val clean = text.lowercase(Locale.getDefault())
+                .replace(Regex("[.,!?]"), " ")
+                .trim()
+            val rejectPhrases = setOf(
+                "từ chối", "không", "ko", "k", "hủy", "huỷ", "hủy bỏ", "huỷ bỏ",
+                "thôi", "đừng", "bỏ đi", "không đồng ý", "không duyệt", "no", "cancel"
+            )
+            if (rejectPhrases.contains(clean)) return true
+            val words = clean.split(Regex("\\s+"))
+            return rejectPhrases.any { phrase ->
+                if (phrase.contains(" ")) clean.contains(phrase) else words.contains(phrase)
+            }
+        }
     }
 
     inner class LocalBinder : Binder() {
@@ -143,6 +327,51 @@ class JarvisService : Service() {
         val verifiedAt = ownerVerifiedAtElapsedMs
         val ageMs = SystemClock.elapsedRealtime() - verifiedAt
         return lastSpeakerIsOwner && verifiedAt > 0L && ageMs in 0..OWNER_SESSION_TTL_MS
+    }
+
+    @Volatile
+    private var pausedForExternalStt = false
+
+    fun pauseForExternalStt() {
+        try {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                mainHandler.post { pauseForExternalStt() }
+                return
+            }
+            pausedForExternalStt = true
+            try { detector?.stopListening() } catch (e: Exception) { Log.w(TAG, "Error stopping detector: ${e.message}") }
+            try { clapDetector?.stopListening() } catch (e: Exception) { Log.w(TAG, "Error stopping clapDetector: ${e.message}") }
+            try {
+                audioPipeline?.release()
+                audioPipeline = null
+            } catch (e: Exception) {
+                Log.w(TAG, "Error releasing AudioPipeline for external STT: ${e.message}")
+            }
+            Log.i(TAG, "Paused AudioPipeline for external STT")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in pauseForExternalStt: ${e.message}", e)
+        }
+    }
+
+    fun resumeFromExternalStt() {
+        try {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                mainHandler.post { resumeFromExternalStt() }
+                return
+            }
+            if (!pausedForExternalStt) return
+            pausedForExternalStt = false
+            if (_state.value is JarvisState.Standby || _state.value is JarvisState.Muted || _state.value is JarvisState.Listening) {
+                try {
+                    transitionToStandby()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error transitioning to standby in resumeFromExternalStt: ${e.message}", e)
+                }
+                Log.i(TAG, "Resumed AudioPipeline after external STT")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in resumeFromExternalStt: ${e.message}", e)
+        }
     }
 
     suspend fun captureEnrollmentPhrase(durationMs: Long = 2500L): List<ByteArray> {
@@ -207,17 +436,32 @@ class JarvisService : Service() {
     private val _conversationVersion = MutableStateFlow(0L)
     val conversationVersion: StateFlow<Long> = _conversationVersion.asStateFlow()
 
+    // Cờ trạng thái: Đánh dấu đang có luồng tương tác thoại (thu âm STT hoặc phát âm TTS)
+    private val _isInteractingViaVoice = MutableStateFlow(false)
+    val isInteractingViaVoice: StateFlow<Boolean> = _isInteractingViaVoice.asStateFlow()
+
+    // Cờ trạng thái: Đánh dấu ứng dụng đang hoạt động ở Chế độ Giọng nói (Voice Mode). Chặn Popup UI.
+    private val _isVoiceMode = MutableStateFlow(false)
+    val isVoiceMode: StateFlow<Boolean> = _isVoiceMode.asStateFlow()
+
+    // Cờ trạng thái: Đánh dấu đang trong tiến trình chờ xác nhận bằng giọng nói
+    private val _isWaitingForVoiceConfirm = MutableStateFlow(false)
+    val isWaitingForVoiceConfirm: StateFlow<Boolean> = _isWaitingForVoiceConfirm.asStateFlow()
+
     private var chatRepo: ChatRepository? = null
+    private var settingsRepository: SettingsRepository? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(Dispatchers.Main + Job())
 
     private var audioPipeline: AudioPipeline? = null
+    private var audioRouteManager: AudioRouteManager? = null
     private var detector: WakeWordDetector? = null
     private var clapDetector: ClapDetector? = null
     private var sttEngine: SttEngine? = null
     private var tts: TextToSpeechEngine? = null
     private var brain: Brain? = null
+    private var toolExecutor: ToolExecutor? = null
     private var db: JarvisDatabase? = null
     private var verifier: SpeakerVerifier? = null
     private var policyEngine: PolicyEngine? = null
@@ -228,10 +472,20 @@ class JarvisService : Service() {
     private var thinkingTimeoutRunnable: Runnable? = null
     private var thinkingJob: Job? = null
     private var bargeInJob: Job? = null
+    private var listeningSetupJob: Job? = null
     private var currentThinkingRequestId = 0L
     private val sessionHistory = mutableListOf<ChatMessage>()
     private var lastInteractionTimeMs = 0L
     private var activeErrorSpeech = false
+    // Cờ đánh dấu JARVIS đang chuẩn bị phát câu hỏi xin phép phê duyệt qua TTS
+    @Volatile
+    private var awaitingConfirmation = false
+    // Cờ đánh dấu JARVIS đã phát xong câu hỏi và đang mở Microphone chờ người dùng trả lời "Đồng ý" / "Hủy"
+    @Volatile
+    private var isListeningForConfirmation = false
+    // Lưu trữ in-memory tác vụ thoại đang chờ phê duyệt (tránh mất trạng thái RAM)
+    private var pendingVoiceAction: JSONObject? = null
+    private var pendingVoiceToolName: String? = null
     @Volatile
     private var lastSpeakerIsOwner = false
     @Volatile
@@ -241,15 +495,140 @@ class JarvisService : Service() {
     private var geminiLiveEngine: GeminiLiveEngine? = null
     private var isLiveModeEnabled = false
     private var mediaSession: MediaSessionCompat? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var thermalListener: Any? = null
+    private var bluetoothReceiver: BluetoothReceiver? = null
+    private var dynamicBatteryReceiver: BatteryReceiver? = null
+
+    private val powerConnectionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action
+            Log.e("PROACTIVE_DEBUG", "PowerReceiver: Nhận sự kiện $action")
+            if (action == Intent.ACTION_POWER_CONNECTED) {
+                ProactiveEventEngine.getInstance(this@JarvisService).onEventOccurred("POWER_CONNECTED", "Thiết bị đã cắm sạc")
+            } else if (action == Intent.ACTION_POWER_DISCONNECTED) {
+                ProactiveEventEngine.getInstance(this@JarvisService).onEventOccurred("POWER_DISCONNECTED", "Thiết bị đã rút sạc")
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         Log.d(TAG, "JarvisService onCreate")
 
         createNotificationChannel()
         setupMediaSession()
 
-        audioFocusManager = AudioFocusManager(this)
+        val powerFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(powerConnectionReceiver, powerFilter, RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(powerConnectionReceiver, powerFilter)
+            }
+            Log.i(TAG, "Registered powerConnectionReceiver dynamically in JarvisService")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register powerConnectionReceiver dynamically: ${e.message}")
+        }
+
+        audioRouteManager = AudioRouteManager.getInstance(this)
+
+        val btReceiver = BluetoothReceiver(
+            onBluetoothConnected = {
+                Log.i(TAG, "BLUETOOTH_CONNECTED: applying STANDBY audio route")
+                audioRouteManager?.applyForState(AudioRouteState.STANDBY)
+                sttEngine?.resetRecognizer()
+            },
+            onBluetoothDisconnected = {
+                Log.i(TAG, "BLUETOOTH_DISCONNECTED: restoring STANDBY audio route")
+                audioRouteManager?.applyForState(AudioRouteState.STANDBY)
+                sttEngine?.resetRecognizer()
+                audioFocusManager?.abandonFocus()
+            }
+        )
+        bluetoothReceiver = btReceiver
+        val btFilter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(Intent.ACTION_HEADSET_PLUG)
+            addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(btReceiver, btFilter, RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(btReceiver, btFilter)
+            }
+            Log.i(TAG, "Registered BluetoothReceiver dynamically in JarvisService")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register BluetoothReceiver dynamically: ${e.message}")
+        }
+
+        val batteryRcvr = BatteryReceiver()
+        dynamicBatteryReceiver = batteryRcvr
+        val batteryFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_BATTERY_LOW)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(batteryRcvr, batteryFilter, RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(batteryRcvr, batteryFilter)
+            }
+            Log.i(TAG, "Registered BatteryReceiver dynamically in JarvisService")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register BatteryReceiver dynamically: ${e.message}")
+        }
+
+        connectivityManager = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val cm = connectivityManager
+        if (cm != null) {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) {
+                    super.onLost(network)
+                    Log.d("ProactiveDebug", "Network lost detected via NetworkCallback")
+                    Log.e("PROACTIVE_DEBUG", "1. NetworkCallback: Mất mạng rồi! Đang gọi ProactiveEventEngine")
+                    ProactiveEventEngine.getInstance(this@JarvisService).onEventOccurred("NETWORK_LOST", "Mất kết nối mạng")
+                }
+            }
+            networkCallback = callback
+            try {
+                cm.registerDefaultNetworkCallback(callback)
+                Log.i(TAG, "Default network callback registered in JarvisService")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to register default network callback: ${e.message}")
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val powerManager = getSystemService(POWER_SERVICE) as? PowerManager
+            if (powerManager != null) {
+                val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                    if (status >= PowerManager.THERMAL_STATUS_SEVERE) {
+                        Log.w(TAG, "Thermal status changed to SEVERE/CRITICAL ($status)")
+                        ProactiveEventEngine.getInstance(this@JarvisService).onEventOccurred("THERMAL_HIGH", status.toString())
+                    }
+                }
+                thermalListener = listener
+                try {
+                    powerManager.addThermalStatusListener(listener)
+                    Log.i(TAG, "Added thermal status listener")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to add thermal status listener: ${e.message}")
+                }
+            }
+        }
+
+        audioFocusManager = AudioFocusManager.getInstance(this)
 
         silentKeeper = SilentAudioKeeper()
         silentKeeper?.start()
@@ -262,18 +641,23 @@ class JarvisService : Service() {
             updateState(JarvisState.Error(message))
             return
         }
-        val toolExecutor = ToolExecutor(db = db, context = this)
+        val executor = ToolExecutor(db = db, context = this)
+        toolExecutor = executor
         policyEngine = PolicyEngine()
+
+        val repo = SettingsRepositoryImpl(this)
+        settingsRepository = repo
 
         brain = LocalBrain(
             apiKey = BuildConfig.GEMINI_API_KEY,
             model = BuildConfig.GEMINI_MODEL,
-            fallbackModel = BuildConfig.GEMINI_FALLBACK_MODEL,
             thinkingLevel = BuildConfig.GEMINI_THINKING_LEVEL,
-            toolExecutor = toolExecutor,
-            settingsRepository = SettingsRepository(this)
+            toolExecutor = executor,
+            settingsRepository = repo,
+            memoryRepository = db?.let { MemoryRepositoryImpl(it) },
+            usageRepository = db?.let { UsageRepositoryImpl(it) }
         )
-        chatRepo = db?.let { ChatRepository(it, brain) }
+        chatRepo = db?.let { ChatRepositoryImpl(it) }
 
         val speakersDb = SpeakersDatabase.getInstance(this)
         val cipher = SpeakerCipher()
@@ -312,9 +696,9 @@ class JarvisService : Service() {
         // Initialize 2-Clap Detector
         val clapEnabled = prefs.getBoolean("clap_enabled", true)
         val clapThreshold = try {
-            prefs.getFloat("clap_threshold", 1500f).toDouble()
+            prefs.getFloat("clap_threshold", 2800f).toDouble()
         } catch (_: Exception) {
-            1500.0
+            2800.0
         }
         val clapMinInterval = prefs.getLong("clap_min_interval", 200L)
         val clapMaxInterval = prefs.getLong("clap_max_interval", 600L)
@@ -348,21 +732,58 @@ class JarvisService : Service() {
             }
 
             override fun onSpeechCompleted() {
-                Log.d(TAG, "TTS speech completed. Tail delay ($TTS_AUDIO_TAIL_DELAY_MS ms) -> STANDBY")
+                Log.d(TAG, "TTS speech completed. Tail delay ($TTS_AUDIO_TAIL_DELAY_MS ms)")
+                Log.i(TAG, "TTS done: scoActive=${audioRouteManager?.isScoActive()}, route=${audioRouteManager?.currentState()}")
                 activeErrorSpeech = false
                 _audioLevel.value = 0f
-                mainHandler.postDelayed({
-                    transitionToStandby()
-                }, TTS_AUDIO_TAIL_DELAY_MS)
+                if (awaitingConfirmation) {
+                    isListeningForConfirmation = true
+                    mainHandler.postDelayed({
+                        transitionToListening(System.currentTimeMillis())
+                    }, TTS_AUDIO_TAIL_DELAY_MS)
+                } else {
+                    mainHandler.postDelayed({
+                        transitionToStandby()
+                    }, TTS_AUDIO_TAIL_DELAY_MS)
+                }
             }
 
             override fun onError(message: String) {
                 Log.e(TAG, "TTS error: $message")
                 activeErrorSpeech = false
+                awaitingConfirmation = false
+                isListeningForConfirmation = false
                 _audioLevel.value = 0f
                 transitionToStandby()
             }
         })
+
+        scope.launch {
+            settingsRepository?.voiceSettingsFlow?.collect { voiceSettings ->
+                tts?.setVolume(voiceSettings.volume)
+                tts?.setSpeechRate(voiceSettings.rate)
+                tts?.setPitch(voiceSettings.pitch)
+            }
+        }
+    }
+
+    fun speakProactiveMessage(text: String) {
+        if (text.isBlank()) return
+        mainHandler.post {
+            val currentState = _state.value
+            Log.e("PROACTIVE_DEBUG", "4. Chuẩn bị phát âm. Trạng thái Service hiện tại: $currentState")
+            if (currentState is JarvisState.Speaking ||
+                currentState is JarvisState.Listening ||
+                currentState is JarvisState.Thinking ||
+                currentState is JarvisState.Muted
+            ) {
+                Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Service đang bận (Listening/Speaking/Thinking/Muted)")
+                Log.i(TAG, "Proactive message skipped: JARVIS is currently busy in state $currentState")
+                return@post
+            }
+            Log.i(TAG, "Speaking proactive message: $text")
+            transitionToSpeaking(text, isProactive = true)
+        }
     }
 
     fun setWakeWordEnabled(on: Boolean) {
@@ -430,6 +851,20 @@ class JarvisService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
+            ACTION_SPEAK -> {
+                startForegroundNotification()
+                val speakText = intent.getStringExtra(EXTRA_SPEAK_TEXT) ?: ""
+                if (speakText.isNotBlank()) {
+                    transitionToSpeaking(speakText)
+                }
+            }
+            ACTION_SPEAK_PROACTIVE -> {
+                startForegroundNotification()
+                val proactiveText = intent.getStringExtra(EXTRA_PROACTIVE_TEXT) ?: ""
+                if (proactiveText.isNotBlank()) {
+                    speakProactiveMessage(proactiveText)
+                }
+            }
             else -> {
                 startForegroundNotification()
                 if (isUserMuted) {
@@ -476,15 +911,25 @@ class JarvisService : Service() {
             override fun onLiveToolCallReceived(callId: String, toolName: String, args: JSONObject) {
                 scope.launch(Dispatchers.IO) {
                     val task = args.optString("task", args.toString())
-                    val reply = brain?.ask(
-                        UserInput(
-                            text = task,
-                            speakerScore = lastSpeakerVerifyScore,
-                            isOwner = isOwnerSessionAuthenticated(),
-                            source = "LIVE"
-                        )
-                    )
-                    val responseJson = JSONObject().put("reply", reply?.text ?: "Đã thực thi tác vụ.")
+                    val responseJson = try {
+                        val reply = withTimeout(90_000L) {
+                            brain?.ask(
+                                UserInput(
+                                    text = task,
+                                    speakerScore = lastSpeakerVerifyScore,
+                                    isOwner = isOwnerSessionAuthenticated(),
+                                    source = "LIVE"
+                                )
+                            )
+                        }
+                        JSONObject().put("reply", reply?.text ?: "Đã thực thi tác vụ.")
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(TAG, "Live tool call timed out after 90000ms")
+                        JSONObject().put("error", "Hệ thống phản hồi quá chậm, vui lòng thử lại.")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Live tool call error: ${e.message}", e)
+                        JSONObject().put("error", "Không thể thực thi tác vụ lúc này.")
+                    }
                     geminiLiveEngine?.sendToolResponse(callId, responseJson)
                 }
             }
@@ -528,14 +973,24 @@ class JarvisService : Service() {
     }
 
     /**
-     * STANDBY: AudioPipeline active, Detector & ClapDetector receiving PCM stream
+     * STANDBY: Trạng thái chờ từ khóa (Standby)
+     * Kích hoạt AudioPipeline, OpenWakeWordDetector & ClapDetector để lắng nghe từ khóa "Jarvis" hoặc tiếng vỗ tay.
+     * Lưu ý: Nếu đang trong tiến trình phê duyệt giọng nói (awaitingConfirmation hoặc isListeningForConfirmation),
+     * giữ nguyên cờ Voice Mode (_isVoiceMode = true) để tránh UI tự động bật Popup.
      */
     private fun transitionToStandby() {
+        if (!awaitingConfirmation && !isListeningForConfirmation) {
+            _isInteractingViaVoice.value = false
+            _isVoiceMode.value = false
+            _isWaitingForVoiceConfirm.value = false
+        }
         bargeInJob?.cancel()
         bargeInJob = null
+        listeningSetupJob?.cancel()
         cancelTimeouts()
         activeErrorSpeech = false
         _audioLevel.value = 0f
+        audioRouteManager?.applyForState(AudioRouteState.STANDBY)
         audioFocusManager?.abandonFocus()
         tts?.stop()
         sttEngine?.stopListening()
@@ -555,40 +1010,95 @@ class JarvisService : Service() {
             pipeline = AudioPipeline()
             audioPipeline = pipeline
         }
-        if (!pipeline.isRunning()) {
-            pipeline.start()
+
+        val startPipelineAndDetectors = {
+            if (!_wakeWordOn.value && !isLiveModeEnabled) {
+                updateState(JarvisState.Muted)
+            } else {
+                if (!pipeline.isRunning()) {
+                    pipeline.start()
+                }
+                updateState(JarvisState.Standby)
+
+                if (_wakeWordOn.value) {
+                    detector?.startListening(pipeline, object : WakeWordDetector.Listener {
+                        override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
+                            val score = _kwsScore.value ?: 0f
+                            Log.i(TAG, "WAKE source=WAKE_WORD score=$score at timestamp=$detectedTimestampMs (start=$keywordStartTimestampMs)")
+                            transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "WAKE_WORD", score = score)
+                        }
+
+                        override fun onError(message: String) {
+                            Log.e(TAG, "Wake word detector error: $message")
+                        }
+                    })
+
+                    clapDetector?.startListening(pipeline, object : WakeWordDetector.Listener {
+                        override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
+                            Log.i(TAG, "WAKE source=CLAP score=1.0 at timestamp=$detectedTimestampMs")
+                            transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "CLAP", score = 1.0f)
+                        }
+
+                        override fun onError(message: String) {
+                            Log.e(TAG, "Clap detector error: $message")
+                        }
+                    })
+                }
+            }
         }
 
-        updateState(JarvisState.Standby)
-
-        if (_wakeWordOn.value) {
-            detector?.startListening(pipeline, object : WakeWordDetector.Listener {
-                override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
-                    val score = _kwsScore.value ?: 0f
-                    Log.i(TAG, "WAKE source=WAKE_WORD score=$score at timestamp=$detectedTimestampMs (start=$keywordStartTimestampMs)")
-                    transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "WAKE_WORD", score = score)
+        if (!pipeline.isRunning()) {
+            // Chỉ cập nhật Standby nếu không phải đang chờ xác nhận
+            if (!awaitingConfirmation && !isListeningForConfirmation) {
+                updateState(JarvisState.Standby)
+            }
+            mainHandler.postDelayed({
+                if (_state.value is JarvisState.Standby) {
+                    startPipelineAndDetectors()
                 }
-
-                override fun onError(message: String) {
-                    Log.e(TAG, "Wake word detector error: $message")
-                }
-            })
-
-            clapDetector?.startListening(pipeline, object : WakeWordDetector.Listener {
-                override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
-                    Log.i(TAG, "WAKE source=CLAP score=1.0 at timestamp=$detectedTimestampMs")
-                    transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "CLAP", score = 1.0f)
-                }
-
-                override fun onError(message: String) {
-                    Log.e(TAG, "Clap detector error: $message")
-                }
-            })
+            }, 200L)
+        } else {
+            startPipelineAndDetectors()
         }
     }
 
     /**
-     * HANDOFF: Stop detectors & release AudioPipeline mic BEFORE starting STT
+     * BƯỚC 1: Kích hoạt luồng thoại thủ công từ nút Mic trên giao diện UI.
+     * Tái sử dụng luồng transitionToHandoff() để đồng nhất quản lý Microphone,
+     * xác minh giọng nói và duy trì trạng thái phiên thoại chung với JarvisService.
+     */
+    fun startManualVoiceInteraction() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { startManualVoiceInteraction() }
+            return
+        }
+        _isVoiceMode.value = true
+        _isInteractingViaVoice.value = true
+        val now = System.currentTimeMillis()
+        transitionToHandoff(
+            detectedMs = now,
+            keywordStartMs = (now - 1000L).coerceAtLeast(0L),
+            source = "UI_MIC",
+            score = 1.0f
+        )
+    }
+
+    /**
+     * Dừng phát âm TTS hoặc dừng thu âm STT hiện tại khi bấm nút Mic trên UI.
+     */
+    fun stopSpeakingOrListening() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stopSpeakingOrListening() }
+            return
+        }
+        sttEngine?.stopListening()
+        tts?.stop()
+        transitionToStandby()
+    }
+
+    /**
+     * HANDOFF: Trạng thái phát hiện từ khóa (Handoff)
+     * Đặt cờ Voice Mode (_isVoiceMode = true), dừng detector thu âm Wake Word để chuẩn bị nhường Microphone cho STT.
      */
     fun transitionToHandoff(
         detectedMs: Long,
@@ -603,6 +1113,9 @@ class JarvisService : Service() {
 
         if (_state.value !is JarvisState.Standby) return
 
+        listeningSetupJob?.cancel()
+        audioRouteManager?.applyForState(AudioRouteState.STANDBY)
+        _isVoiceMode.value = true
         detector?.stopListening()
         clapDetector?.stopListening()
         try {
@@ -636,81 +1149,169 @@ class JarvisService : Service() {
     }
 
     /**
-     * LISTENING: SttEngine active receiving PCM stream
+     * LUỒNG MIC & LẮNG NGHE (LISTENING):
+     * 1. Nhả AudioPipeline của Wake Word (dừng thu âm PCM) để giải phóng phần cứng Microphone hoàn toàn cho SpeechRecognizer.
+     * 2. BƯỚC 2 (Giải quyết Lỗi Code 11): Tạm dừng 300ms cho Android AudioFlinger giải phóng hoàn toàn tài nguyên phần cứng Mic.
+     * 3. Bật SttEngine (SpeechRecognizer) lắng nghe câu lệnh nói hoặc câu trả lời "Đồng ý" / "Hủy".
      */
     private fun transitionToListening(startTimestampMs: Long) {
         cancelTimeouts()
-        val pipeline = audioPipeline ?: return
+        listeningSetupJob?.cancel()
+
+        // 1. Nhả AudioPipeline và WakeWord Detectors để giải phóng phần cứng Mic cho SpeechRecognizer
+        try {
+            Log.i(TAG, "Releasing AudioPipeline before STT: exists=${audioPipeline != null}, isRunning=${audioPipeline?.isRunning() == true}")
+            detector?.stopListening()
+            clapDetector?.stopListening()
+            audioPipeline?.stop()
+            audioPipeline?.release()
+            audioPipeline = null
+        } catch (e: Exception) {
+            Log.w(TAG, "Lỗi nhả AudioPipeline trước khi bật STT: ${e.message}")
+        }
 
         audioFocusManager?.requestFocus()
-        updateState(JarvisState.Listening())
-        Log.i(TAG, "STT start: listening session initiated")
+        _isInteractingViaVoice.value = true
+        _isVoiceMode.value = true
+        _isWaitingForVoiceConfirm.value = isListeningForConfirmation
+        updateState(JarvisState.Listening(partialText = ""))
+        Log.i(TAG, "STT start: listening session initiated (confirmMode=$isListeningForConfirmation)")
 
-        // Setup 8s No Speech Timeout
+        val timeoutMs = if (isListeningForConfirmation) 20_000L else TIMEOUT_LISTENING_NO_SPEECH_MS
         listeningTimeoutRunnable = Runnable {
-            Log.w(TAG, "STT error: Speech timeout (8s no speech heard)")
+            Log.w(TAG, "STT error: Speech timeout (${timeoutMs / 1000}s no speech heard)")
             _audioLevel.value = 0f
-            handleVoiceError(
-                hudMessage = "Không nghe thấy câu lệnh (8s timeout)",
-                speakText = "Tôi không nghe thấy câu lệnh, vui lòng thử lại."
-            )
-        }
-        mainHandler.postDelayed(listeningTimeoutRunnable!!, TIMEOUT_LISTENING_NO_SPEECH_MS)
-
-        sttEngine?.startListening(pipeline, startTimestampMs, object : SttEngine.Listener {
-            override fun onReady() {
-                Log.i(TAG, "STT ready")
-            }
-
-            override fun onLevel(level: Float) {
-                _audioLevel.value = level
-            }
-
-            override fun onPartialResult(text: String) {
-                Log.d(TAG, "STT partial result received (chars=${text.length})")
-                if (_state.value is JarvisState.Listening) {
-                    updateState(JarvisState.Listening(partialText = text))
-                }
-            }
-
-            override fun onEndOfSpeech() {
-                Log.i(TAG, "STT endOfSpeech")
-                _audioLevel.value = 0f
-            }
-
-            override fun onFinalResult(text: String) {
-                cancelListeningTimeout()
-                _audioLevel.value = 0f
-                sttEngine?.stopListening()
-
-                val cleanText = text.trim()
-                Log.i(TAG, "STT final result received (chars=${cleanText.length})")
-
-                if (cleanText.isBlank()) {
-                    handleVoiceError(
-                        hudMessage = "Không nhận diện được nội dung",
-                        speakText = "Tôi không nghe rõ câu lệnh."
-                    )
-                } else if (isEmergencyStopCommand(cleanText)) {
-                    handleEmergencyStopCommand(cleanText)
-                } else if (isSleepCommand(cleanText)) {
-                    handleSleepCommand(cleanText)
-                } else {
-                    transitionToThinking(cleanText)
-                }
-            }
-
-            override fun onError(message: String) {
-                cancelListeningTimeout()
-                _audioLevel.value = 0f
-                sttEngine?.stopListening()
-                Log.e(TAG, "STT error: $message")
+            if (isListeningForConfirmation) {
+                onConfirmationTimeout()
+            } else {
                 handleVoiceError(
-                    hudMessage = message,
-                    speakText = "Tôi không nghe rõ câu lệnh, vui lòng thử lại."
+                    hudMessage = "Không nghe thấy câu lệnh (${timeoutMs / 1000}s timeout)",
+                    speakText = "Tôi không nghe thấy câu lệnh, vui lòng thử lại."
                 )
             }
-        })
+        }
+        mainHandler.postDelayed(listeningTimeoutRunnable!!, timeoutMs)
+
+        listeningSetupJob = scope.launch {
+            val routeManager = audioRouteManager ?: AudioRouteManager.getInstance(this@JarvisService).also {
+                audioRouteManager = it
+            }
+            val routeState = routeManager.resolveListeningState()
+            routeManager.applyForState(routeState)
+            val scoReady = if (routeState == AudioRouteState.LISTENING_BT) {
+                val ok = routeManager.awaitScoReady(1200L)
+                Log.i(TAG, "SCO ready after await: $ok")
+                ok
+            } else {
+                true
+            }
+
+            if (!scoReady && routeState == AudioRouteState.LISTENING_BT) {
+                Log.w(TAG, "SCO not ready in 1200ms. Proceeding with PhoneMic (graceful degradation).")
+            }
+
+            if (_state.value is JarvisState.Listening) {
+                if (audioPipeline != null) {
+                    Log.w(TAG, "audioPipeline was still non-null before STT start (isRunning=${audioPipeline?.isRunning()}); stopping and releasing.")
+                    runCatching {
+                        audioPipeline?.stop()
+                        audioPipeline?.release()
+                    }
+                    audioPipeline = null
+                } else {
+                    Log.i(TAG, "AudioPipeline confirmed stopped and released before sttEngine.startListening()")
+                }
+                val pipeline = AudioPipeline()
+                sttEngine?.startListening(pipeline, startTimestampMs, object : SttEngine.Listener {
+                    override fun onReady() {
+                        Log.i(TAG, "STT ready")
+                    }
+
+                    override fun onLevel(level: Float) {
+                        _audioLevel.value = level
+                    }
+
+                    override fun onPartialResult(text: String) {
+                        Log.d(TAG, "STT partial result received (chars=${text.length})")
+                        if (_state.value is JarvisState.Listening) {
+                            updateState(JarvisState.Listening(partialText = text))
+                        }
+                    }
+
+                    override fun onEndOfSpeech() {
+                        Log.i(TAG, "STT endOfSpeech")
+                        _audioLevel.value = 0f
+                        if (_state.value is JarvisState.Listening) {
+                            updateState(JarvisState.Thinking(prompt = "Đang xử lý âm thanh..."))
+                        }
+                    }
+
+                    override fun onFinalResult(text: String) {
+                        cancelListeningTimeout()
+                        Log.i(TAG, "STT final result raw: '$text'")
+                        val cleanText = text.trim()
+                        if (cleanText.isBlank()) {
+                            if (isListeningForConfirmation) {
+                                onConfirmationTimeout()
+                            } else {
+                                handleVoiceError(
+                                    hudMessage = "Không nhận diện được nội dung",
+                                    speakText = "Tôi không nghe rõ câu lệnh."
+                                )
+                            }
+                            return
+                        }
+
+                        scope.launch {
+                            val startCorrectionTime = System.currentTimeMillis()
+                            val correctedText = when {
+                                isListeningForConfirmation -> cleanText
+                                cleanText.length < 5 -> cleanText
+                                isUserConfirming(cleanText) || isUserRejecting(cleanText) -> cleanText
+                                else -> runCatching {
+                                    val currentBrain = brain
+                                    if (currentBrain != null) {
+                                        withTimeoutOrNull(3000L) {
+                                            withContext(Dispatchers.IO) {
+                                                currentBrain.correctSttErrors(cleanText)
+                                            }
+                                        }
+                                    } else {
+                                        cleanText
+                                    }
+                                }.getOrNull() ?: cleanText
+                            }.ifBlank { cleanText }
+
+                            val duration = System.currentTimeMillis() - startCorrectionTime
+                            Log.i(TAG, "STT correction took ${duration}ms, result: '$correctedText'")
+
+                            if (isListeningForConfirmation) {
+                                onConfirmationResult(correctedText)
+                            } else if (isEmergencyStopCommand(correctedText)) {
+                                handleEmergencyStopCommand(correctedText)
+                            } else if (isSleepCommand(correctedText)) {
+                                handleSleepCommand(correctedText)
+                            } else {
+                                transitionToThinking(correctedText)
+                            }
+                        }
+                    }
+
+                    override fun onError(message: String) {
+                        cancelListeningTimeout()
+                        Log.e(TAG, "STT error: $message")
+                        if (isListeningForConfirmation) {
+                            onConfirmationTimeout()
+                        } else {
+                            handleVoiceError(
+                                hudMessage = message,
+                                speakText = "Tôi không nghe rõ câu lệnh, vui lòng thử lại."
+                            )
+                        }
+                    }
+                })
+            }
+        }
     }
 
     private fun getActiveSessionHistory(): List<ChatMessage> {
@@ -738,13 +1339,23 @@ class JarvisService : Service() {
     }
 
     /**
-     * THINKING: Query LocalBrain API
+     * THINKING: Trạng thái xử lý trí tuệ nhân tạo (Thinking)
+     * Gửi câu lệnh thoại tới Bộ não (Brain/LLM) và thực thi các công cụ (ToolExecutor).
      */
     private fun transitionToThinking(prompt: String) {
         thinkingJob?.cancel()
+        listeningSetupJob?.cancel()
         cancelTimeouts()
+        audioRouteManager?.applyForState(AudioRouteState.THINKING)
         _audioLevel.value = 0f
-        updateState(JarvisState.Thinking(prompt = prompt))
+        try {
+            audioPipeline?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to pause AudioPipeline before Thinking: ${e.message}")
+        }
+        val initialThinkingStatus = if (ResearchOrchestrator.isResearchIntent(prompt)) "Đang nghiên cứu sâu..." else prompt
+        updateState(JarvisState.Thinking(prompt = initialThinkingStatus))
+        playThinkingCue()
         val isOwner = isOwnerSessionAuthenticated()
         Log.i(TAG, "Brain.ask request received (chars=${prompt.length}, isOwner=$isOwner)")
 
@@ -752,7 +1363,9 @@ class JarvisService : Service() {
         if (!isOwner) {
             val lowerPrompt = prompt.lowercase(Locale.getDefault())
             val isPublicQuery = lowerPrompt.contains("giờ") || lowerPrompt.contains("thời tiết") ||
-                    lowerPrompt.contains("ngày mấy") || lowerPrompt.contains("thứ mấy")
+                    lowerPrompt.contains("ngày mấy") || lowerPrompt.contains("thứ mấy") ||
+                    lowerPrompt.contains("giá vàng") || lowerPrompt.contains("tin tức") ||
+                    lowerPrompt.contains("hôm nay")
 
             if (!isPublicQuery) {
                 Log.w(TAG, "Blocked guest command (chars=${prompt.length})")
@@ -767,15 +1380,15 @@ class JarvisService : Service() {
         val requestId = System.currentTimeMillis()
         currentThinkingRequestId = requestId
 
-        // Setup 30s Thinking Timeout
+        // Setup 90s Thinking Timeout
         thinkingTimeoutRunnable = Runnable {
             if (currentThinkingRequestId == requestId) {
-                Log.w(TAG, "Brain.ask error: Timeout (30s)")
+                Log.w(TAG, "Brain.ask error: Timeout (90s)")
                 thinkingJob?.cancel()
                 thinkingJob = null
                 handleVoiceError(
-                    hudMessage = "Hết thời gian phản hồi (30s timeout)",
-                    speakText = "Hệ thống phản hồi quá chậm, vui lòng thử lại."
+                    hudMessage = "Quá trình nghiên cứu mất quá nhiều thời gian, vui lòng thử lại sau.",
+                    speakText = "Quá trình nghiên cứu mất quá nhiều thời gian, vui lòng thử lại sau."
                 )
             }
         }
@@ -786,16 +1399,24 @@ class JarvisService : Service() {
                 val currentBrain = brain
                 val currentHistory = getActiveSessionHistory()
 
+                (currentBrain as? LocalBrain)?.onStatusUpdate = { status ->
+                    if (currentThinkingRequestId == requestId) {
+                        updateState(JarvisState.Thinking(prompt = status))
+                    }
+                }
+
                 val reply = if (currentBrain != null) {
-                    withTimeout(15_000L) {
+                    withTimeout(90_000L) {
                         withContext(Dispatchers.IO) {
+                            Log.d("BRAIN_DEBUG", "1. Bắt đầu gọi ask")
                             currentBrain.ask(
                                 UserInput(
                                     text = prompt,
                                     history = currentHistory,
                                     speakerScore = lastSpeakerVerifyScore,
                                     isOwner = isOwnerSessionAuthenticated(),
-                                    source = lastSpeakerSource
+                                    source = lastSpeakerSource,
+                                    channel = "voice"
                                 )
                             )
                         }
@@ -818,6 +1439,50 @@ class JarvisService : Service() {
                         hudMessage = replyText ?: "Không thể kết nối, vui lòng thử lại",
                         speakText = replyText ?: "Không thể kết nối, vui lòng thử lại"
                     )
+                    return@launch
+                }
+
+                if (reply?.requiresBiometric == true) {
+                    Log.i(TAG, "TWO_FACTOR via voice: user must open app for biometric")
+                    val biometricText = "Thao tác này yêu cầu xác thực sinh trắc học trên điện thoại. Vui lòng mở ứng dụng để xác thực."
+                    _isInteractingViaVoice.value = false
+                    _isVoiceMode.value = false
+                    _isWaitingForVoiceConfirm.value = false
+                    awaitingConfirmation = false
+                    _conversationVersion.value += 1
+
+                    try {
+                        val openIntent = Intent(this@JarvisService, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        }
+                        startActivity(openIntent)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to launch MainActivity for biometric authentication: ${e.message}")
+                    }
+
+                    transitionToSpeaking(biometricText)
+                    return@launch
+                }
+
+                if (reply?.requiresConfirmation == true) {
+                    val hasMicPermission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    pendingVoiceToolName = reply.pendingActionName
+                    pendingVoiceAction = reply.pendingArgs
+                    Log.i(TAG, "Pending voice action saved: tool=${pendingVoiceToolName}, hasArgs=${pendingVoiceAction != null}")
+                    _isInteractingViaVoice.value = true
+                    _isVoiceMode.value = true
+                    _isWaitingForVoiceConfirm.value = true
+                    awaitingConfirmation = true
+                    _conversationVersion.value += 1
+                    if (hasMicPermission) {
+                        val confirmQuestion = if (reply.text.isNotBlank()) reply.text else "JARVIS xin phép: ${reply.pendingActionName ?: "thực hiện thao tác"}. Bạn đồng ý không?"
+                        transitionToSpeaking(confirmQuestion)
+                    } else {
+                        _isInteractingViaVoice.value = false
+                        _isVoiceMode.value = false
+                        transitionToSpeaking(replyText ?: "Thao tác yêu cầu phê duyệt từ chủ nhân.")
+                    }
                     return@launch
                 }
 
@@ -844,11 +1509,11 @@ class JarvisService : Service() {
                 }
             } catch (e: TimeoutCancellationException) {
                 if (currentThinkingRequestId == requestId) {
-                    Log.w(TAG, "Brain.ask timeout after 15000ms")
+                    Log.w(TAG, "Brain.ask timeout after 90000ms")
                     cancelThinkingTimeout()
                     handleVoiceError(
-                        hudMessage = "Không thể kết nối, vui lòng thử lại",
-                        speakText = "Không thể kết nối, vui lòng thử lại"
+                        hudMessage = "Quá trình nghiên cứu mất quá nhiều thời gian, vui lòng thử lại sau.",
+                        speakText = "Quá trình nghiên cứu mất quá nhiều thời gian, vui lòng thử lại sau."
                     )
                 }
             } catch (e: Exception) {
@@ -860,24 +1525,151 @@ class JarvisService : Service() {
                         speakText = "Đã xảy ra lỗi khi kết nối bộ não."
                     )
                 }
+            } finally {
+                if (currentThinkingRequestId == requestId) {
+                    cancelThinkingTimeout()
+                    if (_state.value is JarvisState.Thinking) {
+                        transitionToStandby()
+                    }
+                }
             }
         }
     }
 
+    private fun onConfirmationResult(text: String) {
+        isListeningForConfirmation = false
+        awaitingConfirmation = false
+        _isWaitingForVoiceConfirm.value = false
+        if (text.isBlank()) {
+            onConfirmationTimeout()
+            return
+        }
+
+        when {
+            isUserConfirming(text) -> {
+                scope.launch {
+                    val toolName = pendingVoiceToolName
+                    val toolArgs = pendingVoiceAction
+                    pendingVoiceToolName = null
+                    pendingVoiceAction = null
+                    awaitingConfirmation = false
+                    isListeningForConfirmation = false
+                    _isWaitingForVoiceConfirm.value = false
+
+                    if (toolName != null && toolArgs != null) {
+                        val res = withContext(Dispatchers.IO) {
+                            toolExecutor?.execute(
+                                name = toolName,
+                                args = toolArgs,
+                                speakerScore = lastSpeakerVerifyScore,
+                                isOwner = isOwnerSessionAuthenticated(),
+                                isSessionApproved = true,
+                                isVoiceInput = true
+                            )
+                        }
+                        _conversationVersion.value += 1
+
+                        val isSuccess = res?.data?.optBoolean("success", false) == true
+
+                        if (isSuccess && (toolName == "place_call" || toolName == "open_settings")) {
+                            Log.i(TAG, "$toolName succeeded, skipping rephrase + TTS")
+                            transitionToStandby()
+                            return@launch
+                        }
+
+                        val externalUiTools = setOf("set_alarm", "create_event")
+                        if (isSuccess && toolName in externalUiTools) {
+                            Log.i(TAG, "$toolName succeeded. Skipping TTS (external app takes over audio/UI)")
+                            transitionToStandby()
+                            return@launch
+                        }
+
+                        val rawMsg = res?.data?.optString("message").orEmpty().ifBlank { "Đã thực hiện." }
+                        val msg = if (isSuccess) {
+                            val localBrain = brain as? LocalBrain
+                            if (localBrain != null) {
+                                withContext(Dispatchers.IO) {
+                                    localBrain.rephraseToolResult("xác nhận thao tác", rawMsg)
+                                }
+                            } else {
+                                rawMsg
+                            }
+                        } else {
+                            rawMsg
+                        }
+                        transitionToSpeaking(msg)
+                    } else {
+                        Log.w(TAG, "Pending voice action lost, cannot execute")
+                        transitionToSpeaking("Không tìm thấy thao tác đang chờ, vui lòng thử lại.")
+                    }
+                }
+            }
+
+            isUserRejecting(text) -> {
+                pendingVoiceToolName = null
+                pendingVoiceAction = null
+                awaitingConfirmation = false
+                isListeningForConfirmation = false
+                _isWaitingForVoiceConfirm.value = false
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        toolExecutor?.rejectLatestPendingApproval()
+                    }
+                    _conversationVersion.value += 1
+                    transitionToSpeaking("Đã hủy")
+                }
+            }
+
+            else -> {
+                onConfirmationTimeout()
+            }
+        }
+    }
+
+    private fun onConfirmationTimeout() {
+        pendingVoiceToolName = null
+        pendingVoiceAction = null
+        awaitingConfirmation = false
+        isListeningForConfirmation = false
+        _isWaitingForVoiceConfirm.value = false
+        sttEngine?.stopListening()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                toolExecutor?.rejectLatestPendingApproval()
+            }
+            _conversationVersion.value += 1
+            transitionToSpeaking("Tôi không nghe rõ, đã hủy hành động")
+        }
+    }
+
+    private var speakingStartedAt = 0L
+    private var isSpeakingProactive = false
+
     /**
-     * SPEAKING: TextToSpeech reading response
+     * SPEAKING: Trạng thái phát âm phản hồi (Speaking)
+     * Đọc câu trả lời hoặc câu hỏi xin phép phê duyệt bằng tổng hợp giọng nói TTS.
      */
-    private fun transitionToSpeaking(text: String) {
+    private fun transitionToSpeaking(text: String, isProactive: Boolean = false) {
+        _isInteractingViaVoice.value = true
         cancelTimeouts()
+        listeningSetupJob?.cancel()
         bargeInJob?.cancel()
         bargeInJob = null
         _audioLevel.value = 0f
-        updateState(JarvisState.Speaking(text = text))
-        Log.i(TAG, "TTS started (chars=${text.length})")
+        speakingStartedAt = System.currentTimeMillis()
+        isSpeakingProactive = isProactive
+
+        audioFocusManager?.requestFocus()
+        audioRouteManager?.applyForState(AudioRouteState.SPEAKING)
+        Log.i(TAG, "TTS start: scoActive=${audioRouteManager?.isScoActive()}, route=${audioRouteManager?.currentState()}")
+
+        val cleanText = AndroidTextToSpeech.stripMarkdown(text)
+        updateState(JarvisState.Speaking(text = cleanText))
+        Log.i(TAG, "TTS started (chars=${cleanText.length}, isProactive=$isProactive)")
 
         // MỤC 3.5: Kích hoạt Barge-in (Ngắt lời khi người dùng nói to)
         val pipeline = audioPipeline
-        if (pipeline != null) {
+        if (pipeline != null && !awaitingConfirmation && !isSpeakingProactive) {
             if (!pipeline.isRunning()) {
                 pipeline.start()
             }
@@ -885,8 +1677,8 @@ class JarvisService : Service() {
                 pipeline.pcmFlow.collect {
                     if (_state.value is JarvisState.Speaking) {
                         val currentRms = pipeline.currentRms
-                        if (currentRms > 1000.0) {
-                            Log.i(TAG, "Barge-in detected! Stopping TTS.")
+                        if (currentRms > 2500.0 && System.currentTimeMillis() - speakingStartedAt > 1500L) {
+                            Log.i(TAG, "Barge-in detected! Stopping TTS. (rms=$currentRms)")
                             tts?.stop()
                             transitionToStandby()
                         }
@@ -930,7 +1722,28 @@ class JarvisService : Service() {
         }
     }
 
+    private fun playThinkingCue() {
+        triggerHapticFeedback()
+        try {
+            val toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 50)
+            toneGenerator.startTone(ToneGenerator.TONE_PROP_ACK, 80)
+            mainHandler.postDelayed({
+                try {
+                    toneGenerator.release()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to release ToneGenerator: ${e.message}")
+                }
+            }, 150L)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to play thinking cue: ${e.message}")
+        }
+    }
+
     private fun transitionToMuted(fromUserAction: Boolean = false) {
+        awaitingConfirmation = false
+        isListeningForConfirmation = false
+        _isInteractingViaVoice.value = false
+        _isVoiceMode.value = false
         if (fromUserAction) {
             val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
             prefs.edit().putBoolean("is_user_muted", true).apply()
@@ -939,7 +1752,10 @@ class JarvisService : Service() {
         bargeInJob = null
         thinkingJob?.cancel()
         thinkingJob = null
+        listeningSetupJob?.cancel()
         cancelTimeouts()
+        audioRouteManager?.applyForState(AudioRouteState.MUTED)
+        audioFocusManager?.abandonFocus()
         _audioLevel.value = 0f
         silentKeeper?.stop()
         detector?.stopListening()
@@ -1041,6 +1857,7 @@ class JarvisService : Service() {
     }
 
     private fun cancelTimeouts() {
+        listeningSetupJob?.cancel()
         cancelListeningTimeout()
         cancelThinkingTimeout()
     }
@@ -1059,15 +1876,31 @@ class JarvisService : Service() {
 
     @SuppressLint("InlinedApi")
     private fun startForegroundNotification() {
+        val hasMicPermission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasMicPermission) {
+            Log.w(TAG, "RECORD_AUDIO not granted. Cannot start FGS microphone. Stopping service.")
+            stopSelf()
+            return
+        }
         val notification = buildNotification(JarvisState.Standby)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "startForeground MICROPHONE failed: ${e.message}", e)
+                stopSelf()
+            }
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            try {
+                startForeground(NOTIFICATION_ID, notification)
+            } catch (e: Exception) {
+                Log.e(TAG, "startForeground failed: ${e.message}", e)
+                stopSelf()
+            }
         }
     }
 
@@ -1078,9 +1911,7 @@ class JarvisService : Service() {
     }
 
     private fun buildNotification(state: JarvisState): Notification {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
+        val intent = LauncherIntentFactory.createOpenAppIntent(this)
         val pendingIntent = PendingIntent.getActivity(
             this,
             0,
@@ -1102,10 +1933,13 @@ class JarvisService : Service() {
             is JarvisState.Standby -> "Lắng nghe từ khóa \"Jarvis\"..."
             is JarvisState.Handoff -> "Đã phát hiện \"Jarvis\"!"
             is JarvisState.Listening -> "Đang nghe câu lệnh..."
-            is JarvisState.Thinking -> "Đang xử lý..."
+            is JarvisState.Thinking -> if (state.prompt.isNotBlank()) state.prompt else "Đang xử lý..."
             is JarvisState.Speaking -> "Đang trả lời..."
             is JarvisState.Muted -> "Tạm dừng thu âm (MUTED)"
             is JarvisState.Error -> "Lỗi: ${state.message}"
+            is JarvisState.Offline -> "Mất kết nối mạng (OFFLINE)"
+            is JarvisState.LocalOnly -> "Đang dùng Local LLM"
+            is JarvisState.WaitingApproval -> "Đang chờ duyệt lệnh"
         }
 
         val muteActionTitle = if (state is JarvisState.Muted) "Bật lại / Unmute" else "Tắt / Mute"
@@ -1189,7 +2023,53 @@ class JarvisService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (activeInstance == this) {
+            activeInstance = null
+        }
+        networkCallback?.let { cb ->
+            try {
+                connectivityManager?.unregisterNetworkCallback(cb)
+                Log.i(TAG, "Unregistered network callback")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to unregister network callback: ${e.message}")
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (thermalListener as? PowerManager.OnThermalStatusChangedListener)?.let { listener ->
+                val powerManager = getSystemService(POWER_SERVICE) as? PowerManager
+                try {
+                    powerManager?.removeThermalStatusListener(listener)
+                    Log.i(TAG, "Removed thermal status listener")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to remove thermal status listener: ${e.message}")
+                }
+            }
+        }
+        bluetoothReceiver?.let { receiver ->
+            try {
+                unregisterReceiver(receiver)
+                Log.i(TAG, "Unregistered BluetoothReceiver")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to unregister BluetoothReceiver: ${e.message}")
+            }
+        }
+        dynamicBatteryReceiver?.let { receiver ->
+            try {
+                unregisterReceiver(receiver)
+                Log.i(TAG, "Unregistered dynamic BatteryReceiver")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to unregister dynamic BatteryReceiver: ${e.message}")
+            }
+        }
+        try {
+            unregisterReceiver(powerConnectionReceiver)
+            Log.i(TAG, "Unregistered powerConnectionReceiver")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to unregister powerConnectionReceiver: ${e.message}")
+        }
         Log.d(TAG, "JarvisService onDestroy")
+        listeningSetupJob?.cancel()
+        audioRouteManager?.applyForState(AudioRouteState.MUTED)
         silentKeeper?.stop()
         mediaSession?.release()
         transitionToMuted()

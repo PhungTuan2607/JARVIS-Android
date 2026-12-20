@@ -2,20 +2,26 @@ package com.jarvis.mobile.voice.stt
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.voice.audio.AudioRouteManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class AndroidSpeechToText(
-    context: Context
-) : SpeechToTextEngine {
+    context: Context,
+    private val audioRouteManager: AudioRouteManager = AudioRouteManager.getInstance(context.applicationContext)
+) : SttEngine {
 
     companion object {
         private const val TAG = "STT"
@@ -23,11 +29,12 @@ class AndroidSpeechToText(
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var recognizer: SpeechRecognizer? = null
-    private var listener: SpeechToTextEngine.Listener? = null
+    private var listener: SttEngine.Listener? = null
 
-    override fun startListening(listener: SpeechToTextEngine.Listener) {
+    override fun startListening(listener: SttEngine.Listener) {
         this.listener = listener
 
         if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
@@ -37,11 +44,13 @@ class AndroidSpeechToText(
         }
 
         try {
+
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
                 recognizer?.setRecognitionListener(recognitionListener)
             }
 
+            val audioSource = audioRouteManager.getAudioSourceForRecording()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -50,10 +59,22 @@ class AndroidSpeechToText(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putExtra(
+                        RecognizerIntent.EXTRA_AUDIO_SOURCE,
+                        audioSource
+                    )
+                }
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             }
 
-            Log.i(TAG, "STT start: SpeechRecognizer starting with language=vi-VN")
+            Log.i(
+                TAG,
+                "STT audioSource=${if (audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) "VOICE_COMMUNICATION" else "VOICE_RECOGNITION"}"
+            )
             recognizer?.startListening(intent)
 
         } catch (e: SecurityException) {
@@ -80,6 +101,24 @@ class AndroidSpeechToText(
         recognizer?.destroy()
         recognizer = null
         listener = null
+    }
+
+    override fun resetRecognizer() {
+        Log.i(TAG, "STT resetRecognizer requested")
+        val resetBlock = Runnable {
+            try {
+                recognizer?.destroy()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error destroying recognizer during reset: ${e.message}")
+            } finally {
+                recognizer = null
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            resetBlock.run()
+        } else {
+            mainHandler.post(resetBlock)
+        }
     }
 
     private val recognitionListener = object : RecognitionListener {

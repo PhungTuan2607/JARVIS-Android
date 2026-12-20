@@ -1,6 +1,7 @@
 package com.jarvis.mobile.voice
 
 import android.content.Context
+import android.content.ContextWrapper
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.voice.verifier.MultiPhraseEnrollmentManager
 import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
@@ -36,8 +37,10 @@ class MultiPhraseEnrollmentTest {
         val verifier = ONNXSpeakerVerifier(context = null)
         val manager = MultiPhraseEnrollmentManager(verifier)
 
+        val fakeContext: Context = object : ContextWrapper(null) {}
+
         val result = manager.enrollOwnerMultiPhrase(
-            context = mock(Context::class.java),
+            context = fakeContext,
             speakersDb = mock(SpeakersDatabase::class.java),
             phrasesPcmList = listOf(listOf(ByteArray(0)))
         )

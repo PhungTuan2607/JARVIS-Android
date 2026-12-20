@@ -37,7 +37,6 @@ class TwentyCommandsAndroidTest {
         val brain = LocalBrain(
             apiKey = BuildConfig.GEMINI_API_KEY,
             model = BuildConfig.GEMINI_MODEL,
-            fallbackModel = BuildConfig.GEMINI_FALLBACK_MODEL,
             thinkingLevel = "low",
             toolExecutor = toolExecutor
         )

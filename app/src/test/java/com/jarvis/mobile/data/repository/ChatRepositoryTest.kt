@@ -4,6 +4,7 @@ import com.jarvis.mobile.data.local.dao.ChatDao
 import com.jarvis.mobile.data.local.entity.ChatMessageEntity
 import com.jarvis.mobile.data.local.entity.QuickCallEntity
 import com.jarvis.mobile.data.local.entity.SessionEntity
+import com.jarvis.mobile.domain.repository.ChatRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

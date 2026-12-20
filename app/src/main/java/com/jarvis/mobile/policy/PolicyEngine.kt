@@ -11,6 +11,7 @@ enum class RiskLevel(val code: Int) {
 enum class Decision {
     ALLOW,
     CONFIRM_REQUIRED,
+    TWO_FACTOR,
     DENY
 }
 
@@ -22,6 +23,23 @@ class PolicyEngine {
 
     companion object {
         private val TOOL_RISK_MAP = mapOf(
+            "web_search" to RiskLevel.LEVEL_0_VIEW,
+            "knowledge_search" to RiskLevel.LEVEL_0_VIEW,
+            "get_system_health" to RiskLevel.LEVEL_0_VIEW,
+            "list_improvement_proposals" to RiskLevel.LEVEL_0_VIEW,
+            "report_missing_capability" to RiskLevel.LEVEL_0_VIEW,
+            "execute_long_task" to RiskLevel.LEVEL_0_VIEW,
+            "read_notifications" to RiskLevel.LEVEL_1_MILD,
+            "list_workflows" to RiskLevel.LEVEL_0_VIEW,
+            "create_workflow" to RiskLevel.LEVEL_2_SENSITIVE,
+            "create_workflow_graph" to RiskLevel.LEVEL_2_SENSITIVE,
+            "delete_workflow" to RiskLevel.LEVEL_2_SENSITIVE,
+            "list_automations" to RiskLevel.LEVEL_0_VIEW,
+            "create_automation" to RiskLevel.LEVEL_2_SENSITIVE,
+            "delete_automation" to RiskLevel.LEVEL_2_SENSITIVE,
+            "list_proactive_rules" to RiskLevel.LEVEL_0_VIEW,
+            "create_proactive_rule" to RiskLevel.LEVEL_1_MILD,
+            "delete_proactive_rule" to RiskLevel.LEVEL_2_SENSITIVE,
             "get_weather" to RiskLevel.LEVEL_0_VIEW,
             "get_current_time" to RiskLevel.LEVEL_0_VIEW,
             "get_current_location" to RiskLevel.LEVEL_0_VIEW,
@@ -31,6 +49,7 @@ class PolicyEngine {
             "list_notes" to RiskLevel.LEVEL_0_VIEW,
             "list_reminders" to RiskLevel.LEVEL_0_VIEW,
             "recall" to RiskLevel.LEVEL_0_VIEW,
+            "recall_by_type" to RiskLevel.LEVEL_0_VIEW,
             "add_todo" to RiskLevel.LEVEL_1_MILD,
             "add_note" to RiskLevel.LEVEL_1_MILD,
             "add_vocabulary" to RiskLevel.LEVEL_1_MILD,
@@ -42,8 +61,18 @@ class PolicyEngine {
             "set_alarm" to RiskLevel.LEVEL_1_MILD,
             "toggle_flashlight" to RiskLevel.LEVEL_1_MILD,
             "set_voice" to RiskLevel.LEVEL_1_MILD,
+            "find_contact" to RiskLevel.LEVEL_1_MILD,
+            "get_events" to RiskLevel.LEVEL_1_MILD,
             "forget_memory" to RiskLevel.LEVEL_2_SENSITIVE,
-            "delete_todo" to RiskLevel.LEVEL_2_SENSITIVE
+            "delete_todo" to RiskLevel.LEVEL_2_SENSITIVE,
+            "place_call" to RiskLevel.LEVEL_2_SENSITIVE,
+            "create_event" to RiskLevel.LEVEL_2_SENSITIVE,
+            "delete_calendar_event" to RiskLevel.LEVEL_2_SENSITIVE,
+            "read_health_summary" to RiskLevel.LEVEL_2_SENSITIVE,
+            "wipe_data" to RiskLevel.LEVEL_3_HIGH,
+            "delete_all_memories" to RiskLevel.LEVEL_3_HIGH,
+            "export_master_key" to RiskLevel.LEVEL_3_HIGH,
+            "test_biometric_action" to RiskLevel.LEVEL_3_HIGH
         )
 
         private val PERSONAL_DATA_TOOLS = setOf(
@@ -52,9 +81,14 @@ class PolicyEngine {
             "list_todos",
             "list_reminders",
             "recall",
+            "recall_by_type",
             "remember",
             "forget_memory",
-            "delete_todo"
+            "delete_todo",
+            "read_health_summary",
+            "wipe_data",
+            "delete_all_memories",
+            "test_biometric_action"
         )
     }
 
@@ -102,7 +136,14 @@ class PolicyEngine {
                 }
             }
 
-            RiskLevel.LEVEL_3_HIGH,
+            RiskLevel.LEVEL_3_HIGH -> {
+                if (isPinVerified) {
+                    Decision.ALLOW
+                } else {
+                    Decision.TWO_FACTOR
+                }
+            }
+
             RiskLevel.LEVEL_4_BLOCKED -> Decision.DENY
         }
     }

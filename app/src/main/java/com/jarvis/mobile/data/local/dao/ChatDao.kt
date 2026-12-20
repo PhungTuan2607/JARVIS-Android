@@ -44,6 +44,9 @@ interface ChatDao {
     @Query("SELECT * FROM messages ORDER BY time ASC")
     suspend fun getAllMessages(): List<ChatMessageEntity>
 
+    @Query("DELETE FROM messages WHERE time < :threshold")
+    suspend fun deleteOldMessages(threshold: Long): Int
+
     @Query("DELETE FROM messages")
     suspend fun clearAllMessages()
 

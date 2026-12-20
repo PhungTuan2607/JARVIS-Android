@@ -18,8 +18,8 @@ import kotlinx.coroutines.withContext
  */
 class ServiceSttEngine(
     private val context: Context,
-    private val maxUtteranceDurationMs: Long = 15000L,
-    private val speechToTextFallback: SpeechToTextEngine = AndroidSpeechToText(context)
+    private val maxUtteranceDurationMs: Long = 30000L,
+    private val speechToTextFallback: SttEngine = AndroidSpeechToText(context)
 ) : SttEngine {
 
     companion object {
@@ -44,17 +44,17 @@ class ServiceSttEngine(
 
         Log.d(TAG, "Starting STT listening session from timestamp=$startTimestampMs")
 
-        // 1. Pause AudioPipeline to release microphone hardware for SpeechRecognizer
+        // 1. Release AudioPipeline to free AudioRecord hardware for SpeechRecognizer
         try {
-            audioPipeline.stop()
+            audioPipeline.release()
         } catch (e: Exception) {
-            Log.w(TAG, "Error stopping AudioPipeline prior to STT: ${e.message}")
+            Log.w(TAG, "Error releasing AudioPipeline prior to STT: ${e.message}")
         }
 
         listener.onReady()
 
         // 2. Delegate recognition session to SpeechRecognizer
-        speechToTextFallback.startListening(object : SpeechToTextEngine.Listener {
+        speechToTextFallback.startListening(object : SttEngine.Listener {
             override fun onReady() {
                 listener.onReady()
             }

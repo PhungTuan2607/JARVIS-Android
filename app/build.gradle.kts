@@ -17,6 +17,15 @@ val localProperties = Properties().apply {
     }
 }
 
+val tavilyApiKey = localProperties.getProperty(
+    "TAVILY_API_KEY",
+    ""
+)
+
+val escapedTavilyApiKey = tavilyApiKey
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 val geminiApiKey = localProperties.getProperty(
     "GEMINI_API_KEY",
     ""
@@ -72,6 +81,16 @@ android {
         testInstrumentationRunner =
             "androidx.test.runner.AndroidJUnitRunner"
 
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+
+        buildConfigField(
+            "String",
+            "TAVILY_API_KEY",
+            "\"\""
+        )
+
         buildConfigField(
             "String",
             "GEMINI_API_KEY",
@@ -126,6 +145,11 @@ android {
                 "GEMINI_API_KEY",
                 "\"$escapedApiKey\""
             )
+            buildConfigField(
+                "String",
+                "TAVILY_API_KEY",
+                "\"$escapedTavilyApiKey\""
+            )
         }
         create("upgradeTest") {
             initWith(getByName("debug"))
@@ -134,7 +158,13 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            buildConfigField(
+                "String",
+                "TAVILY_API_KEY",
+                "\"\""
+            )
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -149,6 +179,9 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            it.jvmArgs("-Dnet.bytebuddy.experimental=true")
+        }
     }
 
     compileOptions {
@@ -170,6 +203,7 @@ ksp {
 
 dependencies {
     implementation("com.llamatik:core:2.5.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     val composeBom =
         platform("androidx.compose:compose-bom:2024.12.01")
 
@@ -178,6 +212,7 @@ dependencies {
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.10.0")
+    implementation("androidx.biometric:biometric:1.1.0")
 
     implementation(
         "androidx.lifecycle:lifecycle-runtime-ktx:2.8.7"
@@ -213,9 +248,15 @@ dependencies {
     testImplementation("org.mockito:mockito-core:5.14.2")
     testImplementation("org.mockito.kotlin:mockito-kotlin:5.4.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
+    testImplementation("androidx.test:core:1.5.0")
 
     implementation("androidx.graphics:graphics-path:1.0.1")
     implementation("androidx.media:media:1.7.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.code.gson:gson:2.11.0")
+    implementation("com.github.jeziellago:compose-markdown:0.3.4")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("com.google.mlkit:text-recognition:16.0.0")
+    implementation("androidx.health.connect:connect-client:1.1.0-alpha07")
 }

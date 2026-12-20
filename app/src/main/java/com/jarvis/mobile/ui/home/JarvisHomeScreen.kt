@@ -1,6 +1,13 @@
 package com.jarvis.mobile.ui.home
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import org.json.JSONObject
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
+import androidx.fragment.app.FragmentActivity
+import com.jarvis.mobile.core.security.BiometricPromptHelper
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -29,6 +36,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -71,6 +79,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -87,9 +96,12 @@ import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.presentation.HomeViewModel
 import androidx.compose.ui.unit.sp
 import com.jarvis.mobile.domain.model.ChatMessage
+import com.jarvis.mobile.domain.model.HomeActions
+import com.jarvis.mobile.domain.model.HomeUiState
 import com.jarvis.mobile.ui.components.OrbState
 import com.jarvis.mobile.ui.components.VoiceOrb
 import com.jarvis.mobile.voice.service.JarvisState
+import com.jarvis.mobile.voice.tts.AndroidTextToSpeech
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -99,6 +111,15 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.time.Duration.Companion.milliseconds
+
+fun Context.findActivity(): Activity? {
+    var ctx = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
 
 /** 5 nút vệ tinh của menu vòng, theo thứ tự từ đỉnh, chiều kim đồng hồ. */
 enum class HomePanel { Wake, NewChat, Log, Voice, Keyboard }
@@ -141,6 +162,7 @@ fun JarvisHomeScreen(
     val orbState = ui.state.toOrbState()
     val tint by animateColorAsState(stateColor(orbState), tween(400), label = "stateTint")
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val density = LocalDensity.current
 
     // ---------- Cảnh mở app ----------
@@ -155,10 +177,9 @@ fun JarvisHomeScreen(
     val introRunning = ti < INTRO_END
     val introText = remember { buildIntroText() }
     fun skipIntro() {
-        if (!introRunning || ti >= 9.2f) return
+        if (!introRunning) return
         scope.launch {
-            intro.snapTo(9.2f)
-            intro.animateTo(INTRO_END, tween(2000, easing = LinearEasing))
+            intro.snapTo(INTRO_END)
             IntroGate.played = true
         }
     }
@@ -244,13 +265,13 @@ fun JarvisHomeScreen(
 
     fun onOrbTap() {
         if (introRunning) { skipIntro(); return }
-        if (pull.value > 0f) return
+        if (pull.value > 0.01f) return
         if (orbState == OrbState.Speaking && !menuOpen) { actions.onStopSpeaking(); return }
         menuOpen = !menuOpen
     }
     fun onSatellite(k: HomePanel) {
         menuPoke++
-        panel = if (panel == k) null else panel ?: k
+        panel = if (panel == k) null else k
     }
 
     fun LayoutCoordinates.centerInBox(): Offset =
@@ -330,7 +351,7 @@ fun JarvisHomeScreen(
                     alpha = (1 - pe) * iO
                 }
                 .clickable(
-                    enabled = !menuOpen && panel == null && p == 0f,
+                    enabled = !menuOpen && panel == null && p < 0.01f,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClickLabel = "Mở menu",
@@ -365,8 +386,17 @@ fun JarvisHomeScreen(
 
         // Phụ đề
         val errorText = (ui.state as? JarvisState.Error)?.message
+        val thinkingPrompt = (ui.state as? JarvisState.Thinking)?.prompt
         val userLine = ui.partialText.ifBlank { shownTurn.user }
-        val replyLine = errorText ?: if (ui.partialText.isNotBlank()) "" else shownTurn.reply
+        val rawReply = errorText
+            ?: if (thinkingPrompt?.isNotBlank() == true) thinkingPrompt
+            else if (ui.partialText.isNotBlank()) ""
+            else shownTurn.reply
+        val replyLine = if (orbState == OrbState.Speaking || ui.state is JarvisState.Speaking) {
+            AndroidTextToSpeech.stripMarkdown(rawReply)
+        } else {
+            rawReply
+        }
         val listening = orbState == OrbState.Listening && ui.partialText.isNotBlank()
         Column(
             Modifier
@@ -387,16 +417,22 @@ fun JarvisHomeScreen(
                 fontSize = if (listening) 20.sp else 14.sp,
                 modifier = Modifier.onGloballyPositioned { anchors.captionUser = it.centerInBox() },
             )
-            Text(
-                replyLine, textAlign = TextAlign.Center, maxLines = 4,
-                color = when {
-                    errorText != null -> Color(0xFFFF8A8D)
-                    orbState == OrbState.Thinking -> Color(0xFFB9A27A)
-                    else -> JC.TextMain
-                },
-                fontSize = 21.sp, lineHeight = 29.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier.onGloballyPositioned { anchors.captionReply = it.centerInBox() },
-            )
+            SelectionContainer {
+                Text(
+                    replyLine, textAlign = TextAlign.Center,
+                    maxLines = if (replyLine.length > 300) 15 else 6,
+                    overflow = TextOverflow.Ellipsis,
+                    color = when {
+                        errorText != null -> Color(0xFFFF8A8D)
+                        orbState == OrbState.Thinking -> Color(0xFFB9A27A)
+                        else -> JC.TextMain
+                    },
+                    fontSize = if (replyLine.length > 200) 14.sp else 21.sp,
+                    lineHeight = if (replyLine.length > 200) 20.sp else 29.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.onGloballyPositioned { anchors.captionReply = it.centerInBox() },
+                )
+            }
         }
 
         // Danh sách chat khi kéo xuống
@@ -478,13 +514,14 @@ fun JarvisHomeScreen(
                     HomePanel.Voice -> VoicePanel(
                         s = ui.voice,
                         onChange = actions::onVoiceChange,
+                        onVoiceProfileSelected = actions::onVoiceProfileSelected,
                         onAddVocabulary = actions::onAddVocabulary,
                         onEnrollOwnerVoice = actions::onEnrollOwnerVoice,
                         onCancelOwnerEnrollment = actions::onCancelOwnerEnrollment,
                         enrollmentState = enrollmentState,
                         isOwnerVoiceEnrolled = isOwnerVoiceEnrolled
                     )
-                    HomePanel.Keyboard -> KeyboardPanel(ui.messages, ui.state, actions::onSend)
+                    HomePanel.Keyboard -> KeyboardPanel(ui, actions)
                     HomePanel.NewChat -> NewChatPanel(ui.currentSession, ui.messages.size) { actions.onNewSession(); closeAll() }
                     HomePanel.Log -> LogPanel(ui, actions, onResumed = ::closeAll)
                 }
@@ -509,11 +546,13 @@ fun JarvisHomeScreen(
                 }
                 Satellite(
                     icon = icon, label = label, on = on || shownPanel == k, off = off,
-                    enabled = !introRunning && mm > 0.6f && (shownPanel == null || shownPanel == k),
+                    enabled = !introRunning && (mm > 0.1f || shownPanel != null),
                     onClick = { onSatellite(k) },
                     modifier = Modifier
                         .offset {
-                            val t = clock()
+                            // Read the frame clock in the placement lambda so the
+                            // satellite position can update without recomposing its parent.
+                            val t = (frameNanos - startNanos).coerceAtLeast(0L) / 1e9f
                             val cyPx = cy.toPx()
                             val a0 = (-PI / 2 + i * 2 * PI / 5).toFloat()
                             var x: Float; var y: Float
@@ -574,14 +613,39 @@ fun JarvisHomeScreen(
             Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { skipIntro() })
         }
 
+        val pendingBioAction = ui.pendingBiometricAction
+        if (pendingBioAction != null) {
+            LaunchedEffect(pendingBioAction) {
+                val activity = context.findActivity() as? FragmentActivity
+                if (activity == null) {
+                    actions.onBiometricAuthResult(false)
+                    return@LaunchedEffect
+                }
+                val helper = BiometricPromptHelper(activity)
+                if (!helper.canAuthenticate()) {
+                    actions.onBiometricNotSupported()
+                    return@LaunchedEffect
+                }
+                val desc = pendingBioAction.description.ifBlank {
+                    formatApprovalMessage(pendingBioAction.toolName, pendingBioAction.argsJson)
+                }
+                val ok = helper.authenticate(
+                    title = "Xác thực chủ nhân",
+                    subtitle = desc,
+                    description = "Vui lòng xác thực vân tay/khuôn mặt/PIN để tiếp tục."
+                )
+                actions.onBiometricAuthResult(ok)
+            }
+        }
+
         val approval = ui.pendingApprovals.firstOrNull { it.id !in dismissedApprovalIds }
-        if (approval != null) {
+        if (approval != null && !ui.isInteractingViaVoice && !ui.isVoiceMode && !ui.isWaitingForVoiceConfirm && ui.state !is JarvisState.WaitingApproval) {
             AlertDialog(
                 onDismissRequest = {},
                 title = { Text("Yêu cầu phê duyệt") },
                 text = {
-                    val action = approval.details.ifBlank { approval.toolName }
-                    Text("JARVIS xin phép thực hiện hành động $action. Bạn đồng ý không?")
+                    val action = formatApprovalMessage(approval.toolName, approval.details)
+                    Text("JARVIS xin phép: $action. Bạn đồng ý không?")
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -597,6 +661,55 @@ fun JarvisHomeScreen(
                 }
             )
         }
+    }
+}
+
+fun BoxWithConstraints(modifier: Modifier, content: () -> Unit) {}
+
+internal fun formatApprovalMessage(toolName: String, jsonPayload: String): String {
+    val json = try {
+        if (jsonPayload.isNotBlank()) JSONObject(jsonPayload) else null
+    } catch (_: Exception) {
+        null
+    }
+    return when (toolName) {
+        "forget_memory" -> {
+            val key = json?.optString("key", "").orEmpty().trim()
+            if (key.isNotBlank()) "Xóa mục trí nhớ '$key'" else "Xóa mục trí nhớ"
+        }
+        "delete_all_memories" -> "Xóa toàn bộ trí nhớ"
+        "wipe_data" -> "Xóa toàn bộ dữ liệu ứng dụng (KHÔNG THỂ HOÀN TÁC)"
+        "export_master_key" -> "Xuất khóa chính (dữ liệu nhạy cảm)"
+        "test_biometric_action" -> "Thử nghiệm sinh trắc học (test)"
+        "create_automation", "create_workflow" -> {
+            val name = json?.optString("name", "")
+                ?.ifBlank { json.optString("title", "") }
+                ?.ifBlank { json.optString("prompt", "") }
+                .orEmpty().trim()
+            val time = json?.optString("time", "")
+                ?.ifBlank { json.optString("triggerTime", "08:00") }
+                .orEmpty().trim().ifBlank { "08:00" }
+            if (name.isNotBlank()) "Tạo tự động hóa: $name vào lúc $time"
+            else "Thực hiện hành động: $toolName"
+        }
+        "delete_automation", "delete_workflow" -> {
+            val name = json?.optString("name", "")
+                ?.ifBlank { json.optString("title", "") }
+                ?.ifBlank { json.optString("id", "") }
+                ?.ifBlank { json.optString("prompt", "") }
+                .orEmpty().trim()
+            if (name.isNotBlank()) "Xóa tự động hóa: $name"
+            else "Thực hiện hành động: $toolName"
+        }
+        "place_call" -> {
+            val phone = json?.optString("phoneNumber", "")
+                ?.ifBlank { json.optString("phone", "") }
+                ?.ifBlank { json.optString("number", "") }
+                .orEmpty().trim()
+            if (phone.isNotBlank()) "Gọi điện đến số $phone"
+            else "Thực hiện cuộc gọi"
+        }
+        else -> "Thực hiện hành động: $toolName"
     }
 }
 
@@ -650,7 +763,7 @@ private fun FlyingBubble(m: ChatMessage, alpha: Float, onPlaced: (LayoutCoordina
         Box(
             Modifier
                 .align(if (m.fromUser) Alignment.CenterEnd else Alignment.CenterStart)
-                .widthIn(max = 280.dp)
+                .widthIn(max = 320.dp)
                 .onGloballyPositioned(onPlaced)
                 .graphicsLayer {
                     this.alpha = alpha
@@ -659,6 +772,10 @@ private fun FlyingBubble(m: ChatMessage, alpha: Float, onPlaced: (LayoutCoordina
                 }
                 .then(if (m.fromUser) Modifier.background(JC.ChipOn, shape) else Modifier.border(1.dp, JC.Line, shape))
                 .padding(horizontal = 13.dp, vertical = 9.dp),
-        ) { Text(m.text, color = if (m.fromUser) JC.TextMain else JC.TextBody, fontSize = 14.sp, lineHeight = 20.sp) }
+        ) {
+            SelectionContainer {
+                Text(m.text, color = if (m.fromUser) JC.TextMain else JC.TextBody, fontSize = 14.sp, lineHeight = 20.sp)
+            }
+        }
     }
 }

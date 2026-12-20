@@ -5,7 +5,8 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.jarvis.mobile.data.local.JarvisDatabase
-import com.jarvis.mobile.data.repository.ChatRepository
+import com.jarvis.mobile.data.repository.ChatRepositoryImpl
+import com.jarvis.mobile.data.repository.MemoryRepositoryImpl
 
 class CleanupWorker(
     appContext: Context,
@@ -17,11 +18,25 @@ class CleanupWorker(
     }
 
     override suspend fun doWork(): Result {
+        Log.d(TAG, "Bắt đầu cleanup...")
         return try {
             val db = JarvisDatabase.getInstance(applicationContext)
-            val chatRepo = ChatRepository(db)
-            val (deletedSessions, deletedQuickCalls) = chatRepo.cleanupExpiredData()
-            Log.i(TAG, "Cleanup completed: $deletedSessions sessions removed, $deletedQuickCalls quick calls removed.")
+            val chatRepo = ChatRepositoryImpl(db)
+            val memoryRepo = MemoryRepositoryImpl(db)
+
+            val cleanupResult = chatRepo.cleanupExpiredData()
+            val deletedMemories = memoryRepo.applyRetentionPolicy()
+
+            Log.d(
+                TAG,
+                "Chi tiết cleanup: ${cleanupResult.deletedLogs} logs, ${cleanupResult.deletedMessages} messages, " +
+                    "${cleanupResult.deletedSessions} sessions, ${cleanupResult.deletedQuickCalls} quickCalls, " +
+                    "$deletedMemories memories"
+            )
+            Log.d(
+                TAG,
+                "Cleanup xong. Đã xóa: ${cleanupResult.deletedLogs} logs, ${cleanupResult.deletedMessages} messages, $deletedMemories memories"
+            )
             Result.success()
         } catch (e: Exception) {
             Log.e(TAG, "CleanupWorker failed: ${e.message}", e)

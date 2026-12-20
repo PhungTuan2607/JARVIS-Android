@@ -17,6 +17,7 @@ interface TextToSpeechEngine {
     }
     fun setSpeechRate(rate: Float) {}
     fun setPitch(pitch: Float) {}
+    fun setVolume(volume: Float) {}
     fun stop()
     fun shutdown()
 }

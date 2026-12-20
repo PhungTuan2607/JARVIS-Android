@@ -55,7 +55,7 @@ object DatabasePassphraseManager {
             .filter { it.exists() && it.length() > 0L }
         if (existingDatabases.isNotEmpty()) {
             throw DatabaseCorruptedException(
-                "DB tồn tại nhưng passphrase mất. Không thể tạo passphrase mới."
+                "Passphrase mất nhưng DB còn tồn tại"
             )
         }
 

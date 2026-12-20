@@ -1,6 +1,10 @@
 package com.jarvis.mobile.ui.home
 
 import android.annotation.SuppressLint
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,14 +12,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import dev.jeziellago.compose.markdowntext.MarkdownText
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,10 +35,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
+import com.jarvis.mobile.domain.model.HomeActions
+import com.jarvis.mobile.domain.model.HomeUiState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
@@ -36,6 +52,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -46,21 +64,27 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.R
 import com.jarvis.mobile.domain.model.ChatMessage
+import com.jarvis.mobile.domain.model.SessionSummary
+import com.jarvis.mobile.domain.model.VoiceSettings
+import com.jarvis.mobile.domain.model.WakeSettings
 import com.jarvis.mobile.presentation.HomeViewModel
 import com.jarvis.mobile.voice.service.JarvisState
 import java.text.SimpleDateFormat
@@ -144,16 +168,112 @@ internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier
 }
 
 @Composable
+internal fun FullReportDialog(
+    markdownText: String,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(JC.Bg)
+                .padding(16.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Báo cáo nghiên cứu chi tiết",
+                        color = JC.TextMain,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Đóng", tint = JC.TextMain)
+                    }
+                }
+                RowDivider()
+                Spacer(modifier = Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    SelectionContainer {
+                        MarkdownText(
+                            markdown = markdownText,
+                            color = JC.TextMain,
+                            fontSize = 15.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ChatBubbleStatic(m: ChatMessage) {
     val shape = if (m.fromUser) RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp) else RoundedCornerShape(16.dp, 16.dp, 16.dp, 5.dp)
+    var showFullDialog by remember { mutableStateOf(false) }
+
+    if (showFullDialog) {
+        FullReportDialog(markdownText = m.text, onDismiss = { showFullDialog = false })
+    }
+
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Box(
             Modifier
                 .align(if (m.fromUser) Alignment.CenterEnd else Alignment.CenterStart)
-                .widthIn(max = 290.dp)
+                .widthIn(max = 320.dp)
                 .then(if (m.fromUser) Modifier.background(JC.ChipOn, shape) else Modifier.border(1.dp, JC.Line, shape))
                 .padding(horizontal = 13.dp, vertical = 9.dp),
-        ) { Text(m.text, color = if (m.fromUser) JC.TextMain else JC.TextBody, fontSize = 14.sp, lineHeight = 20.sp) }
+        ) {
+            Column {
+                Box(
+                    Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    SelectionContainer {
+                        if (m.fromUser) {
+                            Text(m.text, color = JC.TextMain, fontSize = 14.sp, lineHeight = 20.sp)
+                        } else {
+                            MarkdownText(
+                                markdown = m.text,
+                                color = JC.TextBody,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+                if (!m.fromUser && (m.text.length > 300 || m.text.contains("#"))) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { showFullDialog = true }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Xem toàn màn hình ↗",
+                            color = JC.Blue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -196,10 +316,12 @@ internal fun WakePanel(s: WakeSettings, onChange: (WakeSettings) -> Unit) {
 
 // ---------- Giọng JARVIS (H4) ----------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VoicePanel(
     s: VoiceSettings,
     onChange: (VoiceSettings) -> Unit,
+    onVoiceProfileSelected: (String) -> Unit = {},
     onAddVocabulary: (term: String, spokenForms: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> },
     onEnrollOwnerVoice: (onResult: (String) -> Unit) -> Unit = {},
     onCancelOwnerEnrollment: () -> Unit = {},
@@ -224,20 +346,34 @@ internal fun VoicePanel(
         PanelCard { Spacer(Modifier.height(4.dp)); JarvisSlider(s.volume, { onChange(s.copy(volume = it)) }); Spacer(Modifier.height(6.dp)) }
         SectionLabel("TỐC ĐỘ ĐỌC", String.format(Locale.US, "%.1f×", s.rate))
         PanelCard { Spacer(Modifier.height(4.dp)); JarvisSlider(s.rate, { onChange(s.copy(rate = (it * 10).roundToInt() / 10f)) }, 0.5f..2f); Spacer(Modifier.height(6.dp)) }
+        SectionLabel("CAO ĐỘ (PITCH)", String.format(Locale.US, "%.1f×", s.pitch))
+        PanelCard { Spacer(Modifier.height(4.dp)); JarvisSlider(s.pitch, { onChange(s.copy(pitch = (it * 10).roundToInt() / 10f)) }, 0.5f..2f); Spacer(Modifier.height(6.dp)) }
         if (s.voices.isNotEmpty()) {
-            SectionLabel("GIỌNG")
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("GIỌNG (VOICE PROFILE)")
+            FlowRow(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 s.voices.forEach { v ->
                     val on = v.id == s.voiceId
                     Box(
                         Modifier
-                            .height(34.dp)
                             .background(if (on) JC.ChipOn else Color.Transparent, RoundedCornerShape(17.dp))
                             .border(1.dp, if (on) JC.Blue else JC.Line, RoundedCornerShape(17.dp))
-                            .clickable { onChange(s.copy(voiceId = v.id)) }
-                            .padding(horizontal = 14.dp),
+                            .clickable {
+                                onVoiceProfileSelected(v.id)
+                            }
+                            .padding(vertical = 8.dp, horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
-                    ) { Text(v.label, color = if (on) JC.TextMain else JC.BlueLight, fontSize = 13.sp) }
+                    ) {
+                        Text(
+                            v.label,
+                            color = if (on) JC.TextMain else JC.BlueLight,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }
@@ -385,13 +521,38 @@ internal fun NewChatPanel(current: SessionSummary?, messageCount: Int, onNew: ()
 
 // ---------- Bàn phím (H5) ----------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun KeyboardPanel(messages: List<ChatMessage>, state: JarvisState, onSend: (String) -> Unit) {
-    var text by remember { mutableStateOf("") }
+internal fun KeyboardPanel(ui: HomeUiState, actions: HomeActions) {
+    var text by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val sendEnabled = text.isNotBlank() && state !is JarvisState.Thinking && state !is JarvisState.Speaking
-    val send = { if (sendEnabled) text.trim().takeIf { it.isNotEmpty() }?.let { onSend(it); text = "" } }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        uri?.let { actions.onSelectImage(it) }
+    }
+
+    val messages = ui.messages
+    val state = ui.state
+    val selectedImageUri = ui.selectedImageUri
+
+    val sendEnabled = (text.isNotBlank() || selectedImageUri != null) && state !is JarvisState.Thinking && state !is JarvisState.Speaking
+    val send = {
+        if (sendEnabled) {
+            actions.onSend(text.trim())
+            text = ""
+        }
+    }
+    val quickPrompts = remember {
+        listOf(
+            "Thời tiết hôm nay thế nào?",
+            "Đặt báo thức 7h sáng mai",
+            "Thêm việc cần làm: Mua sữa",
+            "Giá vàng hôm nay",
+        )
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
@@ -399,11 +560,93 @@ internal fun KeyboardPanel(messages: List<ChatMessage>, state: JarvisState, onSe
         ) {
             items(messages.asReversed(), key = { it.id }) { ChatBubbleStatic(it) }
         }
+        if (messages.isEmpty()) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                quickPrompts.forEach { prompt ->
+                    SuggestionChip(
+                        onClick = {
+                            text = prompt
+                            runCatching { focus.requestFocus() }
+                        },
+                        label = {
+                            Text(
+                                text = prompt,
+                                color = JC.BlueLight,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        shape = RoundedCornerShape(17.dp),
+                        colors = SuggestionChipDefaults.suggestionChipColors(
+                            containerColor = JC.Bg,
+                        ),
+                        border = SuggestionChipDefaults.suggestionChipBorder(
+                            enabled = true,
+                            borderColor = JC.Line,
+                        ),
+                    )
+                }
+            }
+        }
+
+        if (selectedImageUri != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .background(JC.Card, RoundedCornerShape(12.dp))
+                    .border(1.dp, JC.CardBorder, RoundedCornerShape(12.dp))
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Filled.Image,
+                    contentDescription = null,
+                    tint = JC.Blue,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Đã chọn 1 hình ảnh",
+                    color = JC.TextMain,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = actions::onClearImage, modifier = Modifier.size(24.dp)) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Xóa ảnh",
+                        tint = JC.IconDim
+                    )
+                }
+            }
+        }
+
         RowDivider()
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            IconButton(
+                onClick = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Image,
+                    contentDescription = "Gửi ảnh",
+                    tint = if (selectedImageUri != null) JC.Blue else JC.IconDim
+                )
+            }
+            Spacer(Modifier.width(4.dp))
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },

@@ -1,5 +1,9 @@
 package com.jarvis.mobile.ui.home
 
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -22,28 +26,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +69,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.mobile.data.local.entity.MemoryEntity
+import com.jarvis.mobile.data.local.entity.NoteEntity
+import com.jarvis.mobile.data.local.entity.ReminderEntity
+import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.domain.model.ChatMessage
+import com.jarvis.mobile.domain.model.HomeActions
+import com.jarvis.mobile.domain.model.HomeUiState
+import com.jarvis.mobile.domain.model.QuickCall
+import com.jarvis.mobile.domain.model.SessionPreview
+import com.jarvis.mobile.domain.model.SessionSummary
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -100,9 +114,9 @@ internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Un
     }
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.padding(horizontal = 16.dp).fillMaxWidth().background(JC.ChipOff, RoundedCornerShape(14.dp)).padding(4.dp),
+            Modifier.padding(horizontal = 4.dp).fillMaxWidth().background(JC.ChipOff, RoundedCornerShape(14.dp)).padding(2.dp),
         ) {
-            listOf("Hội thoại" to ui.sessions.size, "Trí nhớ" to ui.memories.size, "Hệ thống" to null).forEachIndexed { i, (label, count) ->
+            listOf("Hội thoại" to ui.sessions.size, "Trí nhớ" to ui.memories.size, "Hệ thống" to null, "Công việc" to null, "Tri thức" to ui.documents.size, "Tác vụ" to ui.tasks.size, "Tự động" to ui.workflows.size, "Quyền riêng tư" to null, "Sức khỏe" to null).forEachIndexed { i, (label, count) ->
                 val on = tab == i
                 Row(
                     Modifier
@@ -114,16 +128,106 @@ internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Un
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(label, color = if (on) JC.TextMain else JC.IconDim, fontSize = 14.sp)
-                    if (count != null) Text("  $count", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    Text(label, color = if (on) JC.TextMain else JC.IconDim, fontSize = 9.sp, maxLines = 1)
+                    if (count != null) Text(" $count", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 8.sp)
                 }
             }
         }
         when (tab) {
             0 -> ConversationsTab(ui, actions, onResumed)
             1 -> MemoryTab(ui, actions)
-            else -> SystemTab(ui, actions)
+            2 -> SystemTab(ui, actions)
+            3 -> TasksTab(ui, actions)
+            4 -> KnowledgeBasePanel(ui, actions)
+            5 -> TaskPanel(ui, actions)
+            6 -> AutomationPanel(ui, actions)
+            7 -> PrivacyPanel(ui, actions)
+            else -> HealthPanel(ui, actions)
         }
+    }
+}
+
+@Composable
+private fun TasksTab(ui: HomeUiState, actions: HomeActions) {
+    val context = LocalContext.current
+    var noteToExport by remember { mutableStateOf<NoteEntity?>(null) }
+
+    val createDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        val targetNote = noteToExport
+        if (uri != null && targetNote != null) {
+            actions.onSaveNoteToUri(targetNote, uri) { success ->
+                val msg = if (success) "Đã lưu file thành công" else "Lưu file thất bại"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+        noteToExport = null
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item { SectionLabel("VIỆC CẦN LÀM") }
+        if (ui.todos.isEmpty()) item { EmptyTaskMessage("Chưa có việc cần làm") }
+        items(ui.todos, key = { "todo-${it.id}" }) { todo -> TodoTaskRow(todo, actions) }
+        item { SectionLabel("GHI CHÚ") }
+        if (ui.notes.isEmpty()) item { EmptyTaskMessage("Chưa có ghi chú") }
+        items(ui.notes, key = { "note-${it.id}" }) { note ->
+            NoteTaskRow(note = note, onExport = { target ->
+                noteToExport = target
+                val sanitizedTitle = target.title.ifBlank { "Ghi_chu" }
+                    .replace(Regex("""[^\w\s\-]"""), "_")
+                    .replace(Regex("""\s+"""), "_")
+                createDocLauncher.launch("$sanitizedTitle.txt")
+            })
+        }
+        item { SectionLabel("NHẮC NHỞ") }
+        if (ui.reminders.isEmpty()) item { EmptyTaskMessage("Chưa có lời nhắc") }
+        items(ui.reminders, key = { "reminder-${it.id}" }) { reminder -> ReminderTaskRow(reminder) }
+    }
+}
+
+@Composable
+private fun EmptyTaskMessage(text: String) {
+    Text(text, color = JC.TextDim, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp))
+}
+
+@Composable
+private fun TodoTaskRow(todo: TodoEntity, actions: HomeActions) {
+    Row(
+        Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = todo.isCompleted, onCheckedChange = { checked -> if (checked) actions.onCompleteTodo(todo.id) })
+        Text(todo.title, color = JC.TextBody, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        IconButton(onClick = { actions.onDeleteTodo(todo.id) }) { Icon(Icons.Filled.Delete, contentDescription = "Xóa việc", tint = JC.IconDim) }
+    }
+}
+
+@Composable
+private fun NoteTaskRow(note: NoteEntity, onExport: (NoteEntity) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(note.title, color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(note.content, color = JC.TextBody, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+        IconButton(onClick = { onExport(note) }) {
+            Icon(Icons.Filled.Share, contentDescription = "Xuất ghi chú", tint = JC.IconDim)
+        }
+    }
+}
+
+@Composable
+private fun ReminderTaskRow(reminder: ReminderEntity) {
+    Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(12.dp)).padding(12.dp)) {
+        Text(SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(reminder.targetEpochMillis), color = JC.BlueLight, fontSize = 12.sp)
+        Text(reminder.title, color = JC.TextBody, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -333,7 +437,7 @@ private fun SessionPreviewView(
 /** Bảng nhấn giữ: đổi tên / xóa (F5). */
 @Composable
 private fun SessionActionsSheet(s: SessionSummary, onDismiss: () -> Unit, onRename: (String) -> Unit, onDelete: () -> Unit) {
-    var name by remember(s.id) { mutableStateOf(s.title) }
+    var name by rememberSaveable(s.id) { mutableStateOf(s.title) }
     var confirmDelete by remember(s.id) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color(0xB8010409)).clickable(onClick = onDismiss)) {
         Column(
@@ -380,7 +484,7 @@ private fun SessionActionsSheet(s: SessionSummary, onDismiss: () -> Unit, onRena
 }
 
 @Composable
-private fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit, icon: (@Composable () -> Unit)? = null, color: Color = JC.BlueLight, enabled: Boolean = true) {
+internal fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit, icon: (@Composable () -> Unit)? = null, color: Color = JC.BlueLight, enabled: Boolean = true) {
     Row(
         modifier.height(48.dp).border(1.dp, JC.Line, RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
@@ -393,6 +497,7 @@ private fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit,
 /** Tab Hệ thống (F4): chi phí Gemini, dừng khẩn cấp, sao lưu, nhật ký lệnh, xóa mẫu giọng. */
 @Composable
 private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
+    val context = LocalContext.current
     var isProcessing by remember { mutableStateOf(false) }
 
     fun runProcessingAction(action: ((() -> Unit) -> Unit)) {
@@ -401,73 +506,135 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
         action { isProcessing = false }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ui.usage?.let { u ->
-            Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp)).padding(16.dp)) {
-                Text("GEMINI HÔM NAY", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 2.sp)
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.Bottom) {
-                    Stat(String.format(Locale.US, "$%.4f", u.costUsd), "chi phí", 26)
-                    Spacer(Modifier.width(14.dp))
-                    Stat("${u.callsToday} / ${u.dailyLimit}", "lượt", 20)
-                    Spacer(Modifier.width(14.dp))
-                    Stat("${u.lastLatencyMs} ms", "gần nhất", 20, if (u.lastLatencyMs > 3000) JC.Amber else JC.Green)
-                    Spacer(Modifier.weight(1f))
-                    Stat(String.format(Locale.US, "%.1fs", u.avgLatencyMs / 1000f), "độ trễ TB", 20, if (u.avgLatencyMs > 5000) JC.Amber else JC.TextMain)
-                }
-                val frac = if (u.dailyLimit > 0) min(1f, u.callsToday / u.dailyLimit.toFloat()) else 0f
-                Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(4.dp).background(JC.Divider, RoundedCornerShape(2.dp))) {
-                    Box(Modifier.fillMaxWidth(max(0.02f, frac)).height(4.dp).background(JC.Blue, RoundedCornerShape(2.dp)))
-                }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "device_health") {
+            val snapshot = ui.healthSnapshot
+            val batteryText = if (snapshot.isCharging) "${snapshot.batteryPercent}% (đang sạc)" else "${snapshot.batteryPercent}%"
+            val thermalText = getThermalDescription(snapshot.thermalStatus)
+            val ramText = "${snapshot.ramUsedMb} / ${snapshot.ramTotalMb} MB"
+            val isWarning = snapshot.thermalStatus >= 4 || (snapshot.batteryPercent < 15 && !snapshot.isCharging)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(JC.Card, RoundedCornerShape(12.dp))
+                    .border(
+                        1.dp,
+                        if (isWarning) JC.Amber.copy(alpha = 0.6f) else JC.CardBorder,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Sức khỏe thiết bị: Pin $batteryText | Nhiệt: $thermalText | RAM: $ramText",
+                    color = if (isWarning) JC.Amber else JC.TextBody,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace
+                )
             }
         }
-        Row(
-            Modifier.fillMaxWidth().height(56.dp).background(JC.Red.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-                .border(1.dp, JC.Red.copy(alpha = 0.55f), RoundedCornerShape(16.dp)).clickable(onClick = actions::onEmergencyStop),
-            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Filled.Warning, contentDescription = null, tint = JC.Red)
-            Spacer(Modifier.width(10.dp))
-            Text("DỪNG KHẨN CẤP", color = JC.Red, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlineAction("Xuất sao lưu", Modifier.weight(1f), { runProcessingAction(actions::onExportBackup) }, { Icon(Icons.Filled.Upload, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
-            OutlineAction("Khôi phục", Modifier.weight(1f), { runProcessingAction(actions::onRestoreBackup) }, { Icon(Icons.Filled.Download, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
-        }
-        if (ui.pendingApprovals.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.Amber.copy(alpha = 0.5f), RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Text("CHỜ PHÊ DUYỆT (${ui.pendingApprovals.size})", color = JC.Amber, fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.sp)
-                ui.pendingApprovals.forEachIndexed { idx, item ->
-                    if (idx > 0) RowDivider()
-                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-                        Text(item.toolName, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        if (item.details.isNotBlank()) {
-                            Text(item.details, color = JC.IconDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-                        }
-                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlineAction("Từ chối", Modifier.weight(1f), {
-                                runProcessingAction { onComplete -> actions.onRejectAction(item.id, onComplete) }
-                            }, color = JC.Red, enabled = !isProcessing)
-                            Box(
-                                Modifier.weight(1f).height(48.dp).background(JC.Blue, RoundedCornerShape(14.dp))
-                                    .clickable(enabled = !isProcessing) {
-                                        runProcessingAction { onComplete -> actions.onApproveAction(item.id, onComplete) }
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) { Text("Duyệt", color = JC.OnBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
-                        }
+        ui.usage?.let { u ->
+            item(key = "gemini_usage") {
+                Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp)).padding(16.dp)) {
+                    Text("GEMINI HÔM NAY", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 2.sp)
+                    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.Bottom) {
+                        Stat(String.format(Locale.US, "$%.4f", u.costUsd), "chi phí", 26)
+                        Spacer(Modifier.width(14.dp))
+                        Stat("${u.callsToday} / ${u.dailyLimit}", "lượt", 20)
+                        Spacer(Modifier.width(14.dp))
+                        Stat("${u.lastLatencyMs} ms", "gần nhất", 20, if (u.lastLatencyMs > 3000) JC.Amber else JC.Green)
+                        Spacer(Modifier.weight(1f))
+                        Stat(String.format(Locale.US, "%.1fs", u.avgLatencyMs / 1000f), "độ trễ TB", 20, if (u.avgLatencyMs > 5000) JC.Amber else JC.TextMain)
+                    }
+                    val frac = if (u.dailyLimit > 0) min(1f, u.callsToday / u.dailyLimit.toFloat()) else 0f
+                    Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(4.dp).background(JC.Divider, RoundedCornerShape(2.dp))) {
+                        Box(Modifier.fillMaxWidth(max(0.02f, frac)).height(4.dp).background(JC.Blue, RoundedCornerShape(2.dp)))
                     }
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 4.dp)) {
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 2.dp)) {
+        item(key = "emergency_stop") {
+            Row(
+                Modifier.fillMaxWidth().height(56.dp).background(JC.Red.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                    .border(1.dp, JC.Red.copy(alpha = 0.55f), RoundedCornerShape(16.dp)).clickable(onClick = actions::onEmergencyStop),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Warning, contentDescription = null, tint = JC.Red)
+                Spacer(Modifier.width(10.dp))
+                Text("DỪNG KHẨN CẤP", color = JC.Red, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+            }
+        }
+        item(key = "backup_actions") {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlineAction("Xuất sao lưu", Modifier.weight(1f), { runProcessingAction(actions::onExportBackup) }, { Icon(Icons.Filled.Upload, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
+                OutlineAction("Khôi phục", Modifier.weight(1f), { runProcessingAction(actions::onRestoreBackup) }, { Icon(Icons.Filled.Download, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
+            }
+        }
+        item(key = "manual_cleanup") {
+            OutlineAction(
+                "Chạy dọn dẹp ngay",
+                Modifier.fillMaxWidth(),
+                {
+                    actions.onRunCleanupNow()
+                    Toast.makeText(context, "Đã kích hoạt dọn dẹp dữ liệu", Toast.LENGTH_SHORT).show()
+                },
+                { Icon(Icons.Filled.Delete, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) },
+                enabled = !isProcessing
+            )
+        }
+        if (ui.pendingApprovals.isNotEmpty()) {
+            item(key = "approvals_card_header") {
+                SectionLabel("CHỜ PHÊ DUYỆT (${ui.pendingApprovals.size})")
+            }
+            items(ui.pendingApprovals, key = { it.id }) { item ->
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(JC.Card, RoundedCornerShape(16.dp))
+                        .border(1.dp, JC.Amber.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text(item.toolName, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    if (item.details.isNotBlank()) {
+                        Text(formatApprovalMessage(item.toolName, item.details), color = JC.IconDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                    }
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlineAction("Từ chối", Modifier.weight(1f), {
+                            runProcessingAction { onComplete -> actions.onRejectAction(item.id, onComplete) }
+                        }, color = JC.Red, enabled = !isProcessing)
+                        Box(
+                            Modifier.weight(1f).height(48.dp).background(JC.Blue, RoundedCornerShape(14.dp))
+                                .clickable(enabled = !isProcessing) {
+                                    runProcessingAction { onComplete -> actions.onApproveAction(item.id, onComplete) }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) { Text("Duyệt", color = JC.OnBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+            }
+        }
+        item(key = "tool_logs_header") {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)) {
                 Text("NHẬT KÝ LỆNH", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.sp, modifier = Modifier.weight(1f))
                 Text("${ui.toolLogCount24h} lệnh / 24h", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
             }
-            if (ui.toolLogs.isEmpty()) Text("Chưa có lệnh nào", color = JC.TextDim, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
-            ui.toolLogs.take(30).forEachIndexed { i, l ->
-                if (i > 0) RowDivider()
-                Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        }
+        if (ui.toolLogs.isEmpty()) {
+            item(key = "tool_logs_empty") {
+                Text("Chưa có lệnh nào", color = JC.TextDim, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
+            }
+        }
+        items(ui.toolLogs.take(30), key = { it.id }) { l ->
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(JC.Card, RoundedCornerShape(16.dp))
+                    .border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 11.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(l.tool, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                         if (l.detail.isNotBlank()) Text(l.detail, color = JC.IconDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -483,123 +650,23 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().height(48.dp).clickable(onClick = actions::onDeleteVoicePrint),
-            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Xóa mẫu giọng chủ nhân", color = JC.RedDim, fontSize = 14.sp)
-            Spacer(Modifier.width(8.dp))
-            Text("PIN", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                modifier = Modifier.border(1.dp, JC.Line, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
+        item(key = "delete_voiceprint") {
+            Row(
+                Modifier.fillMaxWidth().height(48.dp).clickable(onClick = actions::onDeleteVoicePrint),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Xóa mẫu giọng chủ nhân", color = JC.RedDim, fontSize = 14.sp)
+                Spacer(Modifier.width(8.dp))
+                Text("PIN", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                    modifier = Modifier.border(1.dp, JC.Line, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
+            }
         }
     }
 }
 
 @Composable
 private fun MemoryTab(ui: HomeUiState, actions: HomeActions) {
-    var filterType by remember { mutableStateOf<String?>(null) }
-    var filterInferredOnly by remember { mutableStateOf(false) }
-    var editItem by remember { mutableStateOf<MemoryEntity?>(null) }
-    var editValueInput by remember { mutableStateOf("") }
-
-    val filteredList = remember(ui.memories, filterType, filterInferredOnly) {
-        ui.memories.filter { item ->
-            val matchType = filterType == null || item.type.equals(filterType, true)
-            val matchInferred = !filterInferredOnly || item.source.equals("inferred", true)
-            matchType && matchInferred && item.supersededBy.isEmpty()
-        }
-    }
-
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val filters = listOf(null to "Tất cả", "fact" to "Sự thật", "preference" to "Sở thích", "rule" to "Quy tắc")
-            filters.forEach { (typeKey, label) ->
-                val on = filterType == typeKey && !filterInferredOnly
-                Box(
-                    Modifier
-                        .height(30.dp)
-                        .background(if (on) JC.ChipOn else Color.Transparent, RoundedCornerShape(15.dp))
-                        .border(1.dp, if (on) JC.Blue else JC.Line, RoundedCornerShape(15.dp))
-                        .clickable { filterType = typeKey; filterInferredOnly = false }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) { Text(label, color = if (on) JC.TextMain else JC.BlueLight, fontSize = 12.sp) }
-            }
-            Box(
-                Modifier
-                    .height(30.dp)
-                    .background(if (filterInferredOnly) JC.Amber.copy(alpha = 0.2f) else Color.Transparent, RoundedCornerShape(15.dp))
-                    .border(1.dp, if (filterInferredOnly) JC.Amber else JC.Line, RoundedCornerShape(15.dp))
-                    .clickable { filterInferredOnly = !filterInferredOnly }
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
-            ) { Text("Inferred", color = if (filterInferredOnly) JC.Amber else JC.IconDim, fontSize = 12.sp) }
-        }
-
-        Column(
-            Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp)) {
-                Text("QUẢN LÝ TRÍ NHỚ TRỢ LÝ", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.sp, modifier = Modifier.weight(1f))
-                Text("${filteredList.size} mục", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
-            }
-            if (filteredList.isEmpty()) {
-                Text("Không có mục trí nhớ nào phù hợp", color = JC.TextDim, fontSize = 13.sp, modifier = Modifier.padding(vertical = 16.dp))
-            }
-            filteredList.forEachIndexed { idx, mem ->
-                if (idx > 0) RowDivider()
-                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(mem.key, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text(mem.type, color = JC.BlueLight, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                            modifier = Modifier.border(1.dp, JC.Line, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(mem.source, color = if (mem.source == "inferred") JC.Amber else JC.Green, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                            modifier = Modifier.background((if (mem.source == "inferred") JC.Amber else JC.Green).copy(alpha = 0.12f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
-                    }
-                    Text(mem.value, color = JC.TextBody, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlineAction("Sửa", Modifier.weight(1f), onClick = { editItem = mem; editValueInput = mem.value })
-                        OutlineAction("Xóa", Modifier.weight(1f), onClick = { actions.onDeleteMemory(mem.key) }, color = JC.Red)
-                    }
-                }
-            }
-        }
-    }
-
-    editItem?.let { mem ->
-        Box(Modifier.fillMaxSize().background(Color(0xB8010409)).clickable { editItem = null }) {
-            Column(
-                Modifier.align(Alignment.Center).fillMaxWidth(0.9f).background(JC.Card, RoundedCornerShape(20.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(20.dp)).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("SỬA TRÍ NHỚ: ${mem.key}", color = JC.TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
-                    value = editValueInput,
-                    onValueChange = { editValueInput = it },
-                    singleLine = false,
-                    maxLines = 4,
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = JC.Blue, unfocusedBorderColor = JC.Line, focusedTextColor = JC.TextMain, unfocusedTextColor = JC.TextMain),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlineAction("Hủy", Modifier.weight(1f), onClick = { editItem = null })
-                    Box(
-                        Modifier.weight(1f).height(48.dp).background(JC.Blue, RoundedCornerShape(14.dp)).clickable {
-                            if (editValueInput.isNotBlank()) {
-                                actions.onUpdateMemory(mem.key, editValueInput.trim(), mem.type, "user_stated")
-                                editItem = null
-                            }
-                        },
-                        contentAlignment = Alignment.Center
-                    ) { Text("Lưu", color = JC.OnBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
-                }
-            }
-        }
-    }
+    MemoryPanel(ui, actions)
 }
 
 @Composable

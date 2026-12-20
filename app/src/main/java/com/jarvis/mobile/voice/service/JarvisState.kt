@@ -39,4 +39,19 @@ sealed class JarvisState {
      * Error state with error details.
      */
     data class Error(val message: String) : JarvisState()
+
+    /**
+     * Mất mạng (Offline).
+     */
+    object Offline : JarvisState()
+
+    /**
+     * Đang dùng Local LLM.
+     */
+    data class LocalOnly(val message: String = "Đang dùng Local LLM") : JarvisState()
+
+    /**
+     * Đang chờ người dùng duyệt lệnh.
+     */
+    data class WaitingApproval(val pendingActionName: String = "", val message: String = "") : JarvisState()
 }

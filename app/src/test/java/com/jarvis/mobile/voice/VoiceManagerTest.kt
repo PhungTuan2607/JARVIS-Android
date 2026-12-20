@@ -1,7 +1,7 @@
 package com.jarvis.mobile.voice
 
 import com.jarvis.mobile.voice.model.VoiceStatus
-import com.jarvis.mobile.voice.stt.SpeechToTextEngine
+import com.jarvis.mobile.voice.stt.SttEngine
 import com.jarvis.mobile.voice.tts.TextToSpeechEngine
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -13,9 +13,9 @@ class VoiceManagerTest {
         var recognizedResult = ""
         var lastStatus = VoiceStatus.IDLE
 
-        val fakeStt = object : SpeechToTextEngine {
-            var listener: SpeechToTextEngine.Listener? = null
-            override fun startListening(listener: SpeechToTextEngine.Listener) {
+        val fakeStt = object : SttEngine {
+            var listener: SttEngine.Listener? = null
+            override fun startListening(listener: SttEngine.Listener) {
                 this.listener = listener
             }
             override fun stopListening() {}

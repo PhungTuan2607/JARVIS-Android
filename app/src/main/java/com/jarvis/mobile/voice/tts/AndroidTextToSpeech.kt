@@ -2,9 +2,9 @@ package com.jarvis.mobile.voice.tts
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import com.jarvis.mobile.voice.audio.AudioFocusManager
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -16,10 +16,27 @@ class AndroidTextToSpeech(
 
     companion object {
         private const val TAG = "AndroidTextToSpeech"
+
+        fun stripMarkdown(text: String): String {
+            if (text.isBlank()) return ""
+            return text
+                .replace(Regex("""```[a-zA-Z]*\n?[\s\S]*?```"""), " ")
+                .replace(Regex("""`[^`]+`"""), " ")
+                .replace(Regex("""\[([^]]+)\]\([^)]+\)"""), "$1")
+                .replace(Regex("""\[\d+]"""), "")
+                .replace(Regex("""#+\s*"""), "")
+                .replace(Regex("""\*{1,3}"""), "")
+                .replace(Regex("""_{1,3}"""), "")
+                .replace(Regex("""~{1,2}"""), "")
+                .replace(Regex("""^---\s*$""", RegexOption.MULTILINE), "")
+                .replace(Regex("""^\s*[-+*]\s+""", RegexOption.MULTILINE), "")
+                .replace(Regex("""^\s*\d+\.\s+""", RegexOption.MULTILINE), "")
+                .replace(Regex("""\n{3,}"""), "\n\n")
+                .trim()
+        }
     }
 
     private val appContext = context.applicationContext
-    private val audioFocusManager = AudioFocusManager(appContext)
     private val voiceProfileManager = VoiceProfileManager(appContext)
 
     private var engine: TextToSpeech? = null
@@ -27,6 +44,12 @@ class AndroidTextToSpeech(
     private var initialized = false
     @Volatile
     private var lastQueuedUtteranceId: String? = null
+    @Volatile
+    private var currentVolume: Float = 1.0f
+
+    override fun setVolume(volume: Float) {
+        currentVolume = volume.coerceIn(0.0f, 1.0f)
+    }
 
     override fun initialize(listener: TextToSpeechEngine.Listener) {
         this.listener = listener
@@ -58,21 +81,20 @@ class AndroidTextToSpeech(
 
                         override fun onDone(utteranceId: String?) {
                             if (utteranceId == lastQueuedUtteranceId) {
-                                audioFocusManager.abandonFocus()
                                 this@AndroidTextToSpeech.listener?.onSpeechCompleted()
                             }
                         }
 
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                            // Routing and AudioFocus are managed centrally by JarvisService / AudioRouteManager
+                        }
+
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
-                            // FIX: Luôn nhả AudioFocus nếu có lỗi, bất kể là câu thứ mấy
-                            audioFocusManager.abandonFocus()
                             this@AndroidTextToSpeech.listener?.onError("TTS playback failed")
                         }
 
                         override fun onError(utteranceId: String?, errorCode: Int) {
-                            // FIX: Tương tự cho hàm onError có errorCode
-                            audioFocusManager.abandonFocus()
                             this@AndroidTextToSpeech.listener?.onError("TTS error: $errorCode")
                         }
                     }
@@ -95,18 +117,35 @@ class AndroidTextToSpeech(
 
     fun adaptVolumeToNoiseFloor(ambientNoiseRms: Double) {
         val currentHour = ZonedDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).hour
-        voiceProfileManager.adaptVolumeToNoiseFloor(ambientNoiseRms, currentHour)
+        val adaptedVol = voiceProfileManager.adaptVolumeToNoiseFloor(ambientNoiseRms, currentHour)
+        setVolume(adaptedVol)
     }
 
     private fun splitIntoSentences(text: String): List<String> {
         if (text.isBlank()) return emptyList()
         val regex = Regex("(?<=[.!?;\n:])\\s+")
-        val parts = text.split(regex).map { it.trim() }.filter { it.isNotBlank() }
-        return if (parts.isNotEmpty()) parts else listOf(text.trim())
+        val rawParts = text.split(regex).map { it.trim() }.filter { it.isNotBlank() }
+        val result = mutableListOf<String>()
+        for (part in rawParts) {
+            if (part.length > 1000) {
+                part.chunked(1000).forEach { result.add(it) }
+            } else {
+                result.add(part)
+            }
+        }
+        return if (result.isNotEmpty()) result else listOf(text.trim().take(1000))
     }
 
     override fun speak(text: String) {
-        val sentences = splitIntoSentences(text)
+        val cleanText = stripMarkdown(text)
+        var textToSpeak = cleanText
+        if (textToSpeak.length > 3000) {
+            val truncated = textToSpeak.take(3000)
+            val lastSentenceEnd = truncated.lastIndexOfAny(charArrayOf('.', '!', '?', '\n'))
+            val safeText = if (lastSentenceEnd > 1000) truncated.substring(0, lastSentenceEnd + 1) else truncated
+            textToSpeak = safeText + " Báo cáo quá dài, tôi đã hiển thị toàn bộ trên màn hình, nhưng chỉ đọc tóm tắt."
+        }
+        val sentences = splitIntoSentences(textToSpeak)
         if (sentences.isEmpty()) {
             if (!initialized) {
                 listener?.onError("TTS chưa sẵn sàng hoặc nội dung trống")
@@ -122,33 +161,30 @@ class AndroidTextToSpeech(
             return
         }
 
-        // Request Audio Focus to pause YouTube/TikTok/Spotify before speaking
-        audioFocusManager.requestFocus()
+        val ttsParams = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
 
-        var lastId: String? = null
-        var hasError = false
+        val queuedUtterances = sentences.map { sentence -> UUID.randomUUID().toString() to sentence }
+        lastQueuedUtteranceId = queuedUtterances.last().first
 
-        sentences.forEachIndexed { index, sentence ->
-            val utteranceId = UUID.randomUUID().toString()
-            lastId = utteranceId
-
+        var anyQueued = false
+        queuedUtterances.forEachIndexed { index, (utteranceId, sentence) ->
             val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val result = engine?.speak(
                 sentence,
                 queueMode,
-                null,
+                ttsParams,
                 utteranceId
             )
 
-            if (result == TextToSpeech.ERROR) {
-                hasError = true
+            if (result == TextToSpeech.SUCCESS) {
+                anyQueued = true
             }
         }
 
-        lastQueuedUtteranceId = lastId
-
-        if (hasError && lastId == null) {
-            audioFocusManager.abandonFocus()
+        if (!anyQueued) {
+            lastQueuedUtteranceId = null
             listener?.onError("Không thể phát giọng nói")
         }
     }
@@ -163,12 +199,10 @@ class AndroidTextToSpeech(
 
     override fun stop() {
         lastQueuedUtteranceId = null
-        audioFocusManager.abandonFocus()
         engine?.stop()
     }
 
     override fun shutdown() {
-        audioFocusManager.abandonFocus()
         engine?.stop()
         engine?.shutdown()
         engine = null

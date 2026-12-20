@@ -40,7 +40,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Trạng thái hiển thị của vòng hạt, ánh xạ từ JarvisState. */
-enum class OrbState { Standby, Listening, Thinking, Speaking, Muted, Error }
+enum class OrbState { Standby, Listening, Thinking, Speaking, Muted, Error, Offline, LocalOnly, WaitingApproval }
 
 /** Kiểu lõi: lưới lục giác phẳng, hoặc quả cầu tổ ông xoay 3D. */
 enum class OrbCore { Flat, Sphere }
@@ -305,6 +305,9 @@ private fun energy(state: OrbState, level: Float, t: Float): Float = when (state
         else 0.3f + 0.7f * abs(sin(t * 7.3f) * sin(t * 2.1f + 1f)) // nhịp giả lập
     OrbState.Muted -> 0f
     OrbState.Error -> 0.2f
+    OrbState.Offline -> 0.05f
+    OrbState.LocalOnly -> 0.15f + 0.05f * sin(t * 2f)
+    OrbState.WaitingApproval -> 0.3f + 0.1f * sin(t * 3f)
 }.coerceIn(0f, 1f)
 
 private fun radiusAt(a: Float, base: Float, t: Float, e: Float, s: Float): Float {

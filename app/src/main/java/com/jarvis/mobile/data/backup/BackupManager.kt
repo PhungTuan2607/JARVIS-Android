@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import javax.crypto.AEADBadTagException
 
@@ -13,13 +14,13 @@ class BackupManager(
 
     suspend fun exportBackup(password: String, includeLogs: Boolean = false): ByteArray {
         return withContext(Dispatchers.IO) {
-            val todos = db.todoDao().getAll()
-            val notes = db.noteDao().getAll()
+            val todos = db.todoDao().getAll().first()
+            val notes = db.noteDao().getAll().first()
             val memories = db.memoryDao().getAll()
             val vocabulary = db.vocabularyDao().getAll()
             val voiceProfiles = db.voiceProfileDao().getAll()
             val apiUsage = db.apiUsageDao().getAll()
-            val reminders = db.reminderDao().getAll()
+            val reminders = db.reminderDao().getAll().first()
             val memoryEvents = db.memoryEventDao().getAll()
             val sessions = db.chatDao().getAllSessions()
             val messages = db.chatDao().getAllMessages()
