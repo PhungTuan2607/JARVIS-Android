@@ -39,6 +39,13 @@ class BluetoothReceiver @JvmOverloads constructor(
         }
 
         when (action) {
+            BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                if (state == BluetoothAdapter.STATE_OFF) {
+                    Log.w(TAG, "A8: Bluetooth adapter turned OFF; triggering disconnect handler")
+                    onBluetoothDisconnected?.invoke()
+                }
+            }
             BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> {
                 val state = intent.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, -1)
                 Log.d(TAG, "Bluetooth connection state changed: $state for $deviceName")

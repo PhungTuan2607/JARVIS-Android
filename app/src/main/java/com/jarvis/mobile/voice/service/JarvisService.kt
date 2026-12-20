@@ -545,14 +545,25 @@ class JarvisService : Service() {
                 sttEngine?.resetRecognizer()
             },
             onBluetoothDisconnected = {
-                Log.i(TAG, "BLUETOOTH_DISCONNECTED: restoring STANDBY audio route")
-                audioRouteManager?.applyForState(AudioRouteState.STANDBY)
-                sttEngine?.resetRecognizer()
-                audioFocusManager?.abandonFocus()
+                val wasListening = _state.value is JarvisState.Listening
+                if (wasListening) {
+                    Log.w(TAG, "A1: BT disconnected mid-Listening; canceling setup and transitioning to Standby")
+                    listeningSetupJob?.cancel()
+                    listeningSetupJob = null
+                    runCatching { sttEngine?.stopListening() }
+                    transitionToStandby()
+                    sttEngine?.resetRecognizer()
+                } else {
+                    Log.i(TAG, "A1: BLUETOOTH_DISCONNECTED: restoring STANDBY audio route")
+                    audioRouteManager?.applyForState(AudioRouteState.STANDBY)
+                    sttEngine?.resetRecognizer()
+                    audioFocusManager?.abandonFocus()
+                }
             }
         )
         bluetoothReceiver = btReceiver
         val btFilter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
@@ -1155,6 +1166,17 @@ class JarvisService : Service() {
      * 3. Bật SttEngine (SpeechRecognizer) lắng nghe câu lệnh nói hoặc câu trả lời "Đồng ý" / "Hủy".
      */
     private fun transitionToListening(startTimestampMs: Long) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w(TAG, "A6: RECORD_AUDIO not granted; aborting transitionToListening")
+            handleVoiceError(
+                hudMessage = "Chưa được cấp quyền microphone",
+                speakText = "Chưa được cấp quyền microphone."
+            )
+            return
+        }
+
         cancelTimeouts()
         listeningSetupJob?.cancel()
 
@@ -1207,7 +1229,8 @@ class JarvisService : Service() {
             }
 
             if (!scoReady && routeState == AudioRouteState.LISTENING_BT) {
-                Log.w(TAG, "SCO not ready in 1200ms. Proceeding with PhoneMic (graceful degradation).")
+                Log.w(TAG, "A7: SCO not ready in 1200ms. Falling back to LISTENING_PHONE (clear SCO intent).")
+                routeManager.applyForState(AudioRouteState.LISTENING_PHONE)
             }
 
             if (_state.value is JarvisState.Listening) {
