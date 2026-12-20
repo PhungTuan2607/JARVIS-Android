@@ -1,12 +1,6 @@
 package com.jarvis.mobile.domain.health
 
-import android.app.ActivityManager
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.os.BatteryManager
-import android.os.Build
-import android.os.PowerManager
 import android.util.Log
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.dao.CapabilityGapDao
@@ -14,6 +8,7 @@ import com.jarvis.mobile.data.local.dao.HealthSnapshotDao
 import com.jarvis.mobile.data.local.dao.LogDao
 import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
 import com.jarvis.mobile.data.local.entity.SystemHealthSnapshot
+import com.jarvis.mobile.domain.system.SystemHealthMonitor
 
 class HealthMonitor(
     private val context: Context,
@@ -30,41 +25,14 @@ class HealthMonitor(
 
     suspend fun collectSnapshot(): SystemHealthSnapshot {
         val now = System.currentTimeMillis()
+        val systemHealthMonitor = SystemHealthMonitor(context)
 
-        // 1. RAM info
-        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val memoryInfo = ActivityManager.MemoryInfo()
-        activityManager?.getMemoryInfo(memoryInfo)
-        val ramTotalMb = (memoryInfo.totalMem) / (1024 * 1024)
-        val ramUsedMb = (memoryInfo.totalMem - memoryInfo.availMem) / (1024 * 1024)
+        val (batteryPercent, isCharging, _) = systemHealthMonitor.getBatteryStatus(context)
+        val (ramUsedMb, ramTotalMb) = systemHealthMonitor.getRamInfo(context)
+        val thermalStatus = systemHealthMonitor.getThermalStatus(context)
+        val networkStatus = systemHealthMonitor.getNetworkStatus(context)
 
-        // 2. Battery percent
-        val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        val batteryPercent = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.let {
-            if (it in 0..100) it else 100
-        } ?: 100
-
-        // 3. Thermal Status (API 29+)
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            powerManager?.currentThermalStatus ?: 0
-        } else {
-            0
-        }
-
-        // 4. Network Status
-        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val activeNetwork = connectivityManager?.activeNetwork
-        val capabilities = connectivityManager?.getNetworkCapabilities(activeNetwork)
-        val networkStatus = when {
-            capabilities == null -> "DISCONNECTED"
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELLULAR"
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
-            else -> "CONNECTED"
-        }
-
-        // 5. Error Rate in last 24h
+        // Error Rate in last 24h
         val dayAgo = now - 24 * 60 * 60 * 1000L
         val recentLogs = logDao.getRecent(100).filter { it.timestamp >= dayAgo }
         val totalLogs = recentLogs.size
@@ -77,11 +45,9 @@ class HealthMonitor(
         val errorRate = if (totalLogs > 0) errorLogs.size.toDouble() / totalLogs else 0.0
         val lastError = errorLogs.firstOrNull()?.result ?: ""
 
-        // 6. HealthStatus determination
-        // PowerManager.THERMAL_STATUS_CRITICAL = 4, THERMAL_STATUS_SEVERE = 3
         val healthStatus = when {
             thermalStatus >= 4 -> HealthStatus.UNHEALTHY
-            thermalStatus >= 3 || batteryPercent < 10 || errorRate > 0.5 -> HealthStatus.DEGRADED
+            thermalStatus >= 2 || (batteryPercent < 15 && !isCharging) || errorRate > 0.5 -> HealthStatus.DEGRADED
             else -> HealthStatus.HEALTHY
         }
 
@@ -91,6 +57,7 @@ class HealthMonitor(
             ramUsedMb = ramUsedMb,
             ramTotalMb = ramTotalMb,
             batteryPercent = batteryPercent,
+            isCharging = isCharging,
             thermalStatus = thermalStatus,
             networkStatus = networkStatus,
             activeProvider = "Gemini",

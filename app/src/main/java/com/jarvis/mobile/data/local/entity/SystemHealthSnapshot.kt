@@ -13,6 +13,7 @@ data class SystemHealthSnapshot(
     val ramUsedMb: Long = 0L,
     val ramTotalMb: Long = 0L,
     val batteryPercent: Int = 100,
+    val isCharging: Boolean = false,
     val thermalStatus: Int = 0,
     val networkStatus: String = "CONNECTED",
     val activeProvider: String = "UNKNOWN",

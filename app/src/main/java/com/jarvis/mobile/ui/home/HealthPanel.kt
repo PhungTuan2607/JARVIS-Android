@@ -111,7 +111,7 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
         refreshData()
     }
 
-    val currentSnapshot = snapshot
+    val currentSnapshot = snapshot ?: ui.healthSnapshot
 
     val pendingList = proposals.filter { it.status == "PENDING" }
     val approvedList = proposals.filter { it.status == "APPROVED" }
@@ -319,8 +319,9 @@ private fun HealthStatusCard(snapshot: SystemHealthSnapshot) {
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 MetricItem("RAM", "${snapshot.ramUsedMb} / ${snapshot.ramTotalMb} MB")
-                MetricItem("Pin", "${snapshot.batteryPercent}%")
-                MetricItem("Nhiệt độ", "Level ${snapshot.thermalStatus}")
+                val batteryText = if (snapshot.isCharging) "${snapshot.batteryPercent}% (đang sạc)" else "${snapshot.batteryPercent}%"
+                MetricItem("Pin", batteryText)
+                MetricItem("Nhiệt độ", getThermalDescription(snapshot.thermalStatus))
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -343,6 +344,20 @@ private fun HealthStatusCard(snapshot: SystemHealthSnapshot) {
             }
         }
     }
+}
+
+internal fun getThermalDescription(thermalStatus: Int): String {
+    val desc = when (thermalStatus) {
+        0 -> "Bình thường"
+        1 -> "Nhẹ"
+        2 -> "Ấm"
+        3 -> "Ấm cao"
+        4 -> "Nóng"
+        5 -> "Rất nóng"
+        6 -> "Nguy hiểm"
+        else -> "Bình thường"
+    }
+    return "Level $thermalStatus - $desc"
 }
 
 internal fun formatLastError(raw: String): String {

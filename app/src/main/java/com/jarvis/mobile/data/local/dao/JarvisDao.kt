@@ -100,6 +100,9 @@ interface MemoryDao {
     @Query("SELECT * FROM memories ORDER BY updatedAt DESC")
     suspend fun getAll(): List<MemoryEntity>
 
+    @Query("SELECT * FROM memories WHERE supersededBy = '' ORDER BY updatedAt DESC")
+    suspend fun getValidMemories(): List<MemoryEntity>
+
     @Query("SELECT * FROM memories WHERE `key` = :memoryKey LIMIT 1")
     suspend fun getByKey(memoryKey: String): MemoryEntity?
 

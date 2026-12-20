@@ -512,11 +512,11 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "device_health") {
-            val health = ui.deviceHealth
-            val thermalText = if (health.isThermalThrottled) "Nóng" else "Bình thường"
-            val ramGb = health.availableRamBytes / (1024.0 * 1024.0 * 1024.0)
-            val ramFormatted = String.format(Locale.US, "%.1f", ramGb)
-            val isWarning = health.isThermalThrottled || health.batteryLevel < 15
+            val snapshot = ui.healthSnapshot
+            val batteryText = if (snapshot.isCharging) "${snapshot.batteryPercent}% (đang sạc)" else "${snapshot.batteryPercent}%"
+            val thermalText = getThermalDescription(snapshot.thermalStatus)
+            val ramText = "${snapshot.ramUsedMb} / ${snapshot.ramTotalMb} MB"
+            val isWarning = snapshot.thermalStatus >= 4 || (snapshot.batteryPercent < 15 && !snapshot.isCharging)
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -530,7 +530,7 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Sức khỏe thiết bị: Pin ${health.batteryLevel}% | Nhiệt độ: $thermalText | RAM trống: $ramFormatted GB",
+                    text = "Sức khỏe thiết bị: Pin $batteryText | Nhiệt: $thermalText | RAM: $ramText",
                     color = if (isWarning) JC.Amber else JC.TextBody,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace

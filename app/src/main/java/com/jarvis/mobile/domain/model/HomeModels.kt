@@ -7,6 +7,7 @@ import com.jarvis.mobile.data.local.entity.MemoryEntity
 import com.jarvis.mobile.data.local.entity.NoteEntity
 import com.jarvis.mobile.data.local.entity.ProposalHistoryEntity
 import com.jarvis.mobile.data.local.entity.ReminderEntity
+import com.jarvis.mobile.data.local.entity.SystemHealthSnapshot
 import com.jarvis.mobile.data.local.entity.TaskEntity
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.WorkflowEntity
@@ -126,6 +127,7 @@ data class HomeUiState(
     val healthSummaryText: String? = null,
     val pendingBiometricAction: PendingBiometricAction? = null,
     val proactiveAuditLogs: List<LogEntity> = emptyList(),
+    val healthSnapshot: SystemHealthSnapshot = SystemHealthSnapshot(),
 )
 
 /** Mọi thao tác người dùng trên màn hình chính. */

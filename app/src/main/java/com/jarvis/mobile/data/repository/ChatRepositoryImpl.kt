@@ -95,7 +95,6 @@ class ChatRepositoryImpl(
                     at = now
                 )
             )
-            return@withContext
         }
 
         val session = getOrCreateActiveSession(now)
@@ -129,6 +128,9 @@ class ChatRepositoryImpl(
             expiresAt = (now + 1) + THIRTY_DAYS_MS
         )
         db.chatDao().updateSession(updatedSession)
+
+        Log.i("ChatRepository", "addMessageOrQuickCall: isForeground=$isForeground, saved to messages+sessions")
+        Unit
     }
 
     override suspend fun getActiveSessionMessages(): List<ChatMessage> = withContext(Dispatchers.IO) {

@@ -1,8 +1,8 @@
 package com.jarvis.mobile.domain.brain
 
 import com.jarvis.mobile.core.network.NetworkMonitor
-import com.jarvis.mobile.domain.system.DevicePerformanceMode
 import com.jarvis.mobile.domain.system.SystemHealthMonitor
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,7 +26,7 @@ class ModelRouterTest {
         whenever(provider.tier).thenReturn(tier)
         whenever(provider.isReady()).thenReturn(ready)
         return provider.also {
-            kotlinx.coroutines.runBlocking {
+            runBlocking {
                 whenever(it.generate(any<LlmRequest>())).thenReturn(LlmResult(reply))
                 whenever(it.generate(any<String>(), any())).thenReturn(LlmResult(reply))
             }
@@ -39,9 +39,8 @@ class ModelRouterTest {
         val registry = ProviderRegistry().apply { register(local) }
         val networkMonitor = object : NetworkMonitor { override fun isOnline() = false }
         val healthMonitor: SystemHealthMonitor = mock()
-        whenever(healthMonitor.getPerformanceMode()).thenReturn(DevicePerformanceMode.BLOCKED)
-        whenever(healthMonitor.isThermalThrottled()).thenReturn(true)
-        whenever(healthMonitor.getBatteryLevel()).thenReturn(80)
+        whenever(healthMonitor.getBatteryStatus()).thenReturn(Triple(80, false, false))
+        whenever(healthMonitor.getThermalStatus()).thenReturn(4)
 
         val router = ModelRouter(registry, networkMonitor = networkMonitor, systemHealthMonitor = healthMonitor)
         val routed = router.routeAndGenerate(LlmRequest(prompt = "hello"))
@@ -57,8 +56,8 @@ class ModelRouterTest {
         val registry = ProviderRegistry().apply { register(local) }
         val networkMonitor = object : NetworkMonitor { override fun isOnline() = false }
         val healthMonitor: SystemHealthMonitor = mock()
-        whenever(healthMonitor.isThermalThrottled()).thenReturn(false)
-        whenever(healthMonitor.getBatteryLevel()).thenReturn(14)
+        whenever(healthMonitor.getBatteryStatus()).thenReturn(Triple(14, false, true))
+        whenever(healthMonitor.getThermalStatus()).thenReturn(0)
 
         val router = ModelRouter(registry, networkMonitor = networkMonitor, systemHealthMonitor = healthMonitor)
         val routed = router.routeAndGenerate(LlmRequest(prompt = "hello"))
@@ -74,8 +73,42 @@ class ModelRouterTest {
         val registry = ProviderRegistry().apply { register(local) }
         val networkMonitor = object : NetworkMonitor { override fun isOnline() = false }
         val healthMonitor: SystemHealthMonitor = mock()
-        whenever(healthMonitor.isThermalThrottled()).thenReturn(false)
-        whenever(healthMonitor.getBatteryLevel()).thenReturn(50)
+        whenever(healthMonitor.getBatteryStatus()).thenReturn(Triple(50, false, false))
+        whenever(healthMonitor.getThermalStatus()).thenReturn(0)
+
+        val router = ModelRouter(registry, networkMonitor = networkMonitor, systemHealthMonitor = healthMonitor)
+        val routed = router.routeAndGenerate(LlmRequest(prompt = "hello"))
+
+        assertEquals("local-ok", routed.result.text)
+        assertEquals(ModelTier.LOCAL, routed.tier)
+        assertTrue(routed.isOffline)
+    }
+
+    @Test
+    fun offlineLowBatteryButChargingRunsLocalProvider() = runTest {
+        val local = fakeProvider("local", ModelTier.LOCAL, reply = "local-ok")
+        val registry = ProviderRegistry().apply { register(local) }
+        val networkMonitor = object : NetworkMonitor { override fun isOnline() = false }
+        val healthMonitor: SystemHealthMonitor = mock()
+        whenever(healthMonitor.getBatteryStatus()).thenReturn(Triple(10, true, true)) // 10% but charging
+        whenever(healthMonitor.getThermalStatus()).thenReturn(0)
+
+        val router = ModelRouter(registry, networkMonitor = networkMonitor, systemHealthMonitor = healthMonitor)
+        val routed = router.routeAndGenerate(LlmRequest(prompt = "hello"))
+
+        assertEquals("local-ok", routed.result.text)
+        assertEquals(ModelTier.LOCAL, routed.tier)
+        assertTrue(routed.isOffline)
+    }
+
+    @Test
+    fun offlineThermalModerateRunsLocalProvider() = runTest {
+        val local = fakeProvider("local", ModelTier.LOCAL, reply = "local-ok")
+        val registry = ProviderRegistry().apply { register(local) }
+        val networkMonitor = object : NetworkMonitor { override fun isOnline() = false }
+        val healthMonitor: SystemHealthMonitor = mock()
+        whenever(healthMonitor.getBatteryStatus()).thenReturn(Triple(50, false, false))
+        whenever(healthMonitor.getThermalStatus()).thenReturn(2) // Moderate level 2
 
         val router = ModelRouter(registry, networkMonitor = networkMonitor, systemHealthMonitor = healthMonitor)
         val routed = router.routeAndGenerate(LlmRequest(prompt = "hello"))
@@ -95,9 +128,8 @@ class ModelRouterTest {
         }
         val networkMonitor = object : NetworkMonitor { override fun isOnline() = true }
         val healthMonitor: SystemHealthMonitor = mock()
-        whenever(healthMonitor.getPerformanceMode()).thenReturn(DevicePerformanceMode.BLOCKED)
-        whenever(healthMonitor.isThermalThrottled()).thenReturn(true)
-        whenever(healthMonitor.getBatteryLevel()).thenReturn(10)
+        whenever(healthMonitor.getBatteryStatus()).thenReturn(Triple(10, false, true))
+        whenever(healthMonitor.getThermalStatus()).thenReturn(4)
 
         val router = ModelRouter(registry, networkMonitor = networkMonitor, systemHealthMonitor = healthMonitor)
         val routed = router.routeAndGenerate(LlmRequest(prompt = "hello"))

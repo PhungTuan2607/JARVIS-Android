@@ -29,6 +29,7 @@ import com.jarvis.mobile.data.local.entity.NoteEntity
 import com.jarvis.mobile.data.local.entity.ProposalHistoryEntity
 import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
+import com.jarvis.mobile.data.local.entity.SystemHealthSnapshot
 import com.jarvis.mobile.data.local.entity.TodoEntity
 import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
 import com.jarvis.mobile.data.search.GeminiEmbeddingProvider
@@ -189,6 +190,7 @@ class HomeViewModel @JvmOverloads constructor(
     private val _deviceHealth = MutableStateFlow(DeviceHealthStatus())
     val deviceHealth: StateFlow<DeviceHealthStatus> = _deviceHealth.asStateFlow()
     private val systemHealthMonitor = SystemHealthMonitor(application.applicationContext)
+    val healthSnapshotFlow: StateFlow<SystemHealthSnapshot> = systemHealthMonitor.healthSnapshotFlow
 
     private val _backupEvents = MutableSharedFlow<BackupEvent>(extraBufferCapacity = 4)
     val backupEvents: SharedFlow<BackupEvent> = _backupEvents.asSharedFlow()
@@ -297,20 +299,19 @@ class HomeViewModel @JvmOverloads constructor(
                 delay(1_000)
             }
         }
+        systemHealthMonitor.startMonitoring(viewModelScope)
         viewModelScope.launch {
-            while (isActive) {
-                val health = withContext(ioDispatcher) {
-                    runCatching {
-                        DeviceHealthStatus(
-                            batteryLevel = systemHealthMonitor.getBatteryLevel(),
-                            isThermalThrottled = systemHealthMonitor.isThermalThrottled(),
-                            availableRamBytes = systemHealthMonitor.getAvailableRam()
-                        )
-                    }.getOrDefault(DeviceHealthStatus())
-                }
+            systemHealthMonitor.healthSnapshotFlow.collect { snapshot ->
+                val health = DeviceHealthStatus(
+                    batteryLevel = snapshot.batteryPercent,
+                    isThermalThrottled = snapshot.thermalStatus >= 4,
+                    availableRamBytes = snapshot.ramTotalMb - snapshot.ramUsedMb
+                )
                 _deviceHealth.value = health
-                _ui.value = _ui.value.copy(deviceHealth = health)
-                delay(5_000L)
+                _ui.value = _ui.value.copy(
+                    deviceHealth = health,
+                    healthSnapshot = snapshot
+                )
             }
         }
     }
@@ -402,7 +403,7 @@ class HomeViewModel @JvmOverloads constructor(
                         expiresAt = it.expiresAt
                     )
                 }
-            val memories = database.memoryDao().getAll()
+            val memories = database.memoryDao().getValidMemories()
             val documents = database.documentDao().getAllDocuments()
             val quietHours = settingsRepo?.getQuietHours() ?: Pair(22, 7)
             refreshHealthConnectStatus()
@@ -859,7 +860,7 @@ class HomeViewModel @JvmOverloads constructor(
                 val updatedMessages = chatRepo?.getActiveSessionMessages() ?: emptyList()
                 val updatedSessions = chatRepo?.getAllSessions(_ui.value.searchQuery) ?: emptyList()
                 val currentSummary = updatedSessions.firstOrNull { it.isCurrent }
-                val updatedMemories = db?.memoryDao()?.getAll() ?: _ui.value.memories
+                val updatedMemories = db?.memoryDao()?.getValidMemories() ?: _ui.value.memories
                 val updatedUsage = db?.apiUsageDao()?.getByDate(todayStr)?.toGeminiUsage() ?: _ui.value.usage
                 db?.approvalDao()?.expireOld()
                 val pendingApprovals = db?.approvalDao()?.getPendingActive()
@@ -1733,6 +1734,7 @@ class HomeViewModel @JvmOverloads constructor(
 
     override fun onCleared() {
         super.onCleared()
+        systemHealthMonitor.stopMonitoring()
         if (isServiceBound) {
             try {
                 getApplication<Application>().unbindService(serviceConnection)

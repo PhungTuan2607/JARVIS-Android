@@ -46,8 +46,10 @@ class ProactiveEngineTest {
         whenever(mockContext.getSharedPreferences(any(), any())).thenReturn(mockPrefs)
         whenever(mockContext.applicationContext).thenReturn(mockContext)
         whenever(networkMonitor.isOnline()).thenReturn(true)
+        whenever(systemHealthMonitor.getBatteryStatus()).thenReturn(Triple(100, false, false))
         whenever(systemHealthMonitor.getBatteryLevel()).thenReturn(100)
-        whenever(systemHealthMonitor.isThermalThrottled()).thenReturn(false)
+        whenever(systemHealthMonitor.getThermalStatus()).thenReturn(0)
+        whenever(systemHealthMonitor.isThermalThrottled()).thenReturn(0)
         whenever(systemHealthMonitor.getPerformanceMode()).thenReturn(DevicePerformanceMode.NORMAL)
     }
 

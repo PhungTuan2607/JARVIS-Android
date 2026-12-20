@@ -3,7 +3,6 @@ package com.jarvis.mobile.domain.brain
 import android.util.Log
 import com.jarvis.mobile.core.network.NetworkMonitor
 import com.jarvis.mobile.domain.repository.SettingsRepository
-import com.jarvis.mobile.domain.system.DevicePerformanceMode
 import com.jarvis.mobile.domain.system.SystemHealthMonitor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -258,18 +257,18 @@ class ModelRouter(
     }
 
     private fun isDeviceUnhealthyForLocal(): Boolean {
-        val mode = systemHealthMonitor.getPerformanceMode()
-        if (mode == DevicePerformanceMode.BLOCKED) {
-            return true
-        }
-        val battery = systemHealthMonitor.getBatteryLevel()
-        if (battery in 0 until MIN_BATTERY_FOR_LOCAL) {
-            return true
-        }
-        if (mode == DevicePerformanceMode.DEGRADED) {
-            Log.d("PROACTIVE_DEBUG", "Cho phép chạy Local LLM ở chế độ DEGRADED cho Proactive")
-        }
-        return false
+        val (battery, isCharging, _) = systemHealthMonitor.getBatteryStatus()
+        val thermalLevel = systemHealthMonitor.getThermalStatus()
+
+        val isThermalBlocked = thermalLevel >= 4
+        val isBatteryBlocked = battery < MIN_BATTERY_FOR_LOCAL && !isCharging
+
+        val isBlocked = isThermalBlocked || isBatteryBlocked
+        val allowLocal = !isBlocked
+
+        Log.d("ModelRouter", "Thermal=$thermalLevel, Pin=$battery, Charging=$isCharging → allowLocal=$allowLocal")
+
+        return isBlocked
     }
 
     private suspend fun tryTier(
