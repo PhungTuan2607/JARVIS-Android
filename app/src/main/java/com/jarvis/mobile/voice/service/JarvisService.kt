@@ -748,9 +748,16 @@ class JarvisService : Service() {
                 activeErrorSpeech = false
                 _audioLevel.value = 0f
                 if (awaitingConfirmation) {
+                    restoreMutedAfterSpeech = false
                     isListeningForConfirmation = true
                     mainHandler.postDelayed({
                         transitionToListening(System.currentTimeMillis())
+                    }, TTS_AUDIO_TAIL_DELAY_MS)
+                } else if (restoreMutedAfterSpeech) {
+                    restoreMutedAfterSpeech = false
+                    Log.i(TAG, "Mute-Fix: Restoring Muted state after proactive TTS completed")
+                    mainHandler.postDelayed({
+                        transitionToMuted()
                     }, TTS_AUDIO_TAIL_DELAY_MS)
                 } else {
                     mainHandler.postDelayed({
@@ -765,7 +772,13 @@ class JarvisService : Service() {
                 awaitingConfirmation = false
                 isListeningForConfirmation = false
                 _audioLevel.value = 0f
-                transitionToStandby()
+                if (restoreMutedAfterSpeech) {
+                    restoreMutedAfterSpeech = false
+                    Log.i(TAG, "Mute-Fix: Restoring Muted state after proactive TTS error")
+                    transitionToMuted()
+                } else {
+                    transitionToStandby()
+                }
             }
         })
 
@@ -785,12 +798,17 @@ class JarvisService : Service() {
             Log.e("PROACTIVE_DEBUG", "4. Chuẩn bị phát âm. Trạng thái Service hiện tại: $currentState")
             if (currentState is JarvisState.Speaking ||
                 currentState is JarvisState.Listening ||
-                currentState is JarvisState.Thinking ||
-                currentState is JarvisState.Muted
+                currentState is JarvisState.Thinking
             ) {
-                Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Service đang bận (Listening/Speaking/Thinking/Muted)")
+                Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Service đang bận (Listening/Speaking/Thinking)")
                 Log.i(TAG, "Proactive message skipped: JARVIS is currently busy in state $currentState")
                 return@post
+            }
+            if (currentState is JarvisState.Muted) {
+                restoreMutedAfterSpeech = true
+                Log.i(TAG, "Mute-Fix: Allowing proactive TTS while Muted; will restore Muted after speech.")
+            } else {
+                restoreMutedAfterSpeech = false
             }
             Log.i(TAG, "Speaking proactive message: $text")
             transitionToSpeaking(text, isProactive = true)
@@ -1667,6 +1685,8 @@ class JarvisService : Service() {
 
     private var speakingStartedAt = 0L
     private var isSpeakingProactive = false
+    @Volatile
+    private var restoreMutedAfterSpeech = false
 
     /**
      * SPEAKING: Trạng thái phát âm phản hồi (Speaking)

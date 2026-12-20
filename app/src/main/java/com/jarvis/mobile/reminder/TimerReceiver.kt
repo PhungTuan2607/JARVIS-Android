@@ -91,13 +91,18 @@ class TimerReceiver : BroadcastReceiver() {
         val audioRouteManager = AudioRouteManager.getInstance(context)
         var tts: TextToSpeech? = null
         var routeChanged = false
+        var prevRoute: AudioRouteState? = null
 
         val finishSpeech = {
             if (finished.compareAndSet(false, true)) {
                 handler.removeCallbacksAndMessages(null)
                 if (routeChanged) {
                     routeChanged = false
-                    audioRouteManager.applyForState(AudioRouteState.STANDBY)
+                    val restoreTarget = prevRoute
+                    if (restoreTarget != null && restoreTarget != audioRouteManager.currentState()) {
+                        Log.i(TAG, "Route-Restore: Restoring route to $restoreTarget")
+                        audioRouteManager.applyForState(restoreTarget)
+                    }
                 }
                 audioFocusManager.abandonFocus()
                 tts?.stop()
@@ -137,6 +142,7 @@ class TimerReceiver : BroadcastReceiver() {
                     usage = AudioAttributes.USAGE_ALARM,
                     focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
                 )
+                prevRoute = audioRouteManager.currentState()
                 audioRouteManager.applyForState(AudioRouteState.SPEAKING)
                 routeChanged = true
                 val params = Bundle().apply {

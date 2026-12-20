@@ -246,11 +246,16 @@ class WorkflowReceiver : BroadcastReceiver() {
 
         val audioFocusManager = AudioFocusManager.getInstance(context)
         var routeChanged = false
+        var prevRoute: AudioRouteState? = null
         var tts: TextToSpeech? = null
         val cleanupSpeech = {
             if (routeChanged) {
                 routeChanged = false
-                audioRouteManager.applyForState(AudioRouteState.STANDBY)
+                val restoreTarget = prevRoute
+                if (restoreTarget != null && restoreTarget != audioRouteManager.currentState()) {
+                    Log.i(TAG, "Route-Restore: Restoring route to $restoreTarget")
+                    audioRouteManager.applyForState(restoreTarget)
+                }
             }
             audioFocusManager.abandonFocus()
             runCatching { tts?.shutdown() }
@@ -297,6 +302,7 @@ class WorkflowReceiver : BroadcastReceiver() {
                     usage = AudioAttributes.USAGE_ALARM,
                     focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
+                prevRoute = audioRouteManager.currentState()
                 audioRouteManager.applyForState(AudioRouteState.SPEAKING)
                 routeChanged = true
                 val params = Bundle()

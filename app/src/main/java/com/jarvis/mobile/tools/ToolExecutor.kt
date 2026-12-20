@@ -868,12 +868,6 @@ class ToolExecutor(
             }
 
             "toggle_flashlight" -> {
-                val ctx = context
-                if (ctx == null) {
-                    val err = errorResult("Context không khả dụng để bật đèn pin.")
-                    logAction("toggle_flashlight", args.toString(), riskCode, "ERROR", err.data.toString())
-                    return err
-                }
                 val enable = if (args.has("enable")) {
                     args.optBoolean("enable", true)
                 } else {
@@ -883,31 +877,11 @@ class ToolExecutor(
                         else -> true
                     }
                 }
-                val cameraManager = ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-                val cameraId = cameraManager?.cameraIdList?.firstOrNull()
-
-                if (cameraManager == null || cameraId == null) {
-                    val err = errorResult("Thiết bị không hỗ trợ đèn flash.")
-                    logAction("toggle_flashlight", args.toString(), riskCode, "ERROR", err.data.toString())
-                    return err
-                }
-
-                try {
-                    cameraManager.setTorchMode(cameraId, enable)
-                    val voiceMsg = if (enable) "Đã bật đèn flash thành công." else "Đã tắt đèn flash."
-                    val res = ToolResult(
-                        JSONObject()
-                            .put("success", true)
-                            .put("flashlight_enabled", enable)
-                            .put("message", voiceMsg)
-                    )
-                    logAction("toggle_flashlight", args.toString(), riskCode, "ALLOWED", res.data.toString())
-                    res
-                } catch (e: Exception) {
-                    val err = errorResult("Lỗi điều khiển đèn flash: ${e.message}")
-                    logAction("toggle_flashlight", args.toString(), riskCode, "ERROR", err.data.toString())
-                    err
-                }
+                Log.i(TAG, "Flashlight-Dedup: toggle_flashlight (deprecated) delegating to handleFlashlightToggle(enable=$enable)")
+                val res = handleFlashlightToggle(enable)
+                val ok = res.data.optBoolean("success", false)
+                logAction("toggle_flashlight", args.toString(), riskCode, if (ok) "ALLOWED" else "ERROR", res.data.toString())
+                res
             }
 
             "find_contact" -> {
@@ -3370,6 +3344,30 @@ class ToolExecutor(
         }
     }
 
+    private fun handleFlashlightToggle(enable: Boolean): ToolResult {
+        val ctx = context ?: return errorResult("Context không khả dụng để bật đèn pin.")
+        val cameraManager = ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        val cameraId = cameraManager?.cameraIdList?.firstOrNull()
+        if (cameraManager == null || cameraId == null) {
+            return errorResult("Thiết bị không hỗ trợ đèn flash.")
+        }
+        return try {
+            cameraManager.setTorchMode(cameraId, enable)
+            Log.i(TAG, "Flashlight-Dedup: handleFlashlightToggle enable=$enable success")
+            ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("setting", "flashlight")
+                    .put("value", if (enable) "on" else "off")
+                    .put("flashlight_enabled", enable)
+                    .put("message", if (enable) "Đã bật đèn flash thành công." else "Đã tắt đèn flash.")
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Flashlight-Dedup: handleFlashlightToggle failed: ${e.message}", e)
+            errorResult("Lỗi điều khiển đèn flash: ${e.message}")
+        }
+    }
+
     private suspend fun executeToggleSetting(args: JSONObject, riskCode: Int): ToolResult {
         val ctx = context
         if (ctx == null) {
@@ -3394,20 +3392,7 @@ class ToolExecutor(
                         "off", "disable", "tắt", "false", "0" -> false
                         else -> true
                     }
-                    val cameraManager = ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-                    val cameraId = cameraManager?.cameraIdList?.firstOrNull()
-                    if (cameraManager == null || cameraId == null) {
-                        errorResult("Thiết bị không hỗ trợ đèn flash.")
-                    } else {
-                        cameraManager.setTorchMode(cameraId, enable)
-                        ToolResult(
-                            JSONObject()
-                                .put("success", true)
-                                .put("setting", "flashlight")
-                                .put("value", if (enable) "on" else "off")
-                                .put("message", if (enable) "Đã bật đèn pin." else "Đã tắt đèn pin.")
-                        )
-                    }
+                    handleFlashlightToggle(enable)
                 }
                 "wifi" -> {
                     val panelIntent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
@@ -3881,11 +3866,10 @@ class ToolExecutor(
         val database = db ?: return@withContext errorResult("CSDL không khả dụng.")
         val capabilityName = when {
             suggestedToolName.isNotBlank() && suggestedToolName != "missing_tool" && suggestedToolName != "missing_feature" -> suggestedToolName
-            description.contains("nhạc", ignoreCase = true) || description.contains("bài hát", ignoreCase = true) -> "play_music"
-            description.contains("email", ignoreCase = true) || description.contains("thư", ignoreCase = true) -> "send_email"
             description.contains("ảnh", ignoreCase = true) || description.contains("chụp", ignoreCase = true) -> "take_photo"
             else -> "missing_feature"
         }
+        Log.d("ToolExecutor", "Prompt-Update: report_missing_capability mapped to '$capabilityName'")
         val desc = if (description.isNotBlank()) description.take(200) else "Yêu cầu tính năng chưa hỗ trợ '$capabilityName'"
 
         val dao = database.capabilityGapDao()

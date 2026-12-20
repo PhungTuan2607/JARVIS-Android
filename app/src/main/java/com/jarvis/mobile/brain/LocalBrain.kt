@@ -133,7 +133,8 @@ class LocalBrain(
             {"name":"Tên quy trình","triggerType":"time","triggerValue":"07:00","startStepId":"step1","steps":[{"id":"step1","toolName":"web_search","args":{"query":"thời tiết Hà Nội hôm nay"},"condition":"contains mưa","nextStepIdIfTrue":"step2","nextStepIdIfFalse":"step3"},{"id":"step2","toolName":"set_reminder","args":{"title":"Mang theo ô vì trời mưa","time":"07:05"}},{"id":"step3","toolName":"speak_tts","args":{"text":"Hôm nay trời đẹp, chúc ngài một ngày tốt lành"}}]}
             Lưu ý: Khi tạo `WorkflowGraph` hoặc các bước trong quy trình tự động hóa, BẮT BUỘC phải truyền đúng định dạng thời gian 24h (HH:mm) cho mọi tham số thời gian. Đặc biệt đối với bước nhắc nhở (tool `set_reminder`), BẮT BUỘC phải truyền tham số `time` (định dạng 24h HH:mm) vào bên trong chuỗi `args` JSON (ví dụ: `{"title":"Uống nước","time":"08:00"}`). Mọi tham số thời gian tuyệt đối phải là chuỗi giờ:phút 24h HH:mm.
             Nếu người dùng muốn tạo một quy tắc tự động (VD: 'Nhắc tôi khi pin yếu', 'Báo tôi khi mất mạng'), hãy dùng tool create_proactive_rule. Để xem hoặc xóa quy tắc tự động, dùng tool list_proactive_rules và delete_proactive_rule.
-            Nếu người dùng yêu cầu một tính năng mà bạn không có tool hoặc không thể thực hiện (ví dụ: phát nhạc, gửi email, chụp ảnh, điều khiển thiết bị ngoài...), BẮT BUỘC gọi tool `report_missing_capability` với mô tả yêu cầu, sau đó trả lời lịch sự rằng chưa hỗ trợ.
+            Nếu người dùng yêu cầu một tính năng mà bạn không có tool hoặc không thể thực hiện (ví dụ: chụp ảnh trực tiếp bằng camera, điều khiển thiết bị ngoài / smart home...), BẮT BUỘC gọi tool `report_missing_capability` với mô tả yêu cầu, sau đó trả lời lịch sự rằng chưa hỗ trợ.
+            Lưu ý: các thao tác điều khiển media (`control_media`), mở ứng dụng/chỉ đường (`open_app`), soạn email (`send_email`), cài đặt hệ thống (`toggle_setting`), hẹn giờ đếm ngược (`set_timer`), sửa/xóa ghi chú (`update_note`, `delete_note`), và sửa sự kiện lịch (`update_event`) ĐÃ ĐƯỢC HỖ TRỢ.
             Nếu user yêu cầu tạo tự động hóa/nhắc nhở mà không có thời gian cụ thể, BẮT BUỘC phải hỏi lại trước khi gọi tool create_automation.
             Khi gọi tool `create_automation`, bạn BẮT BUỘC phải trích xuất tham số phù hợp từ câu lệnh của user và đưa vào `toolArgs` dưới dạng JSON (ví dụ với `web_search`: `{"query": "tin tức công nghệ"}`; với `set_reminder`: `{"title": "Uống nước", "time": "08:00"}`). Tuyệt đối không được bỏ trống.
             Khi báo cáo kết quả về Tự động hóa (Automation), hãy xưng 'tôi', gọi 'ngài'. Ví dụ: 'Thưa ngài, tôi đã thiết lập xong tự động hóa [tên] vào lúc [giờ] rồi ạ. Ngài có thể xem ở tab Tự động.' Tuyệt đối không trả lời bằng các câu máy móc như 'Đã tạo thành công'.
@@ -1299,13 +1300,15 @@ class LocalBrain(
                 )
         )
 
-        // TODO: Remove before release.
-        declarations.put(
-            JSONObject()
-                .put("name", "test_biometric_action")
-                .put("description", "Tool test cho BiometricPrompt (không gây hại).")
-                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
-        )
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "Biometric-Gate: registering debug-only test_biometric_action declaration")
+            declarations.put(
+                JSONObject()
+                    .put("name", "test_biometric_action")
+                    .put("description", "Tool test cho BiometricPrompt (không gây hại).")
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+        }
 
         declarations.put(
             JSONObject()
