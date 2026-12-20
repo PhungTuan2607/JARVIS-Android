@@ -78,13 +78,21 @@ class LocalBrain(
             "delete_proactive_rule",
             "set_reminder",
             "set_alarm",
+            "set_timer",
             "cancel_reminder",
             "add_todo",
             "complete_todo",
             "delete_todo",
             "save_note",
             "create_event",
-            "delete_calendar_event"
+            "delete_calendar_event",
+            "update_event",
+            "update_note",
+            "delete_note",
+            "control_media",
+            "open_app",
+            "send_email",
+            "toggle_setting"
         )
         const val PROMPT_VERSION = "1.0.0"
         private const val MAX_TOOL_ROUNDS = 3
@@ -2339,6 +2347,158 @@ class LocalBrain(
                                         .put("description", "Độ cao giọng từ 0.5 đến 2.0 (mặc định 1.0).")
                                 )
                         )
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "control_media")
+                .put("description", "Điều khiển phát nhạc/media (phát, tạm dừng, bài tiếp, bài trước, dừng, tăng/giảm/tắt âm lượng).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put(
+                                "action",
+                                JSONObject()
+                                    .put("type", "STRING")
+                                    .put("description", "Hành động: play, pause, next, previous, stop, volume_up, volume_down, mute.")
+                            )
+                        )
+                        .put("required", JSONArray().put("action"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "open_app")
+                .put("description", "Mở ứng dụng theo tên (ví dụ: youtube, maps, zalo, chrome) hoặc chỉ đường trên Google Maps.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("app_name", JSONObject().put("type", "STRING").put("description", "Tên ứng dụng cần mở (ví dụ: youtube, maps, zalo)."))
+                                .put("query", JSONObject().put("type", "STRING").put("description", "Địa điểm cần chỉ đường (tùy chọn, cho maps)."))
+                                .put("lat", JSONObject().put("type", "NUMBER").put("description", "Vĩ độ đích (tùy chọn, cho maps)."))
+                                .put("lng", JSONObject().put("type", "NUMBER").put("description", "Kinh độ đích (tùy chọn, cho maps)."))
+                        )
+                        .put("required", JSONArray().put("app_name"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "send_email")
+                .put("description", "Mở ứng dụng email (Gmail/compose) với người nhận, tiêu đề và nội dung soạn sẵn (cần xác nhận).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("to", JSONObject().put("type", "STRING").put("description", "Địa chỉ email người nhận."))
+                                .put("subject", JSONObject().put("type", "STRING").put("description", "Tiêu đề email."))
+                                .put("body", JSONObject().put("type", "STRING").put("description", "Nội dung email."))
+                        )
+                        .put("required", JSONArray().put("to").put("subject"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "toggle_setting")
+                .put("description", "Điều chỉnh cài đặt hệ thống (wifi, bluetooth/bt, flashlight, dnd, brightness, volume).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("setting", JSONObject().put("type", "STRING").put("description", "Tên cài đặt: wifi, bt, flashlight, dnd, brightness, volume."))
+                                .put("value", JSONObject().put("type", "STRING").put("description", "Giá trị tùy chọn: on, off, hoặc số (0-100 cho brightness/volume)."))
+                        )
+                        .put("required", JSONArray().put("setting"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "set_timer")
+                .put("description", "Đặt bộ đếm ngược thời gian ngắn (khác với nhắc việc). Hỗ trợ số giây hoặc chuỗi như '5 phút', '1 giờ 30 phút'.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("duration_seconds", JSONObject().put("type", "INTEGER").put("description", "Thời lượng đếm ngược tính bằng giây."))
+                                .put("duration_str", JSONObject().put("type", "STRING").put("description", "Chuỗi thời lượng (ví dụ: '5 phút', '1 giờ 30 phút', '45 giây')."))
+                                .put("label", JSONObject().put("type", "STRING").put("description", "Nhãn hẹn giờ tùy chọn."))
+                        )
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "delete_note")
+                .put("description", "Xóa ghi chú theo note_id hoặc tìm theo tiêu đề (cần xác nhận).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("note_id", JSONObject().put("type", "INTEGER").put("description", "ID ghi chú cần xóa."))
+                                .put("title", JSONObject().put("type", "STRING").put("description", "Từ khóa tiêu đề ghi chú cần xóa."))
+                        )
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "update_note")
+                .put("description", "Cập nhật tiêu đề hoặc nội dung ghi chú theo note_id.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("note_id", JSONObject().put("type", "INTEGER").put("description", "ID ghi chú cần cập nhật."))
+                                .put("new_title", JSONObject().put("type", "STRING").put("description", "Tiêu đề mới."))
+                                .put("new_content", JSONObject().put("type", "STRING").put("description", "Nội dung mới."))
+                        )
+                        .put("required", JSONArray().put("note_id"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "update_event")
+                .put("description", "Cập nhật sự kiện trên lịch (tiêu đề, thời gian bắt đầu, địa điểm) theo event_id (cần xác nhận).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("event_id", JSONObject().put("type", "INTEGER").put("description", "ID sự kiện lịch cần cập nhật."))
+                                .put("new_title", JSONObject().put("type", "STRING").put("description", "Tiêu đề mới."))
+                                .put("new_time", JSONObject().put("type", "STRING").put("description", "Thời gian bắt đầu mới (ISO-8601 hoặc epoch millis)."))
+                                .put("new_location", JSONObject().put("type", "STRING").put("description", "Địa điểm mới."))
+                        )
+                        .put("required", JSONArray().put("event_id"))
                 )
         )
 

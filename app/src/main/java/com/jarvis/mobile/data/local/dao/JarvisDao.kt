@@ -49,6 +49,18 @@ interface NoteDao {
     @Query("SELECT * FROM notes ORDER BY createdAt DESC")
     fun getAll(): Flow<List<NoteEntity>>
 
+    @Query("SELECT * FROM notes WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): NoteEntity?
+
+    @Query("UPDATE notes SET title = :title, content = :content WHERE id = :id")
+    suspend fun updateById(id: Long, title: String, content: String): Int
+
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteById(id: Long): Int
+
+    @Query("DELETE FROM notes WHERE title LIKE '%' || :title || '%'")
+    suspend fun deleteByTitle(title: String): Int
+
     @Query("DELETE FROM notes")
     suspend fun clearAll()
 }
