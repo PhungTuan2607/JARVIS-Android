@@ -210,6 +210,25 @@ class AudioPipeline(
     }
 
     /**
+     * Returns the ambient noise floor RMS estimated over the recent ~2s audio buffer.
+     * Falls back to the tracked EMA ambientNoiseFloorRms when the pre-roll queue is empty.
+     */
+    fun getNoiseFloorRms(windowMs: Long = 2000L): Double {
+        val cutoffMs = System.currentTimeMillis() - windowMs
+        val rmsValues = preRollQueue
+            .asSequence()
+            .filter { it.timestampMs >= cutoffMs }
+            .map { AudioUtils.computeRms(it.data) }
+            .filter { it > 0.0 }
+            .sorted()
+            .toList()
+        if (rmsValues.isEmpty()) return ambientNoiseFloorRms
+        // Use the lower quartile (25th percentile) as a speech-robust noise floor estimate
+        val idx = (rmsValues.size * 0.25).toInt().coerceIn(0, rmsValues.lastIndex)
+        return rmsValues[idx]
+    }
+
+    /**
      * Reads all PCM chunks stored in Pre-roll Ring Buffer since given timestamp.
      */
     fun readPcmSince(timestampMs: Long): List<ByteArray> {

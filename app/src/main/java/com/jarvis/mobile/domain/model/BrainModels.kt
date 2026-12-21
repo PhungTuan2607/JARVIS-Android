@@ -1,6 +1,5 @@
 package com.jarvis.mobile.domain.model
 
-import com.jarvis.mobile.domain.model.ChatMessage
 import org.json.JSONObject
 
 data class UserInput(
@@ -11,6 +10,7 @@ data class UserInput(
     // verification/session layer). An input is never trusted as owner by
     // default.
     val isOwner: Boolean = false,
+    val ownerId: Int? = null,
     val source: String = "UI",
     val imageData: ByteArray? = null,
     val channel: String = "text"
@@ -25,6 +25,7 @@ data class UserInput(
         if (history != other.history) return false
         if (speakerScore != other.speakerScore) return false
         if (isOwner != other.isOwner) return false
+        if (ownerId != other.ownerId) return false
         if (source != other.source) return false
         if (imageData != null) {
             if (other.imageData == null) return false
@@ -39,6 +40,7 @@ data class UserInput(
         result = 31 * result + history.hashCode()
         result = 31 * result + speakerScore.hashCode()
         result = 31 * result + isOwner.hashCode()
+        result = 31 * result + (ownerId ?: 0)
         result = 31 * result + source.hashCode()
         result = 31 * result + (imageData?.contentHashCode() ?: 0)
         return result

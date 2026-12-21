@@ -517,9 +517,12 @@ fun JarvisHomeScreen(
                         onVoiceProfileSelected = actions::onVoiceProfileSelected,
                         onAddVocabulary = actions::onAddVocabulary,
                         onEnrollOwnerVoice = actions::onEnrollOwnerVoice,
+                        onEnrollOwnerVoiceById = actions::onEnrollOwnerVoice,
+                        onDeleteOwnerVoice = actions::onDeleteOwnerVoice,
                         onCancelOwnerEnrollment = actions::onCancelOwnerEnrollment,
                         enrollmentState = enrollmentState,
-                        isOwnerVoiceEnrolled = isOwnerVoiceEnrolled
+                        isOwnerVoiceEnrolled = isOwnerVoiceEnrolled,
+                        ownerList = ui.ownerList
                     )
                     HomePanel.Keyboard -> KeyboardPanel(ui, actions)
                     HomePanel.NewChat -> NewChatPanel(ui.currentSession, ui.messages.size) { actions.onNewSession(); closeAll() }

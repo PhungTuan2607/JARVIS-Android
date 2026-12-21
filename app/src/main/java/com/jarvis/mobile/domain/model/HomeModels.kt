@@ -14,6 +14,13 @@ import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.voice.service.JarvisState
 import org.json.JSONObject
 
+/** Mẫu chủ nhân giọng nói (Multi-owner max 2). */
+data class OwnerUiModel(
+    val id: Int,
+    val name: String,
+    val isEnrolled: Boolean
+)
+
 /** Một đoạn chat (session) trong Nhật ký. */
 data class SessionSummary(
     val id: Long,
@@ -64,13 +71,14 @@ data class PendingBiometricAction(
 )
 
 data class WakeSettings(
-    val enabled: Boolean = true,
-    val background: Boolean = true,
+    val enabled: Boolean = false,
+    val background: Boolean = false,
     val ownerOnly: Boolean = true,
     val liveMode: Boolean = false,    // Gemini Live Mode (Bidi-Streaming WebSocket API - Mục 3.10)
     val sensitivity: Float = 0.55f,   // 0 = ít nhầm, 1 = dễ gọi
     val clap: Boolean = true,
     val headsetButton: Boolean = false,
+    val alwaysOnBackground: Boolean = false,
 )
 
 data class VoiceOption(val id: String, val label: String)
@@ -128,6 +136,7 @@ data class HomeUiState(
     val pendingBiometricAction: PendingBiometricAction? = null,
     val proactiveAuditLogs: List<LogEntity> = emptyList(),
     val healthSnapshot: SystemHealthSnapshot = SystemHealthSnapshot(),
+    val ownerList: List<OwnerUiModel> = emptyList()
 )
 
 /** Mọi thao tác người dùng trên màn hình chính. */
@@ -149,6 +158,8 @@ interface HomeActions {
     fun onVoiceProfileSelected(profileId: String) {}
     fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}
+    fun onEnrollOwnerVoice(ownerId: Int, ownerName: String, onResult: (String) -> Unit) {}
+    fun onDeleteOwnerVoice(ownerId: Int, onResult: (String) -> Unit) {}
     fun onCancelOwnerEnrollment() {}
     fun onNewSession()
     fun onSearch(query: String)

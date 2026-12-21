@@ -4,16 +4,18 @@ import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.SpeakersDatabase
+import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.security.SpeakerCipher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
 /**
- * Multi-Phrase Voice Enrollment Manager (Section 3.4 of JARVIS_PROJECT.md).
- * Collects 5-10 distinct PCM audio phrases, computes the L2-normalized mean embedding vector,
- * and saves encrypted owner profile to speakers.db for robust speaker verification.
+ * Multi-Phrase Voice Enrollment Manager.
+ * Collects distinct PCM audio phrases, computes the L2-normalized mean embedding vector,
+ * and saves encrypted owner template to speakers.db (max 2 owners).
  */
 class MultiPhraseEnrollmentManager(
     private val verifier: ONNXSpeakerVerifier,
@@ -58,20 +60,19 @@ class MultiPhraseEnrollmentManager(
         context: Context,
         speakersDb: SpeakersDatabase,
         phrasesPcmList: List<List<ByteArray>>,
-        speakerName: String = "Chủ nhân"
+        speakerName: String = "Chủ nhân 1",
+        ownerId: Int = 1
     ): Boolean = withContext(Dispatchers.IO) {
-        if (phrasesPcmList.isEmpty()) return@withContext false
+        if (phrasesPcmList.isEmpty() || ownerId !in 1..2) return@withContext false
 
         val phraseEmbeddings = mutableListOf<FloatArray>()
         for (phrasePcm in phrasesPcmList) {
             val emb = verifier.extractEmbedding(phrasePcm)
-            if (emb.all { it == 0f }) {
-                Log.w("EnrollmentManager", "Rejected enrollment phrase: extracted embedding is all zeros")
+            if (emb.isEmpty() || emb.all { it == 0f }) {
+                Log.w("EnrollmentManager", "Rejected enrollment phrase: extracted embedding is empty or all zeros")
                 return@withContext false
             }
-            if (emb.isNotEmpty()) {
-                phraseEmbeddings.add(emb)
-            }
+            phraseEmbeddings.add(emb)
         }
 
         if (phraseEmbeddings.isEmpty()) return@withContext false
@@ -82,18 +83,31 @@ class MultiPhraseEnrollmentManager(
 
         try {
             speakersDb.withTransaction {
-                speakersDb.speakerDao().deleteOwnerSpeaker()
-                speakersDb.speakerDao().insertSpeaker(
-                    SpeakerEntity(
+                // Save to owner_templates
+                speakersDb.ownerTemplateDao().insertTemplate(
+                    OwnerTemplateEntity(
+                        id = ownerId,
                         name = speakerName,
-                        embeddingBlob = encryptedBytes,
-                        isOwner = true
+                        embedding = encryptedBytes
                     )
                 )
+
+                // Backward-compatibility: if ownerId == 1, update legacy speakers table
+                if (ownerId == 1) {
+                    speakersDb.speakerDao().deleteOwnerSpeaker()
+                    speakersDb.speakerDao().insertSpeaker(
+                        SpeakerEntity(
+                            name = speakerName,
+                            embeddingBlob = encryptedBytes,
+                            isOwner = true
+                        )
+                    )
+                }
             }
+            Log.i("EnrollmentManager", "Owner template saved for id=$ownerId name=$speakerName")
         } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            Log.e("EnrollmentManager", "Failed to replace owner speaker profile", e)
+            if (e is CancellationException) throw e
+            Log.e("EnrollmentManager", "Failed to save owner speaker profile for ownerId=$ownerId", e)
             return@withContext false
         }
 

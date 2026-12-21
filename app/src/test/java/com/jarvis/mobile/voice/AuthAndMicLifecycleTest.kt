@@ -1,0 +1,159 @@
+package com.jarvis.mobile.voice
+
+import com.jarvis.mobile.domain.model.WakeSettings
+import com.jarvis.mobile.tools.ToolExecutor
+import com.jarvis.mobile.voice.service.JarvisService
+import com.jarvis.mobile.voice.service.JarvisState
+import com.jarvis.mobile.voice.service.WakeSource
+import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AuthAndMicLifecycleTest {
+
+    @Test
+    fun wakeSourceAllowsVerificationOnlyForSpeechSources() {
+        assertTrue(WakeSource.WAKE_WORD.allowsSpeakerVerification())
+        assertTrue(WakeSource.UI_MIC.allowsSpeakerVerification())
+
+        assertFalse(WakeSource.CLAP.allowsSpeakerVerification())
+        assertFalse(WakeSource.MEDIA_BUTTON.allowsSpeakerVerification())
+        assertFalse(WakeSource.UNKNOWN.allowsSpeakerVerification())
+    }
+
+    @Test
+    fun wakeSourceFromStringMapsLegacyNamesSafely() {
+        assertEquals(WakeSource.WAKE_WORD, WakeSource.fromString("WAKE_WORD"))
+        assertEquals(WakeSource.CLAP, WakeSource.fromString("CLAP"))
+        assertEquals(WakeSource.MEDIA_BUTTON, WakeSource.fromString("MEDIA_BUTTON"))
+        assertEquals(WakeSource.MEDIA_BUTTON, WakeSource.fromString("HEADSET"))
+        assertEquals(WakeSource.UI_MIC, WakeSource.fromString("UI_MIC"))
+        assertEquals(WakeSource.UNKNOWN, WakeSource.fromString("OTHER"))
+    }
+
+    @Test
+    fun adaptiveThresholdAdjustsWithNoiseFloorAndClamps() {
+        val verifier = ONNXSpeakerVerifier(context = null)
+
+        // Default baseline = 0.85
+        assertEquals(0.85f, ONNXSpeakerVerifier.DEFAULT_OWNER_THRESHOLD, 0.0001f)
+        assertEquals(0.85f, verifier.computeAdaptiveThreshold(250.0), 0.0001f)
+
+        // High noise floor -> +0.05 (0.90)
+        assertEquals(0.90f, verifier.computeAdaptiveThreshold(450.0), 0.0001f)
+
+        // Low noise floor -> -0.05 (0.80)
+        assertEquals(0.80f, verifier.computeAdaptiveThreshold(80.0), 0.0001f)
+
+        // Clamp upper bound at 0.95
+        val highBaseVerifier = ONNXSpeakerVerifier(context = null, ownerThresholdScore = 0.93f)
+        assertEquals(0.95f, highBaseVerifier.computeAdaptiveThreshold(500.0), 0.0001f)
+
+        // Clamp lower bound at 0.80
+        val lowBaseVerifier = ONNXSpeakerVerifier(context = null, ownerThresholdScore = 0.81f)
+        assertEquals(0.80f, lowBaseVerifier.computeAdaptiveThreshold(50.0), 0.0001f)
+    }
+
+    @Test
+    fun sensitiveToolsRequireReverifyAfter60Seconds() {
+        val executor = ToolExecutor()
+        val verifiedAt = 10_000L
+
+        listOf("send_email", "place_call", "delete_note", "toggle_setting").forEach { tool ->
+            assertFalse(
+                "$tool should not require reverify within 60s",
+                executor.requiresSensitiveReverify(tool, verifiedAt, nowElapsedMs = verifiedAt + 30_000L)
+            )
+            assertTrue(
+                "$tool should require reverify after 60s",
+                executor.requiresSensitiveReverify(tool, verifiedAt, nowElapsedMs = verifiedAt + 61_000L)
+            )
+        }
+
+        // Non-sensitive Level 0 tool does not require reverify
+        assertFalse(
+            executor.requiresSensitiveReverify("get_weather", verifiedAt, nowElapsedMs = verifiedAt + 120_000L)
+        )
+    }
+
+    @Test
+    fun sensitiveToolExecuteBlocksCachedSessionAfter60Seconds() = runBlocking {
+        val executor = ToolExecutor()
+        val verifiedAt = 1_000L
+        val now = verifiedAt + 75_000L
+
+        val result = executor.execute(
+            name = "send_email",
+            args = JSONObject().put("to", "a@b.com").put("subject", "Test"),
+            speakerScore = 0.95f,
+            isOwner = true,
+            isSessionApproved = true,
+            isVoiceInput = true,
+            isBiometricVerified = false,
+            ownerVerifiedAtElapsedMs = verifiedAt,
+            currentElapsedMs = now
+        )
+
+        assertFalse(result.data.optBoolean("success", true))
+        assertTrue(result.data.optBoolean("requires_reverify", false))
+        assertTrue(result.data.optBoolean("requires_confirmation", false))
+    }
+
+    @Test
+    fun wakeSettingsDefaultToOptInDisabled() {
+        val defaults = WakeSettings()
+        assertFalse(defaults.enabled)
+        assertFalse(defaults.background)
+        assertFalse(defaults.alwaysOnBackground)
+    }
+
+    @Test
+    fun notificationStatusReflectsOwnerPublicAndVerifyingStates() {
+        val verifying = JarvisService.formatNotificationStatus(
+            state = JarvisState.Handoff,
+            isVerifying = true,
+            isOwnerActive = false,
+            remainingMinutes = 0
+        )
+        assertEquals("🎤 Đang xác thực...", verifying)
+
+        val ownerActive = JarvisService.formatNotificationStatus(
+            state = JarvisState.Standby,
+            isVerifying = false,
+            isOwnerActive = true,
+            remainingMinutes = 12
+        )
+        assertEquals("🟢 Chủ nhân — phiên còn 12 phút", ownerActive)
+
+        val publicMode = JarvisService.formatNotificationStatus(
+            state = JarvisState.Standby,
+            isVerifying = false,
+            isOwnerActive = false,
+            remainingMinutes = 0
+        )
+        assertEquals("⚪ Chế độ công khai", publicMode)
+    }
+
+    @Test
+    fun ownerRemainingMinutesCountdownComputesProperly() {
+        val ttl = JarvisService.OWNER_SESSION_TTL_MS // 15 minutes
+        val verifiedAt = 10_000L
+
+        assertEquals(15, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + 1_000L, ttl))
+        assertEquals(14, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + 61_000L, ttl))
+        assertEquals(1, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + ttl - 1_000L, ttl))
+        assertEquals(0, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + ttl, ttl))
+        assertEquals(0, JarvisService.computeOwnerRemainingMinutes(0L, verifiedAt + 1_000L, ttl))
+    }
+
+    @Test
+    fun hapticPatternsExposeSingleAndDoublePulse() {
+        assertEquals(2, JarvisService.HapticPattern.values().size)
+        assertEquals(JarvisService.HapticPattern.TICK, JarvisService.HapticPattern.valueOf("TICK"))
+        assertEquals(JarvisService.HapticPattern.DOUBLE_PULSE, JarvisService.HapticPattern.valueOf("DOUBLE_PULSE"))
+    }
+}

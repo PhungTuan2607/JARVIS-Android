@@ -18,6 +18,8 @@ import com.jarvis.mobile.data.local.dao.DocumentDao
 import com.jarvis.mobile.data.local.dao.HealthSnapshotDao
 import com.jarvis.mobile.data.local.dao.ImprovementProposalDao
 import com.jarvis.mobile.data.local.dao.LogDao
+import com.jarvis.mobile.data.local.dao.OwnerMemoryDao
+import com.jarvis.mobile.data.local.dao.OwnerPreferencesDao
 import com.jarvis.mobile.data.local.dao.ProposalHistoryDao
 import com.jarvis.mobile.data.local.dao.MemoryDao
 import com.jarvis.mobile.data.local.dao.MemoryEventDao
@@ -37,6 +39,8 @@ import com.jarvis.mobile.data.local.entity.ChatMessageEntity
 import com.jarvis.mobile.data.local.entity.DocumentChunkEntity
 import com.jarvis.mobile.data.local.entity.DocumentEntity
 import com.jarvis.mobile.data.local.entity.ImprovementProposalEntity
+import com.jarvis.mobile.data.local.entity.OwnerMemoryEntity
+import com.jarvis.mobile.data.local.entity.OwnerPreferenceEntity
 import com.jarvis.mobile.data.local.entity.ProposalHistoryEntity
 import com.jarvis.mobile.data.local.entity.ProactiveRuleEntity
 import com.jarvis.mobile.data.local.entity.ResearchReportEntity
@@ -85,9 +89,11 @@ import net.sqlcipher.database.SupportFactory
         ResearchReportEntity::class,
         SystemHealthSnapshot::class,
         ImprovementProposalEntity::class,
-        ProposalHistoryEntity::class
+        ProposalHistoryEntity::class,
+        OwnerPreferenceEntity::class,
+        OwnerMemoryEntity::class
     ],
-    version = 24,
+    version = 25,
     exportSchema = true
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -95,6 +101,8 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun todoDao(): TodoDao
     abstract fun noteDao(): NoteDao
     abstract fun memoryDao(): MemoryDao
+    abstract fun ownerPreferencesDao(): OwnerPreferencesDao
+    abstract fun ownerMemoryDao(): OwnerMemoryDao
     abstract fun logDao(): LogDao
     abstract fun vocabularyDao(): VocabularyDao
     abstract fun voiceProfileDao(): VoiceProfileDao
@@ -358,6 +366,17 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_24_25 = object : Migration(24, 25) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `owner_preferences` (`ownerId` INTEGER NOT NULL, `key` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`ownerId`, `key`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `owner_memory` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `ownerId` INTEGER NOT NULL, `content` TEXT NOT NULL, `timestamp` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
                 try {
@@ -394,7 +413,8 @@ abstract class JarvisDatabase : RoomDatabase() {
                             MIGRATION_20_21,
                             MIGRATION_21_22,
                             MIGRATION_22_23,
-                            MIGRATION_23_24
+                            MIGRATION_23_24,
+                            MIGRATION_24_25
                         )
                         .build()
                     runCatching {

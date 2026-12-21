@@ -35,6 +35,10 @@ import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.data.local.SpeakersDatabase
+import com.jarvis.mobile.data.local.entity.OwnerMemoryEntity
+import com.jarvis.mobile.data.local.entity.OwnerPreferenceEntity
+import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.domain.health.HealthConnectManager
 import com.jarvis.mobile.domain.health.HealthConnectUnavailableException
 import com.jarvis.mobile.domain.health.HealthPermissionMissingException
@@ -59,6 +63,7 @@ import com.jarvis.mobile.domain.model.MemoryType
 import com.jarvis.mobile.domain.workflow.WorkflowGraph
 import com.jarvis.mobile.policy.Decision
 import com.jarvis.mobile.policy.PolicyEngine
+import com.jarvis.mobile.policy.RiskLevel
 import com.jarvis.mobile.reminder.ReminderScheduler
 import com.jarvis.mobile.reminder.TimerReceiver
 import kotlinx.coroutines.CancellationException
@@ -119,6 +124,39 @@ class ToolExecutor(
         private const val CALL_CHANNEL_ID = "jarvis_call_channel"
         private const val CALL_NOTIFICATION_ID_BASE = 3000
         private const val TAG = "ToolExecutor"
+        const val OWNER_REVERIFY_TTL_MS = 60_000L
+        val LEVEL_2_SENSITIVE_REVERIFY_TOOLS = setOf(
+            "send_email",
+            "place_call",
+            "delete_note",
+            "toggle_setting",
+            "forget_memory",
+            "delete_todo",
+            "create_event",
+            "delete_calendar_event",
+            "update_event",
+            "create_workflow",
+            "create_workflow_graph",
+            "delete_workflow",
+            "create_automation",
+            "delete_automation",
+            "delete_proactive_rule",
+            "read_health_summary"
+        )
+    }
+
+    fun requiresSensitiveReverify(
+        toolName: String,
+        ownerVerifiedAtElapsedMs: Long,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Boolean {
+        val riskLevel = policyEngine.getRiskLevel(toolName)
+        val isSensitive = toolName in LEVEL_2_SENSITIVE_REVERIFY_TOOLS ||
+            (riskLevel != null && riskLevel.code >= RiskLevel.LEVEL_2_SENSITIVE.code)
+        if (!isSensitive) return false
+        if (ownerVerifiedAtElapsedMs <= 0L) return false
+        val ageMs = nowElapsedMs - ownerVerifiedAtElapsedMs
+        return ageMs < 0L || ageMs > OWNER_REVERIFY_TTL_MS
     }
 
     data class Todo(
@@ -133,6 +171,45 @@ class ToolExecutor(
     var onMemoryChanged: (() -> Unit)? = null
     var onVoiceProfileChanged: ((speed: Float, pitch: Float) -> Unit)? = null
     var lastWebSearchUrl: String = ""
+
+    suspend fun getOwnerPreferences(ownerId: Int): List<OwnerPreferenceEntity> = withContext(ioDispatcher) {
+        db?.ownerPreferencesDao()?.getPreferencesForOwner(ownerId).orEmpty()
+    }
+
+    suspend fun getOwnerMemories(ownerId: Int): List<OwnerMemoryEntity> = withContext(ioDispatcher) {
+        db?.ownerMemoryDao()?.getMemoriesForOwner(ownerId).orEmpty()
+    }
+
+    suspend fun saveOwnerPreference(ownerId: Int, key: String, value: String) = withContext(ioDispatcher) {
+        db?.ownerPreferencesDao()?.insertPreference(OwnerPreferenceEntity(ownerId, key, value))
+    }
+
+    suspend fun saveOwnerMemory(ownerId: Int, content: String) = withContext(ioDispatcher) {
+        db?.ownerMemoryDao()?.insertMemory(OwnerMemoryEntity(ownerId = ownerId, content = content))
+    }
+
+    suspend fun getOwnerTemplates(): List<OwnerTemplateEntity> = withContext(ioDispatcher) {
+        val ctx = context
+        if (ctx != null) {
+            try {
+                val speakersDb = SpeakersDatabase.getInstance(ctx)
+                var templates = speakersDb.ownerTemplateDao().getAllTemplates()
+                if (templates.isEmpty()) {
+                    val legacy = speakersDb.speakerDao().getOwnerSpeaker()
+                    if (legacy != null) {
+                        val migrated = OwnerTemplateEntity(id = 1, name = legacy.name, embedding = legacy.embeddingBlob)
+                        speakersDb.ownerTemplateDao().insertTemplate(migrated)
+                        templates = listOf(migrated)
+                    }
+                }
+                templates
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+    }
 
     private val pendingSessionConfirmations = mutableSetOf<String>()
     private val todos = CopyOnWriteArrayList<Todo>()
@@ -268,7 +345,59 @@ class ToolExecutor(
      * 
      * @param isVoiceInput Đánh dấu câu lệnh xuất phát từ luồng thoại (Voice Mode).
      */
+    private suspend fun checkSensitiveReverify(
+        name: String,
+        args: JSONObject,
+        isOwner: Boolean,
+        isVoiceInput: Boolean,
+        isBiometricVerified: Boolean,
+        ownerVerifiedAtElapsedMs: Long,
+        currentElapsedMs: Long
+    ): ToolResult? {
+        if (!isOwner || !isVoiceInput || isBiometricVerified) return null
+        if (!requiresSensitiveReverify(name, ownerVerifiedAtElapsedMs, currentElapsedMs)) return null
+        val ageSec = (currentElapsedMs - ownerVerifiedAtElapsedMs) / 1000L
+        Log.w(TAG, "Sensitive tool '$name' requires voice re-verification (owner auth age=${ageSec}s > ${OWNER_REVERIFY_TTL_MS / 1000L}s)")
+        val promptMsg = "Thao tác nhạy cảm '$name' cần xác minh lại giọng nói chủ nhân trước khi thực thi."
+        val res = ToolResult(
+            JSONObject()
+                .put("success", false)
+                .put("requires_confirmation", true)
+                .put("requires_reverify", true)
+                .put("toolName", name)
+                .put("args", args)
+                .put("message", promptMsg)
+        )
+        logAction(name, args.toString(), policyEngine.getRiskLevel(name)?.code ?: 2, "REVERIFY_REQUIRED", res.data.toString())
+        return res
+    }
+
     suspend fun execute(
+        name: String,
+        args: JSONObject,
+        speakerScore: Float = 1.0f,
+        isOwner: Boolean = false,
+        isSessionApproved: Boolean = false,
+        isVoiceInput: Boolean = false,
+        isBiometricVerified: Boolean = false,
+        ownerVerifiedAtElapsedMs: Long = 0L,
+        currentElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): ToolResult {
+        checkSensitiveReverify(
+            name, args, isOwner, isVoiceInput, isBiometricVerified, ownerVerifiedAtElapsedMs, currentElapsedMs
+        )?.let { return it }
+        return executeInternal(
+            name = name,
+            args = args,
+            speakerScore = speakerScore,
+            isOwner = isOwner,
+            isSessionApproved = isSessionApproved,
+            isVoiceInput = isVoiceInput,
+            isBiometricVerified = isBiometricVerified
+        )
+    }
+
+    private suspend fun executeInternal(
         name: String,
         args: JSONObject,
         speakerScore: Float = 1.0f,

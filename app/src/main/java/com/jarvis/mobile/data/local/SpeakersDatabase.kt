@@ -5,7 +5,11 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import android.util.Log
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.jarvis.mobile.data.local.dao.OwnerTemplateDao
 import com.jarvis.mobile.data.local.dao.SpeakerDao
+import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.security.DatabasePassphraseManager
 import net.sqlcipher.database.SupportFactory
@@ -15,17 +19,29 @@ import net.sqlcipher.database.SupportFactory
  * Excluded from Android Auto Backup.
  */
 @Database(
-    entities = [SpeakerEntity::class],
-    version = 1,
+    entities = [SpeakerEntity::class, OwnerTemplateEntity::class],
+    version = 2,
     exportSchema = false
 )
 abstract class SpeakersDatabase : RoomDatabase() {
 
     abstract fun speakerDao(): SpeakerDao
+    abstract fun ownerTemplateDao(): OwnerTemplateDao
 
     companion object {
         @Volatile
         private var INSTANCE: SpeakersDatabase? = null
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `owner_templates` (`id` INTEGER PRIMARY KEY NOT NULL, `name` TEXT NOT NULL, `embedding` BLOB NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO `owner_templates` (`id`, `name`, `embedding`, `createdAt`) SELECT 1, name, embeddingBlob, createdAt FROM `speakers` WHERE isOwner = 1 LIMIT 1"
+                )
+            }
+        }
 
         fun getInstance(context: Context): SpeakersDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -67,6 +83,7 @@ abstract class SpeakersDatabase : RoomDatabase() {
                 "speakers.db"
             )
                 .openHelperFactory(factory)
+                .addMigrations(MIGRATION_1_2)
                 .build()
 
             // Verify writable DB access immediately

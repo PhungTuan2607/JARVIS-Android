@@ -2,6 +2,7 @@ package com.jarvis.mobile.voice
 
 import com.jarvis.mobile.policy.Decision
 import com.jarvis.mobile.policy.PolicyEngine
+import com.jarvis.mobile.voice.verifier.VerificationDecision
 import com.jarvis.mobile.voice.verifier.VerificationResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,16 +90,16 @@ class SpeakerVerifierTest {
     @Test
     fun testVerificationResultShortAndTimeoutFlags() {
         val shortResult = VerificationResult(
-            isOwner = false,
-            similarityScore = 0f,
+            decision = VerificationDecision.PUBLIC_ONLY,
+            score = 0f,
             isTooShort = true
         )
         assertTrue(shortResult.isTooShort)
         assertFalse(shortResult.isOwner)
 
         val timeoutResult = VerificationResult(
-            isOwner = false,
-            similarityScore = 0f,
+            decision = VerificationDecision.PUBLIC_ONLY,
+            score = 0f,
             isTimedOut = true
         )
         assertTrue(timeoutResult.isTimedOut)

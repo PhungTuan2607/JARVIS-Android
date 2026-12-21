@@ -94,12 +94,34 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.TimeoutCancellationException
+
+enum class WakeSource {
+    WAKE_WORD,
+    CLAP,
+    MEDIA_BUTTON,
+    UI_MIC,
+    UNKNOWN;
+
+    fun allowsSpeakerVerification(): Boolean = this == WAKE_WORD || this == UI_MIC
+
+    companion object {
+        fun fromString(raw: String): WakeSource = when (raw.uppercase(Locale.US)) {
+            "WAKE_WORD" -> WAKE_WORD
+            "CLAP" -> CLAP
+            "MEDIA_BUTTON", "HEADSET" -> MEDIA_BUTTON
+            "UI_MIC" -> UI_MIC
+            else -> UNKNOWN
+        }
+    }
+}
 
 /**
  * Centralized Android Foreground Service for J.A.R.V.I.S.
@@ -253,7 +275,34 @@ class JarvisService : Service() {
         private const val TTS_AUDIO_TAIL_DELAY_MS = 300L
         private const val MAX_HISTORY_MESSAGES = 10
         private const val SESSION_TIMEOUT_MS = 3 * 60 * 1000L
-        private const val OWNER_SESSION_TTL_MS = 15 * 60 * 1000L
+        const val OWNER_SESSION_TTL_MS = 15 * 60 * 1000L
+        private const val NOTIFICATION_REFRESH_INTERVAL_MS = 60_000L
+
+        fun computeOwnerRemainingMinutes(
+            ownerVerifiedAtElapsedMs: Long,
+            nowElapsedMs: Long,
+            ttlMs: Long = OWNER_SESSION_TTL_MS
+        ): Int {
+            if (ownerVerifiedAtElapsedMs <= 0L) return 0
+            val ageMs = nowElapsedMs - ownerVerifiedAtElapsedMs
+            if (ageMs < 0L || ageMs >= ttlMs) return 0
+            val remainingMs = ttlMs - ageMs
+            return kotlin.math.ceil(remainingMs / 60_000.0).toInt().coerceAtLeast(1)
+        }
+
+        fun formatNotificationStatus(
+            state: JarvisState,
+            isVerifying: Boolean,
+            isOwnerActive: Boolean,
+            remainingMinutes: Int
+        ): String {
+            return when {
+                isVerifying -> "🎤 Đang xác thực..."
+                isOwnerActive -> "🟢 Chủ nhân — phiên còn $remainingMinutes phút"
+                state is JarvisState.Muted -> "⚪ Chế độ công khai (MUTED)"
+                else -> "⚪ Chế độ công khai"
+            }
+        }
 
         fun isSleepCommand(text: String): Boolean {
             val clean = text.lowercase(Locale.getDefault())
@@ -322,11 +371,16 @@ class JarvisService : Service() {
 
     private val binder = LocalBinder()
 
-    /** True only during a short session following successful speaker verification. */
+    /** True only during a short session following successful speaker verification from a speech source. */
     fun isOwnerSessionAuthenticated(): Boolean {
+        if (!WakeSource.fromString(lastSpeakerSource).allowsSpeakerVerification()) return false
         val verifiedAt = ownerVerifiedAtElapsedMs
         val ageMs = SystemClock.elapsedRealtime() - verifiedAt
-        return lastSpeakerIsOwner && verifiedAt > 0L && ageMs in 0..OWNER_SESSION_TTL_MS
+        return lastSpeakerIsOwner && verifiedAt > 0L && ownerVerifiedId != null && ageMs in 0..OWNER_SESSION_TTL_MS
+    }
+
+    fun getVerifiedOwnerId(): Int? {
+        return if (isOwnerSessionAuthenticated()) ownerVerifiedId else null
     }
 
     @Volatile
@@ -427,7 +481,7 @@ class JarvisService : Service() {
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
-    private val _wakeWordOn = MutableStateFlow(true)
+    private val _wakeWordOn = MutableStateFlow(false)
     val wakeWordOn: StateFlow<Boolean> = _wakeWordOn.asStateFlow()
 
     private val _kwsScore = MutableStateFlow<Float?>(null)
@@ -490,8 +544,28 @@ class JarvisService : Service() {
     private var lastSpeakerIsOwner = false
     @Volatile
     private var ownerVerifiedAtElapsedMs = 0L
+    @Volatile
+    private var ownerVerifiedId: Int? = null
+    @Volatile
+    private var lastSpeakerOwnerId: Int? = null
+    @Volatile
+    private var lastSpeakerName: String? = null
     private var lastSpeakerVerifyScore = 0.0f
-    private var lastSpeakerSource = "WAKE_WORD"
+    private var lastSpeakerSource = WakeSource.UNKNOWN.name
+    @Volatile
+    private var wakeEnabledSetting = false
+    @Volatile
+    private var userMutedSetting = false
+    @Volatile
+    private var alwaysOnBackground = false
+    @Volatile
+    private var hapticFeedbackEnabled = true
+    @Volatile
+    private var soundFeedbackEnabled = false
+    @Volatile
+    private var isVerifyingSpeaker = false
+    private var ownerNotificationRefreshRunnable: Runnable? = null
+    private var screenStateReceiver: BroadcastReceiver? = null
     private var geminiLiveEngine: GeminiLiveEngine? = null
     private var isLiveModeEnabled = false
     private var mediaSession: MediaSessionCompat? = null
@@ -672,18 +746,38 @@ class JarvisService : Service() {
 
         val speakersDb = SpeakersDatabase.getInstance(this)
         val cipher = SpeakerCipher()
-        verifier = ONNXSpeakerVerifier(this, speakersDb, cipher)
+        verifier = ONNXSpeakerVerifier(
+            context = this,
+            speakersDb = speakersDb,
+            cipher = cipher,
+            noiseFloorProvider = { audioPipeline?.getNoiseFloorRms() ?: 0.0 }
+        )
 
         audioPipeline = AudioPipeline()
 
-        val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
-        val currentThreshold = try {
-            prefs.getFloat("kws_threshold", 0.3f)
-        } catch (_: Exception) {
-            0.3f
+        val initialWake = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.wakeSettingsFlow.first() }
         }
+        val initialMuted = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.isUserMuted() }
+        } ?: false
+        val currentThreshold = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.getKwsThreshold(0.3f) }
+        } ?: 0.3f
+        val clapEnabled = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.isClapEnabled(true) }
+        } ?: true
+        hapticFeedbackEnabled = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.isHapticFeedbackEnabled() }
+        } ?: true
+        soundFeedbackEnabled = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.isSoundFeedbackEnabled() }
+        } ?: false
 
-        _wakeWordOn.value = prefs.getBoolean("wake_enabled", true)
+        wakeEnabledSetting = initialWake?.enabled ?: false
+        alwaysOnBackground = initialWake?.alwaysOnBackground ?: false
+        userMutedSetting = initialMuted
+        _wakeWordOn.value = wakeEnabledSetting && !userMutedSetting
 
         val accessKey = try {
             val field = BuildConfig::class.java.getField("PORCUPINE_ACCESS_KEY")
@@ -705,15 +799,10 @@ class JarvisService : Service() {
         }
 
         // Initialize 2-Clap Detector
-        val clapEnabled = prefs.getBoolean("clap_enabled", true)
-        val clapThreshold = try {
-            prefs.getFloat("clap_threshold", 2800f).toDouble()
-        } catch (_: Exception) {
-            2800.0
-        }
-        val clapMinInterval = prefs.getLong("clap_min_interval", 200L)
-        val clapMaxInterval = prefs.getLong("clap_max_interval", 600L)
-        val clapPostSilence = prefs.getLong("clap_post_silence", 500L)
+        val clapThreshold = 2800.0
+        val clapMinInterval = 200L
+        val clapMaxInterval = 600L
+        val clapPostSilence = 500L
 
         if (clapEnabled) {
             clapDetector = ClapDetector(
@@ -726,6 +815,66 @@ class JarvisService : Service() {
                 }
             )
             Log.i(TAG, "ClapDetector initialized with threshold=$clapThreshold")
+        }
+
+        val screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        if (!alwaysOnBackground) {
+                            Log.i(TAG, "Screen OFF and alwaysOnBackground=false -> muting & releasing AudioRecord")
+                            transitionToMuted(fromUserAction = false)
+                        } else {
+                            Log.i(TAG, "Screen OFF and alwaysOnBackground=true -> keeping mic active")
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        if (wakeEnabledSetting && !userMutedSetting && !isLiveModeEnabled) {
+                            Log.i(TAG, "Screen ON/UNLOCKED and wake_enabled=true -> re-arming Standby")
+                            _wakeWordOn.value = true
+                            transitionToStandby()
+                        }
+                    }
+                }
+            }
+        }
+        screenStateReceiver = screenReceiver
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, screenFilter, RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenReceiver, screenFilter)
+            }
+            Log.i(TAG, "Registered screenStateReceiver dynamically in JarvisService")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register screenStateReceiver: ${e.message}")
+        }
+
+        scope.launch {
+            repo.wakeSettingsFlow.collect { wakeSettings ->
+                wakeEnabledSetting = wakeSettings.enabled
+                alwaysOnBackground = wakeSettings.alwaysOnBackground
+            }
+        }
+        scope.launch {
+            repo.isUserMutedFlow.collect { muted ->
+                userMutedSetting = muted
+            }
+        }
+        scope.launch {
+            repo.hapticFeedbackEnabledFlow.collect { enabled ->
+                hapticFeedbackEnabled = enabled
+            }
+        }
+        scope.launch {
+            repo.soundFeedbackEnabledFlow.collect { enabled ->
+                soundFeedbackEnabled = enabled
+            }
         }
 
         sttEngine = ServiceSttEngine(this)
@@ -816,8 +965,12 @@ class JarvisService : Service() {
     }
 
     fun setWakeWordEnabled(on: Boolean) {
-        val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
-        prefs.edit().putBoolean("wake_enabled", on).putBoolean("is_user_muted", !on).apply()
+        wakeEnabledSetting = on
+        userMutedSetting = !on
+        scope.launch(Dispatchers.IO) {
+            settingsRepository?.saveWakeEnabled(on)
+            settingsRepository?.saveUserMuted(!on)
+        }
         _wakeWordOn.value = on
         Log.i(TAG, "setWakeWordEnabled: on=$on")
 
@@ -836,16 +989,15 @@ class JarvisService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
-        val isUserMuted = prefs.getBoolean("is_user_muted", false)
+        val isUserMuted = userMutedSetting
+        val isWakeEnabled = wakeEnabledSetting
 
         when (intent?.action) {
             ACTION_START -> {
                 startForegroundNotification()
-                if (isUserMuted) {
-                    transitionToMuted()
+                if (isUserMuted || !isWakeEnabled) {
+                    transitionToMuted(fromUserAction = false)
                 } else {
-                    prefs.edit().putBoolean("is_user_muted", false).apply()
                     transitionToStandby()
                 }
             }
@@ -869,7 +1021,10 @@ class JarvisService : Service() {
             ACTION_TOGGLE_MUTE -> {
                 startForegroundNotification()
                 if (_state.value is JarvisState.Muted) {
-                    prefs.edit().putBoolean("is_user_muted", false).apply()
+                    userMutedSetting = false
+                    scope.launch(Dispatchers.IO) {
+                        settingsRepository?.saveUserMuted(false)
+                    }
                     setWakeWordEnabled(true)
                 } else {
                     transitionToMuted(fromUserAction = true)
@@ -896,14 +1051,14 @@ class JarvisService : Service() {
             }
             else -> {
                 startForegroundNotification()
-                if (isUserMuted) {
-                    transitionToMuted()
+                if (isUserMuted || !isWakeEnabled) {
+                    transitionToMuted(fromUserAction = false)
                 } else {
                     transitionToStandby()
                 }
             }
         }
-        return START_STICKY
+        return if (wakeEnabledSetting) START_STICKY else START_NOT_STICKY
     }
 
     private fun startLiveSession() {
@@ -1008,10 +1163,14 @@ class JarvisService : Service() {
      * giữ nguyên cờ Voice Mode (_isVoiceMode = true) để tránh UI tự động bật Popup.
      */
     private fun transitionToStandby() {
+        val wasListening = _state.value is JarvisState.Listening
         if (!awaitingConfirmation && !isListeningForConfirmation) {
             _isInteractingViaVoice.value = false
             _isVoiceMode.value = false
             _isWaitingForVoiceConfirm.value = false
+        }
+        if (wasListening) {
+            triggerHapticFeedback(HapticPattern.TICK)
         }
         bargeInJob?.cancel()
         bargeInJob = null
@@ -1132,11 +1291,25 @@ class JarvisService : Service() {
     fun transitionToHandoff(
         detectedMs: Long,
         keywordStartMs: Long,
-        source: String = "WAKE_WORD",
+        source: String = WakeSource.WAKE_WORD.name,
+        score: Float = 0f
+    ) {
+        transitionToHandoff(
+            detectedMs = detectedMs,
+            keywordStartMs = keywordStartMs,
+            wakeSource = WakeSource.fromString(source),
+            score = score
+        )
+    }
+
+    fun transitionToHandoff(
+        detectedMs: Long,
+        keywordStartMs: Long,
+        wakeSource: WakeSource,
         score: Float = 0f
     ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { transitionToHandoff(detectedMs, keywordStartMs, source, score) }
+            mainHandler.post { transitionToHandoff(detectedMs, keywordStartMs, wakeSource, score) }
             return
         }
 
@@ -1152,25 +1325,62 @@ class JarvisService : Service() {
         } catch (e: Exception) {}
 
         updateState(JarvisState.Handoff)
-        triggerHapticFeedback()
+        triggerHapticFeedback(HapticPattern.TICK)
 
         scope.launch {
-            val startTime = System.currentTimeMillis()
-            val preRollChunks = audioPipeline?.readPcmSince(keywordStartMs).orEmpty()
-            val result = verifier?.verifySpeaker(preRollChunks, detectedMs)
-            val verifyTimeMs = System.currentTimeMillis() - startTime
+            lastSpeakerSource = wakeSource.name
+            if (!wakeSource.allowsSpeakerVerification()) {
+                // Non-speech triggers (CLAP / MEDIA_BUTTON / UNKNOWN) NEVER call verifySpeaker()
+                // and NEVER grant or extend an owner session.
+                isVerifyingSpeaker = false
+                lastSpeakerVerifyScore = 0f
+                lastSpeakerIsOwner = false
+                lastSpeakerOwnerId = null
+                lastSpeakerName = null
+                cancelOwnerNotificationRefresh()
+                updateNotificationContent(_state.value)
+                Log.i(TAG, "VERIFY skipped source=${wakeSource.name} decision=PUBLIC_ONLY")
+            } else {
+                isVerifyingSpeaker = true
+                updateNotificationContent(JarvisState.Handoff)
+                val startTime = System.currentTimeMillis()
+                val preRollChunks = audioPipeline?.readPcmSince(keywordStartMs).orEmpty()
+                val result = verifier?.verifySpeaker(preRollChunks, detectedMs)
+                val verifyTimeMs = System.currentTimeMillis() - startTime
+                isVerifyingSpeaker = false
 
-            lastSpeakerSource = source
-            val verifyScore = result?.similarityScore ?: 0f
-            val isOwner = result?.isOwner ?: false // Fail-closed
+                val verifyScore = result?.similarityScore ?: 0f
+                val threshold = result?.appliedThreshold ?: ONNXSpeakerVerifier.DEFAULT_OWNER_THRESHOLD
+                val noiseFloor = result?.noiseFloorRms ?: 0.0
+                val isOwner = result?.isOwner ?: false // Fail-closed
+                val ownerId = result?.ownerId
+                val ownerName = result?.speakerName ?: (if (isOwner && ownerId != null) "Chủ nhân (id=$ownerId)" else "Người lạ")
 
-            lastSpeakerVerifyScore = verifyScore
-            lastSpeakerIsOwner = isOwner
-            ownerVerifiedAtElapsedMs = if (isOwner) SystemClock.elapsedRealtime() else 0L
+                lastSpeakerVerifyScore = verifyScore
+                lastSpeakerIsOwner = isOwner
+                lastSpeakerOwnerId = ownerId
+                lastSpeakerName = ownerName
 
-            Log.i(TAG, "VERIFY score=$verifyScore time=${verifyTimeMs}ms decision=${if (isOwner) "ALLOW" else "PUBLIC_ONLY"}")
+                if (isOwner && ownerId != null) {
+                    ownerVerifiedAtElapsedMs = SystemClock.elapsedRealtime()
+                    ownerVerifiedId = ownerId
+                    triggerHapticFeedback(HapticPattern.TICK)
+                    playVerifyTone(passed = true)
+                    scheduleOwnerNotificationRefresh()
+                } else {
+                    ownerVerifiedAtElapsedMs = 0L
+                    ownerVerifiedId = null
+                    triggerHapticFeedback(HapticPattern.DOUBLE_PULSE)
+                    playVerifyTone(passed = false)
+                    cancelOwnerNotificationRefresh()
+                }
+                updateNotificationContent(_state.value)
 
-            // Session Lock: Nếu là người lạ, vẫn cho nghe nhưng sẽ bị chặn ở transitionToThinking
+                val ownerLogInfo = if (isOwner && ownerId != null) "owner=$ownerName (id=$ownerId)" else "owner=Người lạ"
+                Log.i(TAG, "VERIFY source=${wakeSource.name} score=$verifyScore threshold=$threshold noiseFloor=$noiseFloor time=${verifyTimeMs}ms decision=${if (isOwner) "ALLOW" else "PUBLIC_ONLY"} $ownerLogInfo")
+            }
+
+            // Session Lock: Nếu là người lạ hoặc non-speech wake, vẫn cho nghe nhưng chỉ PUBLIC_ONLY ở transitionToThinking
             mainHandler.postDelayed({
                 transitionToListening(detectedMs)
             }, 100L)
@@ -1456,6 +1666,7 @@ class JarvisService : Service() {
                                     history = currentHistory,
                                     speakerScore = lastSpeakerVerifyScore,
                                     isOwner = isOwnerSessionAuthenticated(),
+                                    ownerId = getVerifiedOwnerId(),
                                     source = lastSpeakerSource,
                                     channel = "voice"
                                 )
@@ -1605,7 +1816,8 @@ class JarvisService : Service() {
                                 speakerScore = lastSpeakerVerifyScore,
                                 isOwner = isOwnerSessionAuthenticated(),
                                 isSessionApproved = true,
-                                isVoiceInput = true
+                                isVoiceInput = true,
+                                ownerVerifiedAtElapsedMs = ownerVerifiedAtElapsedMs
                             )
                         }
                         _conversationVersion.value += 1
@@ -1746,23 +1958,85 @@ class JarvisService : Service() {
         tts?.speak(speakText)
     }
 
+    enum class HapticPattern {
+        TICK,
+        DOUBLE_PULSE
+    }
+
     @SuppressLint("MissingPermission")
-    private fun triggerHapticFeedback() {
+    private fun triggerHapticFeedback(pattern: HapticPattern = HapticPattern.TICK) {
+        if (!hapticFeedbackEnabled) return
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vibratorManager = getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vibratorManager?.defaultVibrator?.vibrate(
-                    VibrationEffect.createOneShot(120L, VibrationEffect.DEFAULT_AMPLITUDE)
-                )
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
             } else {
                 @Suppress("DEPRECATION")
-                val vibrator = getSystemService(VIBRATOR_SERVICE) as? Vibrator
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(120L)
+                getSystemService(VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
+
+            when (pattern) {
+                HapticPattern.TICK -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(VibrationEffect.createOneShot(50L, VibrationEffect.DEFAULT_AMPLITUDE))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(50L)
+                    }
+                }
+                HapticPattern.DOUBLE_PULSE -> {
+                    val timings = longArrayOf(0L, 60L, 80L, 60L)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(timings, -1)
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to trigger haptic feedback: ${e.message}")
         }
+    }
+
+    private fun playVerifyTone(passed: Boolean) {
+        if (!soundFeedbackEnabled) return
+        try {
+            val toneType = if (passed) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_NACK
+            val toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60)
+            toneGenerator.startTone(toneType, 100)
+            mainHandler.postDelayed({
+                try {
+                    toneGenerator.release()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to release ToneGenerator: ${e.message}")
+                }
+            }, 180L)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to play verify tone: ${e.message}")
+        }
+    }
+
+    private fun scheduleOwnerNotificationRefresh() {
+        cancelOwnerNotificationRefresh()
+        val runnable = object : Runnable {
+            override fun run() {
+                updateNotificationContent(_state.value)
+                if (isOwnerSessionAuthenticated()) {
+                    mainHandler.postDelayed(this, NOTIFICATION_REFRESH_INTERVAL_MS)
+                } else {
+                    ownerNotificationRefreshRunnable = null
+                }
+            }
+        }
+        ownerNotificationRefreshRunnable = runnable
+        mainHandler.postDelayed(runnable, NOTIFICATION_REFRESH_INTERVAL_MS)
+    }
+
+    private fun cancelOwnerNotificationRefresh() {
+        ownerNotificationRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        ownerNotificationRefreshRunnable = null
     }
 
     private fun playThinkingCue() {
@@ -1788,8 +2062,10 @@ class JarvisService : Service() {
         _isInteractingViaVoice.value = false
         _isVoiceMode.value = false
         if (fromUserAction) {
-            val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
-            prefs.edit().putBoolean("is_user_muted", true).apply()
+            userMutedSetting = true
+            scope.launch(Dispatchers.IO) {
+                settingsRepository?.saveUserMuted(true)
+            }
         }
         bargeInJob?.cancel()
         bargeInJob = null
@@ -1972,18 +2248,18 @@ class JarvisService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val statusText = when (state) {
-            is JarvisState.Standby -> "Lắng nghe từ khóa \"Jarvis\"..."
-            is JarvisState.Handoff -> "Đã phát hiện \"Jarvis\"!"
-            is JarvisState.Listening -> "Đang nghe câu lệnh..."
-            is JarvisState.Thinking -> if (state.prompt.isNotBlank()) state.prompt else "Đang xử lý..."
-            is JarvisState.Speaking -> "Đang trả lời..."
-            is JarvisState.Muted -> "Tạm dừng thu âm (MUTED)"
-            is JarvisState.Error -> "Lỗi: ${state.message}"
-            is JarvisState.Offline -> "Mất kết nối mạng (OFFLINE)"
-            is JarvisState.LocalOnly -> "Đang dùng Local LLM"
-            is JarvisState.WaitingApproval -> "Đang chờ duyệt lệnh"
+        val isOwnerActive = isOwnerSessionAuthenticated()
+        val remainingMinutes = if (isOwnerActive) {
+            computeOwnerRemainingMinutes(ownerVerifiedAtElapsedMs, SystemClock.elapsedRealtime())
+        } else {
+            0
         }
+        val statusText = formatNotificationStatus(
+            state = state,
+            isVerifying = isVerifyingSpeaker,
+            isOwnerActive = isOwnerActive,
+            remainingMinutes = remainingMinutes
+        )
 
         val muteActionTitle = if (state is JarvisState.Muted) "Bật lại / Unmute" else "Tắt / Mute"
 
@@ -2048,7 +2324,7 @@ class JarvisService : Service() {
                             transitionToHandoff(
                                 detectedMs = System.currentTimeMillis(),
                                 keywordStartMs = System.currentTimeMillis() - 1000L,
-                                source = "HEADSET",
+                                wakeSource = WakeSource.MEDIA_BUTTON,
                                 score = 1.0f
                             )
                             return true
@@ -2064,11 +2340,32 @@ class JarvisService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!alwaysOnBackground) {
+            Log.i(TAG, "onTaskRemoved with alwaysOnBackground=false -> muting and stopping service")
+            transitionToMuted(fromUserAction = false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        } else {
+            Log.i(TAG, "onTaskRemoved with alwaysOnBackground=true -> keeping service alive")
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (activeInstance == this) {
             activeInstance = null
         }
+        screenStateReceiver?.let { receiver ->
+            try {
+                unregisterReceiver(receiver)
+                Log.i(TAG, "Unregistered screenStateReceiver")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to unregister screenStateReceiver: ${e.message}")
+            }
+        }
+        screenStateReceiver = null
         networkCallback?.let { cb ->
             try {
                 connectivityManager?.unregisterNetworkCallback(cb)
@@ -2111,6 +2408,7 @@ class JarvisService : Service() {
             Log.w(TAG, "Failed to unregister powerConnectionReceiver: ${e.message}")
         }
         Log.d(TAG, "JarvisService onDestroy")
+        cancelOwnerNotificationRefresh()
         listeningSetupJob?.cancel()
         audioRouteManager?.applyForState(AudioRouteState.MUTED)
         silentKeeper?.stop()

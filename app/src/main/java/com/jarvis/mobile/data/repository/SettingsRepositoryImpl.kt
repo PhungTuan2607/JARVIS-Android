@@ -6,6 +6,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.jarvis.mobile.work.CleanupWorker
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -20,7 +21,20 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "jarvis_settings")
+private const val LEGACY_DEBUG_PREFS = "jarvis_debug_prefs"
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "jarvis_settings",
+    produceMigrations = { context ->
+        listOf(
+            SharedPreferencesMigration(
+                context = context,
+                sharedPreferencesName = LEGACY_DEBUG_PREFS,
+                keysToMigrate = setOf("wake_enabled", "is_user_muted", "clap_enabled", "kws_threshold")
+            )
+        )
+    }
+)
 
 class SettingsRepositoryImpl(private val context: Context) : SettingsRepository {
 
@@ -32,6 +46,12 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val WAKE_SENSITIVITY = floatPreferencesKey("wake_sensitivity")
         private val WAKE_CLAP = booleanPreferencesKey("wake_clap")
         private val WAKE_HEADSET = booleanPreferencesKey("wake_headset")
+        private val ALWAYS_ON_BACKGROUND = booleanPreferencesKey("always_on_background")
+        private val IS_USER_MUTED = booleanPreferencesKey("is_user_muted")
+        private val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
+        private val SOUND_FEEDBACK_ENABLED = booleanPreferencesKey("sound_feedback_enabled")
+        private val KWS_THRESHOLD = floatPreferencesKey("kws_threshold")
+        private val CLAP_ENABLED = booleanPreferencesKey("clap_enabled")
 
         private val VOICE_SPEAK = booleanPreferencesKey("voice_speak")
         private val VOICE_VOLUME = floatPreferencesKey("voice_volume")
@@ -63,15 +83,80 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
 
     override val wakeSettingsFlow: Flow<WakeSettings> = context.dataStore.data.map { prefs ->
         WakeSettings(
-            enabled = prefs[WAKE_ENABLED] ?: true,
-            background = prefs[WAKE_BACKGROUND] ?: true,
+            enabled = prefs[WAKE_ENABLED] ?: false,
+            background = prefs[WAKE_BACKGROUND] ?: false,
             ownerOnly = prefs[WAKE_OWNER_ONLY] ?: true,
             liveMode = prefs[WAKE_LIVE_MODE] ?: false,
             sensitivity = prefs[WAKE_SENSITIVITY] ?: 0.55f,
-            clap = prefs[WAKE_CLAP] ?: true,
-            headsetButton = prefs[WAKE_HEADSET] ?: false
+            clap = prefs[WAKE_CLAP] ?: (prefs[CLAP_ENABLED] ?: true),
+            headsetButton = prefs[WAKE_HEADSET] ?: false,
+            alwaysOnBackground = prefs[ALWAYS_ON_BACKGROUND] ?: false
         )
     }
+
+    override val isUserMutedFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[IS_USER_MUTED] ?: false
+    }
+
+    override val alwaysOnBackgroundFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[ALWAYS_ON_BACKGROUND] ?: false
+    }
+
+    override val hapticFeedbackEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[HAPTIC_FEEDBACK_ENABLED] ?: true
+    }
+
+    override val soundFeedbackEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[SOUND_FEEDBACK_ENABLED] ?: false
+    }
+
+    override suspend fun isHapticFeedbackEnabled(): Boolean = hapticFeedbackEnabledFlow.first()
+
+    override suspend fun saveHapticFeedbackEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[HAPTIC_FEEDBACK_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun isSoundFeedbackEnabled(): Boolean = soundFeedbackEnabledFlow.first()
+
+    override suspend fun saveSoundFeedbackEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[SOUND_FEEDBACK_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun isWakeEnabled(): Boolean = wakeSettingsFlow.first().enabled
+
+    override suspend fun saveWakeEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[WAKE_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun isUserMuted(): Boolean = isUserMutedFlow.first()
+
+    override suspend fun saveUserMuted(muted: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[IS_USER_MUTED] = muted
+        }
+    }
+
+    override suspend fun isAlwaysOnBackground(): Boolean = alwaysOnBackgroundFlow.first()
+
+    override suspend fun saveAlwaysOnBackground(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[ALWAYS_ON_BACKGROUND] = enabled
+        }
+    }
+
+    suspend fun getKwsThreshold(defaultValue: Float = 0.3f): Float =
+        context.dataStore.data.first()[KWS_THRESHOLD] ?: defaultValue
+
+    suspend fun isClapEnabled(defaultValue: Boolean = true): Boolean =
+        context.dataStore.data.first()[CLAP_ENABLED]
+            ?: context.dataStore.data.first()[WAKE_CLAP]
+            ?: defaultValue
 
     override val voiceSettingsFlow: Flow<VoiceSettings> = context.dataStore.data.map { prefs ->
         VoiceSettings(
@@ -101,7 +186,9 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
             prefs[WAKE_LIVE_MODE] = settings.liveMode
             prefs[WAKE_SENSITIVITY] = settings.sensitivity
             prefs[WAKE_CLAP] = settings.clap
+            prefs[CLAP_ENABLED] = settings.clap
             prefs[WAKE_HEADSET] = settings.headsetButton
+            prefs[ALWAYS_ON_BACKGROUND] = settings.alwaysOnBackground
         }
     }
 

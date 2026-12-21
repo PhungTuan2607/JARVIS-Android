@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.jarvis.mobile.domain.model.OwnerUiModel
 import dev.jeziellago.compose.markdowntext.MarkdownText
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -150,20 +151,21 @@ internal fun JarvisSlider(value: Float, onChange: (Float) -> Unit, range: Closed
 }
 
 @Composable
-internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: @Composable (() -> Unit)? = null) {
+internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, icon: @Composable (() -> Unit)? = null) {
+    val bg = if (enabled) JC.Blue else JC.Blue.copy(alpha = 0.4f)
     Row(
         modifier
             .fillMaxWidth()
             .height(54.dp)
-            .background(JC.Blue.copy(alpha = 0.12f), RoundedCornerShape(30.dp))
+            .background(bg.copy(alpha = 0.12f), RoundedCornerShape(30.dp))
             .padding(3.dp)
-            .background(JC.Blue, RoundedCornerShape(27.dp))
-            .clickable(onClick = onClick),
+            .background(bg, RoundedCornerShape(27.dp))
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) { icon(); Spacer(Modifier.size(10.dp)) }
-        Text(text, color = JC.OnBlue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, color = if (enabled) JC.OnBlue else JC.OnBlue.copy(alpha = 0.5f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -324,14 +326,20 @@ internal fun VoicePanel(
     onVoiceProfileSelected: (String) -> Unit = {},
     onAddVocabulary: (term: String, spokenForms: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> },
     onEnrollOwnerVoice: (onResult: (String) -> Unit) -> Unit = {},
+    onEnrollOwnerVoiceById: (ownerId: Int, ownerName: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> },
+    onDeleteOwnerVoice: (ownerId: Int, onResult: (String) -> Unit) -> Unit = { _, _ -> },
     onCancelOwnerEnrollment: () -> Unit = {},
     enrollmentState: HomeViewModel.EnrollmentUiState = HomeViewModel.EnrollmentUiState.Idle,
-    isOwnerVoiceEnrolled: Boolean = false
+    isOwnerVoiceEnrolled: Boolean = false,
+    ownerList: List<OwnerUiModel> = emptyList()
 ) {
     var vocabTerm by remember { mutableStateOf("") }
     var vocabForms by remember { mutableStateOf("") }
     var vocabMsg by remember { mutableStateOf<String?>(null) }
     var showEnrollmentDialog by remember { mutableStateOf(false) }
+    var selectedTargetOwnerId by remember { mutableStateOf(1) }
+    var selectedTargetOwnerName by remember { mutableStateOf("Chủ nhân 1") }
+    var ownerStatusMsg by remember { mutableStateOf<String?>(null) }
 
     fun closeEnrollmentDialog() {
         onCancelOwnerEnrollment()
@@ -414,18 +422,74 @@ internal fun VoicePanel(
             }
         }
 
-        SectionLabel("MẪU GIỌNG CHỦ NHÂN (MỤC 3.4/3.8)")
+        SectionLabel("DANH SÁCH MẪU GIỌNG CHỦ NHÂN (MỤC B3 - MAX 2 OWNER)")
         PanelCard {
             Column(Modifier.padding(16.dp)) {
-                Text(
-                    stringResource(if (isOwnerVoiceEnrolled) R.string.owner_voice_enrolled else R.string.owner_voice_not_enrolled),
-                    color = JC.TextBody,
-                    fontSize = 13.sp
+                val displayOwners = if (ownerList.isNotEmpty()) ownerList else listOf(
+                    OwnerUiModel(1, "Chủ nhân 1", isOwnerVoiceEnrolled)
                 )
+
+                displayOwners.forEach { owner ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                owner.name,
+                                color = JC.TextMain,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                if (owner.isEnrolled) "Trạng thái: Đã đăng ký" else "Trạng thái: Chưa đăng ký",
+                                color = if (owner.isEnrolled) JC.Green else JC.TextDim,
+                                fontSize = 12.sp
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                onClick = {
+                                    selectedTargetOwnerId = owner.id
+                                    selectedTargetOwnerName = owner.name
+                                    showEnrollmentDialog = true
+                                }
+                            ) {
+                                Text(if (owner.isEnrolled) "Ghi lại" else "Ghi mẫu", color = JC.Blue, fontSize = 12.sp)
+                            }
+                            if (owner.isEnrolled) {
+                                TextButton(
+                                    onClick = {
+                                        onDeleteOwnerVoice(owner.id) { res -> ownerStatusMsg = res }
+                                    }
+                                ) {
+                                    Text("Xóa", color = JC.RedDim, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                    RowDivider()
+                }
+
+                val enrolledCount = displayOwners.count { it.isEnrolled }
+                val canAddMore = enrolledCount < 2
                 Spacer(Modifier.height(8.dp))
-                PrimaryButton("Đăng ký mẫu giọng mới", onClick = {
-                    showEnrollmentDialog = true
-                })
+                PrimaryButton(
+                    text = "Thêm Owner (Tối đa 2)",
+                    enabled = canAddMore,
+                    onClick = {
+                        val nextId = if (!displayOwners.any { it.id == 1 && it.isEnrolled }) 1 else 2
+                        selectedTargetOwnerId = nextId
+                        selectedTargetOwnerName = "Chủ nhân $nextId"
+                        showEnrollmentDialog = true
+                    }
+                )
+
+                ownerStatusMsg?.let {
+                    Text(it, color = JC.Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                }
             }
         }
     }
@@ -447,7 +511,7 @@ internal fun VoicePanel(
 
         AlertDialog(
             onDismissRequest = ::closeEnrollmentDialog,
-            title = { Text(stringResource(R.string.owner_enrollment_title)) },
+            title = { Text(stringResource(R.string.owner_enrollment_title) + " - " + selectedTargetOwnerName) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (val state = enrollmentState) {
@@ -475,7 +539,11 @@ internal fun VoicePanel(
             confirmButton = {
                 when {
                     enrollmentState is HomeViewModel.EnrollmentUiState.Idle -> TextButton(
-                        onClick = { onEnrollOwnerVoice {} }
+                        onClick = {
+                            onEnrollOwnerVoiceById(selectedTargetOwnerId, selectedTargetOwnerName) { res ->
+                                ownerStatusMsg = res
+                            }
+                        }
                     ) { Text(stringResource(R.string.owner_enrollment_start)) }
                     resultMessage != null -> TextButton(onClick = ::closeEnrollmentDialog) {
                         Text(stringResource(R.string.owner_enrollment_close))

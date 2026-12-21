@@ -276,6 +276,46 @@ class LocalBrain(
         return sb.toString()
     }
 
+    private suspend fun getMultiOwnerPromptBlock(askingOwnerId: Int?): String {
+        val templates = toolExecutor.getOwnerTemplates()
+        val owner1 = templates.find { it.id == 1 }
+        val owner2 = templates.find { it.id == 2 }
+
+        val owner1Name = owner1?.name ?: "Owner 1"
+        val owner2Name = owner2?.name ?: "Owner 2"
+
+        val owner1Prefs = toolExecutor.getOwnerPreferences(1)
+        val owner1Mems = toolExecutor.getOwnerMemories(1)
+
+        val owner2Prefs = toolExecutor.getOwnerPreferences(2)
+        val owner2Mems = toolExecutor.getOwnerMemories(2)
+
+        val currentAskingOwnerId = askingOwnerId ?: 1
+        val askingOwnerName = if (currentAskingOwnerId == 1) owner1Name else owner2Name
+
+        val sb = StringBuilder()
+        sb.append("\n\n[SỞ THÍCH & TRÍ NHỚ MULTI-OWNER (QUẢN LÝ TỐI ĐA 2 OWNER)]\n")
+        sb.append("1. Owner 1 ($owner1Name):\n")
+        val pref1Str = if (owner1Prefs.isNotEmpty()) owner1Prefs.joinToString("; ") { "${it.key}: ${it.value}" } else "Chưa có sở thích riêng"
+        val mem1Str = if (owner1Mems.isNotEmpty()) owner1Mems.joinToString("; ") { it.content } else "Chưa có ghi nhớ riêng"
+        sb.append("   - Sở thích: $pref1Str\n")
+        sb.append("   - Ghi nhớ: $mem1Str\n")
+
+        sb.append("2. Owner 2 ($owner2Name):\n")
+        val pref2Str = if (owner2Prefs.isNotEmpty()) owner2Prefs.joinToString("; ") { "${it.key}: ${it.value}" } else "Chưa có sở thích riêng"
+        val mem2Str = if (owner2Mems.isNotEmpty()) owner2Mems.joinToString("; ") { it.content } else "Chưa có ghi nhớ riêng"
+        sb.append("   - Sở thích: $pref2Str\n")
+        sb.append("   - Ghi nhớ: $mem2Str\n")
+
+        sb.append("\n[NGƯỜI ĐANG HỎI]: Owner $currentAskingOwnerId ($askingOwnerName)\n")
+        sb.append("HƯỚNG DẪN TƯ VẤN & ĐỀ XUẤT:\n")
+        sb.append("- Owner 1 thích $pref1Str. Owner 2 thích $pref2Str. Người hỏi hiện tại là $askingOwnerName (Owner $currentAskingOwnerId).\n")
+        sb.append("- Hãy đưa ra đề xuất phù hợp chính cho $askingOwnerName, đồng thời có thể nhắc khéo sở thích của cả hai owner để đưa ra phương án ăn uống/hoạt động hòa hợp cả 2.\n")
+        sb.append("[HẾT MULTI-OWNER]\n")
+
+        return sb.toString()
+    }
+
     private suspend fun getVocabularyPromptBlock(): String {
         val vocabList = toolExecutor.getVocabularyList().take(15)
         if (vocabList.isEmpty()) return ""
@@ -433,8 +473,9 @@ class LocalBrain(
 
             val timeBlock = getCurrentTimePromptBlock()
             val memoryBlock = getMemoryPromptBlock(question)
+            val multiOwnerBlock = getMultiOwnerPromptBlock(input.ownerId)
             val vocabBlock = getVocabularyPromptBlock()
-            val baseSystemInstruction = SYSTEM_PROMPT + timeBlock + memoryBlock + vocabBlock
+            val baseSystemInstruction = SYSTEM_PROMPT + timeBlock + memoryBlock + multiOwnerBlock + vocabBlock
             var effectiveSystemInstruction = baseSystemInstruction
 
             val executedTools = mutableListOf<String>()
