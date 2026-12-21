@@ -1,8 +1,9 @@
 package com.jarvis.mobile.voice
 
+import android.content.Context
+import android.content.res.AssetManager
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.tools.ToolExecutor
-import com.jarvis.mobile.voice.speaker.embedding.MfccEmbedding
 import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
 import com.jarvis.mobile.voice.verifier.VerificationDecision
 import com.jarvis.mobile.voice.verifier.VerificationResult
@@ -11,6 +12,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.Mockito.mock
+import org.mockito.kotlin.whenever
+import java.io.File
 
 class EcapaAndMultiOwnerTest {
 
@@ -70,6 +74,23 @@ class EcapaAndMultiOwnerTest {
     fun testFallbackToMfccEmbeddingBackend() {
         val verifier = ONNXSpeakerVerifier(context = null)
         assertEquals("MFCC", verifier.backendName)
+    }
+
+    @Test
+    fun testEcapaBackendSelectionWhenModelPresent() {
+        val modelFile = File("app/src/main/assets/ecapa.onnx")
+        if (!modelFile.exists()) return
+
+        val mockContext = mock(Context::class.java)
+        val mockAssets = mock(AssetManager::class.java)
+        whenever(mockContext.assets).thenReturn(mockAssets)
+        whenever(mockAssets.list("")).thenReturn(arrayOf("ecapa.onnx"))
+        whenever(mockAssets.open("ecapa.onnx")).thenAnswer {
+            modelFile.inputStream()
+        }
+
+        val verifier = ONNXSpeakerVerifier(context = mockContext)
+        assertEquals("ECAPA", verifier.backendName)
     }
 
     @Test
