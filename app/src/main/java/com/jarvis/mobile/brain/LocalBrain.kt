@@ -92,6 +92,7 @@ class LocalBrain(
             "delete_note",
             "control_media",
             "open_app",
+            "run_automation",
             "send_email",
             "toggle_setting"
         )
@@ -2463,6 +2464,23 @@ class LocalBrain(
                                 .put("lng", JSONObject().put("type", "NUMBER").put("description", "Kinh độ đích (tùy chọn, cho maps)."))
                         )
                         .put("required", JSONArray().put("app_name"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "run_automation")
+                .put("description", "Thực hiện chuỗi thao tác cảm ứng tự động trên màn hình (mở app, nhấp nút, gõ chữ, cuộn) qua AccessibilityService.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("command", JSONObject().put("type", "STRING").put("description", "Lệnh tự động hóa bằng tiếng Việt (ví dụ: 'Mở Facebook đăng bài hello', 'Mở Cài đặt')."))
+                        )
+                        .put("required", JSONArray().put("command"))
                 )
         )
 

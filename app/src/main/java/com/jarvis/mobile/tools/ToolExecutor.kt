@@ -1,6 +1,9 @@
 package com.jarvis.mobile.tools
 
 import com.jarvis.mobile.voice.persona.VoicePersona
+import com.jarvis.mobile.automation.JarvisAccessibilityService
+import com.jarvis.mobile.automation.AutomationPlanner
+import com.jarvis.mobile.JarvisApplication
 
 import android.Manifest
 import android.R
@@ -1005,6 +1008,10 @@ class ToolExecutor(
 
             "open_app" -> {
                 executeOpenApp(args, riskCode)
+            }
+
+            "run_automation", "automate_device" -> {
+                executeRunAutomation(args, riskCode)
             }
 
             "send_email" -> {
@@ -3444,6 +3451,56 @@ class ToolExecutor(
             logAction("open_app", appNameRaw, riskCode, "ERROR", err.data.toString())
             err
         }
+    }
+
+    private suspend fun executeRunAutomation(args: JSONObject, riskCode: Int): ToolResult {
+        val command = args.optString("command").ifBlank { args.optString("prompt") }
+        if (command.isBlank()) {
+            val err = errorResult("Thiếu câu lệnh tự động hóa (command).")
+            logAction("run_automation", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val ctx = context ?: return errorResult("Context không khả dụng.")
+
+        if (!JarvisAccessibilityService.isServiceEnabled(ctx)) {
+            val err = ToolResult(
+                JSONObject()
+                    .put("success", false)
+                    .put("message", "Ngài cần bật quyền điều khiển trợ năng cho tôi để thực hiện thao tác tự động.")
+                    .put("requires_accessibility", true)
+            )
+            try {
+                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(intent)
+            } catch (_: Exception) {}
+            logAction("run_automation", command, riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+
+        val appContainer = (ctx.applicationContext as? JarvisApplication)?.container
+        val modelRouter = appContainer?.modelRouter
+            ?: return errorResult("ModelRouter không khả dụng cho tự động hóa.")
+
+        val settingsRepo = appContainer.settingsRepository
+        val confirmationEnabled = settingsRepo.isAutomationConfirmationEnabled()
+
+        val planner = AutomationPlanner(modelRouter, ctx)
+        val resultMessage = planner.runAutomationLoop(
+            userCommand = command,
+            confirmationEnabled = confirmationEnabled
+        )
+
+        val success = !resultMessage.contains("Lỗi") && !resultMessage.contains("không hoàn thành")
+        val res = ToolResult(
+            JSONObject()
+                .put("success", success)
+                .put("message", resultMessage)
+        )
+        logAction("run_automation", command, riskCode, if (success) "ALLOWED" else "ERROR", res.data.toString())
+        return res
     }
 
     private suspend fun executeSendEmail(args: JSONObject, riskCode: Int): ToolResult {

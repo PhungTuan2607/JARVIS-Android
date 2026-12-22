@@ -405,6 +405,7 @@ class HomeViewModel @JvmOverloads constructor(
             val quietHours = settingsRepo?.getQuietHours() ?: Pair(22, 7)
             refreshHealthConnectStatus()
             val isCalendarTriggersEnabled = settingsRepo?.isCalendarTriggersEnabled() ?: true
+            val isAutomationConfirmationEnabled = settingsRepo?.isAutomationConfirmationEnabled() ?: true
             val proactiveLogs = ProactiveEventEngine.getInstance(getApplication()).getProactiveAuditLog(10)
 
             withContext(mainDispatcher) {
@@ -423,6 +424,7 @@ class HomeViewModel @JvmOverloads constructor(
                     documents = documents,
                     quietHours = quietHours,
                     isCalendarTriggersEnabled = isCalendarTriggersEnabled,
+                    isAutomationConfirmationEnabled = isAutomationConfirmationEnabled,
                     proactiveAuditLogs = proactiveLogs
                 )
             }
@@ -1008,6 +1010,13 @@ class HomeViewModel @JvmOverloads constructor(
     override fun onToggleCalendarTriggers(enabled: Boolean) {
         viewModelScope.launch(ioDispatcher) {
             settingsRepo?.saveCalendarTriggersEnabled(enabled)
+            loadInitialData()
+        }
+    }
+
+    override fun onToggleAutomationConfirmation(enabled: Boolean) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepo?.saveAutomationConfirmationEnabled(enabled)
             loadInitialData()
         }
     }

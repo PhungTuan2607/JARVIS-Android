@@ -15,6 +15,7 @@ interface SettingsRepository {
     val healthConnectEnabledFlow: Flow<Boolean>
     val isUserMutedFlow: Flow<Boolean>
     val alwaysOnBackgroundFlow: Flow<Boolean>
+    val automationConfirmationEnabledFlow: Flow<Boolean>
     val hapticFeedbackEnabledFlow: Flow<Boolean>
     val soundFeedbackEnabledFlow: Flow<Boolean>
     val languageFlow: Flow<String>
@@ -26,6 +27,8 @@ interface SettingsRepository {
     suspend fun saveUserMuted(muted: Boolean)
     suspend fun isAlwaysOnBackground(): Boolean
     suspend fun saveAlwaysOnBackground(enabled: Boolean)
+    suspend fun isAutomationConfirmationEnabled(): Boolean
+    suspend fun saveAutomationConfirmationEnabled(enabled: Boolean)
     suspend fun isHapticFeedbackEnabled(): Boolean
     suspend fun saveHapticFeedbackEnabled(enabled: Boolean)
     suspend fun isSoundFeedbackEnabled(): Boolean

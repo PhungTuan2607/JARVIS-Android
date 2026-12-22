@@ -65,6 +65,7 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val QUIET_HOURS_END = intPreferencesKey("quiet_hours_end")
         private val CALENDAR_TRIGGERS_ENABLED = booleanPreferencesKey("calendar_triggers_enabled")
         private val HEALTH_CONNECT_ENABLED = booleanPreferencesKey("health_connect_enabled")
+        private val AUTOMATION_CONFIRMATION_ENABLED = booleanPreferencesKey("automation_confirmation_enabled")
 
         private val DEFAULT_ALLOWED_APPS = setOf(
             "com.zing.zalo",
@@ -97,6 +98,16 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
 
     override val isUserMutedFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[IS_USER_MUTED] ?: false
+    }
+
+    override val automationConfirmationEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[AUTOMATION_CONFIRMATION_ENABLED] ?: true
+    }
+
+    override suspend fun isAutomationConfirmationEnabled(): Boolean = automationConfirmationEnabledFlow.first()
+
+    override suspend fun saveAutomationConfirmationEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[AUTOMATION_CONFIRMATION_ENABLED] = enabled }
     }
 
     override val alwaysOnBackgroundFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->

@@ -130,6 +130,7 @@ data class HomeUiState(
     val allowedApps: Set<String> = setOf("com.zing.zalo", "com.facebook.orca", "org.telegram.messenger", "com.whatsapp"),
     val quietHours: Pair<Int, Int> = Pair(22, 7),
     val isCalendarTriggersEnabled: Boolean = true,
+    val isAutomationConfirmationEnabled: Boolean = true,
     val isHealthConnectEnabled: Boolean = false,
     val isHealthConnectAvailable: Boolean = false,
     val isHealthConnectGranted: Boolean = false,
@@ -150,6 +151,7 @@ interface HomeActions {
     fun onToggleAllowedApp(packageName: String, isAllowed: Boolean) {}
     fun onUpdateQuietHours(startHour: Int, endHour: Int) {}
     fun onToggleCalendarTriggers(enabled: Boolean) {}
+    fun onToggleAutomationConfirmation(enabled: Boolean) {}
     fun onToggleHealthConnect(enabled: Boolean) {}
     fun onRefreshHealthConnectStatus() {}
     fun onBiometricAuthResult(success: Boolean) {}

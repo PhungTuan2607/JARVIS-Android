@@ -15,4 +15,6 @@
     <string name="owner_enrollment_start">Bắt đầu</string>
     <string name="owner_enrollment_cancel">Hủy</string>
     <string name="owner_enrollment_close">Đóng</string>
+    <string name="jarvis_accessibility_description">Cho phép J.A.R.V.I.S đọc màn hình và tự động thực hiện các thao tác cảm ứng theo lệnh giọng nói của ngài.</string>
+    <string name="jarvis_accessibility_service_label">J.A.R.V.I.S Automation Control</string>
 </resources>
