@@ -7,6 +7,7 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -83,4 +84,15 @@ class JarvisAccessibilityService : AccessibilityService() {
             return false
         }
     }
+}
+
+suspend fun JarvisAccessibilityService.awaitRevisionChange(fromRev: Long, timeoutMs: Long = 3000L): Boolean {
+    val startTime = System.currentTimeMillis()
+    while (System.currentTimeMillis() - startTime < timeoutMs) {
+        if (JarvisAccessibilityService.screenRevision.get() > fromRev) {
+            return true
+        }
+        delay(100L)
+    }
+    return JarvisAccessibilityService.screenRevision.get() > fromRev
 }

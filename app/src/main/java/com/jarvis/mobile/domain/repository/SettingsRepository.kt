@@ -16,6 +16,7 @@ interface SettingsRepository {
     val isUserMutedFlow: Flow<Boolean>
     val alwaysOnBackgroundFlow: Flow<Boolean>
     val automationConfirmationEnabledFlow: Flow<Boolean>
+    val automationMaxStepsFlow: Flow<Int>
     val hapticFeedbackEnabledFlow: Flow<Boolean>
     val soundFeedbackEnabledFlow: Flow<Boolean>
     val languageFlow: Flow<String>
@@ -29,6 +30,8 @@ interface SettingsRepository {
     suspend fun saveAlwaysOnBackground(enabled: Boolean)
     suspend fun isAutomationConfirmationEnabled(): Boolean
     suspend fun saveAutomationConfirmationEnabled(enabled: Boolean)
+    suspend fun getAutomationMaxSteps(): Int
+    suspend fun saveAutomationMaxSteps(maxSteps: Int)
     suspend fun isHapticFeedbackEnabled(): Boolean
     suspend fun saveHapticFeedbackEnabled(enabled: Boolean)
     suspend fun isSoundFeedbackEnabled(): Boolean

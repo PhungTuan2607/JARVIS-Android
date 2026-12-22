@@ -66,6 +66,7 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val CALENDAR_TRIGGERS_ENABLED = booleanPreferencesKey("calendar_triggers_enabled")
         private val HEALTH_CONNECT_ENABLED = booleanPreferencesKey("health_connect_enabled")
         private val AUTOMATION_CONFIRMATION_ENABLED = booleanPreferencesKey("automation_confirmation_enabled")
+        private val AUTOMATION_MAX_STEPS = intPreferencesKey("automation_max_steps")
 
         private val DEFAULT_ALLOWED_APPS = setOf(
             "com.zing.zalo",
@@ -108,6 +109,17 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
 
     override suspend fun saveAutomationConfirmationEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[AUTOMATION_CONFIRMATION_ENABLED] = enabled }
+    }
+
+    override val automationMaxStepsFlow: Flow<Int> = context.dataStore.data.map { prefs ->
+        prefs[AUTOMATION_MAX_STEPS] ?: 20
+    }
+
+    override suspend fun getAutomationMaxSteps(): Int = automationMaxStepsFlow.first()
+
+    override suspend fun saveAutomationMaxSteps(maxSteps: Int) {
+        val clamped = maxSteps.coerceIn(5, 30)
+        context.dataStore.edit { prefs -> prefs[AUTOMATION_MAX_STEPS] = clamped }
     }
 
     override val alwaysOnBackgroundFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->

@@ -131,6 +131,7 @@ data class HomeUiState(
     val quietHours: Pair<Int, Int> = Pair(22, 7),
     val isCalendarTriggersEnabled: Boolean = true,
     val isAutomationConfirmationEnabled: Boolean = true,
+    val automationMaxSteps: Int = 20,
     val isHealthConnectEnabled: Boolean = false,
     val isHealthConnectAvailable: Boolean = false,
     val isHealthConnectGranted: Boolean = false,
@@ -152,6 +153,7 @@ interface HomeActions {
     fun onUpdateQuietHours(startHour: Int, endHour: Int) {}
     fun onToggleCalendarTriggers(enabled: Boolean) {}
     fun onToggleAutomationConfirmation(enabled: Boolean) {}
+    fun onUpdateAutomationMaxSteps(maxSteps: Int) {}
     fun onToggleHealthConnect(enabled: Boolean) {}
     fun onRefreshHealthConnectStatus() {}
     fun onBiometricAuthResult(success: Boolean) {}

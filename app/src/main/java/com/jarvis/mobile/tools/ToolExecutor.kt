@@ -93,6 +93,7 @@ import com.jarvis.mobile.domain.task.TaskManager
 import com.jarvis.mobile.service.JarvisNotificationListener
 import com.jarvis.mobile.voice.audio.AudioRouteManager
 import com.jarvis.mobile.voice.audio.AudioRouteState
+import com.jarvis.mobile.voice.service.JarvisService
 import com.jarvis.mobile.work.WorkflowScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -3486,11 +3487,21 @@ class ToolExecutor(
 
         val settingsRepo = appContainer.settingsRepository
         val confirmationEnabled = settingsRepo.isAutomationConfirmationEnabled()
+        val maxSteps = settingsRepo.getAutomationMaxSteps()
 
-        val planner = AutomationPlanner(modelRouter, ctx)
+        val planner = AutomationPlanner(modelRouter, ctx, maxStepsLimit = maxSteps)
         val resultMessage = planner.runAutomationLoop(
             userCommand = command,
-            confirmationEnabled = confirmationEnabled
+            confirmationEnabled = confirmationEnabled,
+            maxSteps = maxSteps,
+            onConfirmationRequired = { actionText ->
+                val service = JarvisService.activeInstance
+                if (service != null) {
+                    service.requestAutomationVoiceConfirmation(actionText)
+                } else {
+                    true
+                }
+            }
         )
 
         val success = !resultMessage.contains("Lỗi") && !resultMessage.contains("không hoàn thành")

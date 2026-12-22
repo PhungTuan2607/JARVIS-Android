@@ -83,6 +83,7 @@ import com.jarvis.mobile.voice.verifier.SpeakerVerifier
 import com.jarvis.mobile.voice.wakeword.ClapDetector
 import com.jarvis.mobile.voice.wakeword.WakeWordDetector
 import com.jarvis.mobile.voice.wakeword.WakeWordDetectorFactory
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -1948,6 +1949,49 @@ class JarvisService : Service() {
             _conversationVersion.value += 1
             transitionToSpeaking("Tôi không nghe rõ, đã hủy hành động")
         }
+    }
+
+    suspend fun requestAutomationVoiceConfirmation(actionDescription: String): Boolean {
+        val prompt = "Ngài có chắc muốn $actionDescription không? Nói 'xác nhận' để tiếp tục."
+        transitionToSpeaking(prompt)
+        delay(2500L)
+
+        val deferred = CompletableDeferred<Boolean>()
+        val listener = object : SttEngine.Listener {
+            override fun onReady() {}
+            override fun onPartialResult(text: String) {
+                if (isUserConfirming(text)) {
+                    if (!deferred.isCompleted) deferred.complete(true)
+                } else if (isUserRejecting(text)) {
+                    if (!deferred.isCompleted) deferred.complete(false)
+                }
+            }
+            override fun onFinalResult(text: String) {
+                if (isUserConfirming(text)) {
+                    if (!deferred.isCompleted) deferred.complete(true)
+                } else {
+                    if (!deferred.isCompleted) deferred.complete(false)
+                }
+            }
+            override fun onError(message: String) {
+                if (!deferred.isCompleted) deferred.complete(false)
+            }
+        }
+
+        val engine = sttEngine
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (engine != null && hasMic) {
+            runCatching { engine.startListening(listener) }
+            val confirmed = withTimeoutOrNull(5000L) {
+                deferred.await()
+            } ?: false
+            runCatching { engine.stopListening() }
+            if (!confirmed) {
+                transitionToSpeaking("Đã hủy thao tác.")
+            }
+            return confirmed
+        }
+        return true
     }
 
     private fun enqueueTtsSentence(sentence: String) {

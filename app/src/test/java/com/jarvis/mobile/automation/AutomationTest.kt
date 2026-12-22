@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -82,6 +83,27 @@ class AutomationTest {
     }
 
     @Test
+    fun testRobustExtractJsonString() {
+        val mockRouter = mock<ModelRouter>()
+        val mockContext = mock<Context>()
+        val planner = AutomationPlanner(mockRouter, mockContext)
+
+        // Test with markdown code fences
+        val rawMarkdown = "```json\n{\"action\":\"CLICK_TEXT\",\"text\":\"Đăng bài\"}\n```"
+        val extracted1 = planner.extractJsonString(rawMarkdown)
+        assertEquals("{\"action\":\"CLICK_TEXT\",\"text\":\"Đăng bài\"}", extracted1)
+
+        // Test with pre/post text
+        val rawEmbedded = "Tôi sẽ chọn action sau: {\"action\":\"SYSTEM_BACK\"} chúc bạn thành công"
+        val extracted2 = planner.extractJsonString(rawEmbedded)
+        assertEquals("{\"action\":\"SYSTEM_BACK\"}", extracted2)
+
+        // Test invalid text
+        val invalidText = "Không có json nào ở đây"
+        assertNull(planner.extractJsonString(invalidText))
+    }
+
+    @Test
     fun testBankAppInDenyList() {
         assertTrue(AutomationSecurity.isPackageDenied("com.vnpay"))
         assertTrue(AutomationSecurity.isPackageDenied("com.momo"))
@@ -133,7 +155,16 @@ class AutomationTest {
     }
 
     @Test
-    fun testTimeoutAfter10StepsWhenNotDone() = runBlocking {
+    fun testScrollSemantics() {
+        val scrollDown = JarvisAction.Scroll(ScrollDirection.DOWN)
+        val scrollUp = JarvisAction.Scroll(ScrollDirection.UP)
+
+        assertEquals(ScrollDirection.DOWN, scrollDown.direction)
+        assertEquals(ScrollDirection.UP, scrollUp.direction)
+    }
+
+    @Test
+    fun testTimeoutAfterMaxSteps() = runBlocking {
         val mockRouter = mock<ModelRouter>()
         val mockContext = mock<Context>()
 
@@ -145,10 +176,10 @@ class AutomationTest {
             )
         )
 
-        val planner = AutomationPlanner(mockRouter, mockContext)
+        val planner = AutomationPlanner(mockRouter, mockContext, maxStepsLimit = 5)
 
-        // When activeInstance is null (accessibility not enabled), loop handles gracefully
-        val result = planner.runAutomationLoop("Thử nghiệm timeout")
+        // When activeInstance is null (accessibility not enabled), handles gracefully
+        val result = planner.runAutomationLoop("Thử nghiệm timeout", maxSteps = 5)
         assertNotNull(result)
         assertTrue(result.contains("trợ năng"))
     }

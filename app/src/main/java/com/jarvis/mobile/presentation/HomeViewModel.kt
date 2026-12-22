@@ -406,6 +406,7 @@ class HomeViewModel @JvmOverloads constructor(
             refreshHealthConnectStatus()
             val isCalendarTriggersEnabled = settingsRepo?.isCalendarTriggersEnabled() ?: true
             val isAutomationConfirmationEnabled = settingsRepo?.isAutomationConfirmationEnabled() ?: true
+            val automationMaxSteps = settingsRepo?.getAutomationMaxSteps() ?: 20
             val proactiveLogs = ProactiveEventEngine.getInstance(getApplication()).getProactiveAuditLog(10)
 
             withContext(mainDispatcher) {
@@ -425,6 +426,7 @@ class HomeViewModel @JvmOverloads constructor(
                     quietHours = quietHours,
                     isCalendarTriggersEnabled = isCalendarTriggersEnabled,
                     isAutomationConfirmationEnabled = isAutomationConfirmationEnabled,
+                    automationMaxSteps = automationMaxSteps,
                     proactiveAuditLogs = proactiveLogs
                 )
             }
@@ -1017,6 +1019,13 @@ class HomeViewModel @JvmOverloads constructor(
     override fun onToggleAutomationConfirmation(enabled: Boolean) {
         viewModelScope.launch(ioDispatcher) {
             settingsRepo?.saveAutomationConfirmationEnabled(enabled)
+            loadInitialData()
+        }
+    }
+
+    override fun onUpdateAutomationMaxSteps(maxSteps: Int) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepo?.saveAutomationMaxSteps(maxSteps)
             loadInitialData()
         }
     }
