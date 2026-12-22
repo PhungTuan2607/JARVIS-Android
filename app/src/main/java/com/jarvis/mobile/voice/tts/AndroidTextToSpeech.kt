@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -208,9 +209,17 @@ class AndroidTextToSpeech(
         }
 
         if (!anyQueued) {
+            Log.w(TAG, "TTS speak failed (engine dead or connection lost). Attempting self-healing re-initialization...")
+            runCatching {
+                engine?.stop()
+                engine?.shutdown()
+            }
+            engine = null
+            initialized = false
             utteranceMap.clear()
             lastQueuedUtteranceId = null
-            listener?.onError("Không thể phát giọng nói")
+            listener?.let { initialize(it) }
+            listener?.onError("Lỗi kết nối TTS Engine, đã khôi phục lại bộ phát giọng nói")
         }
     }
 

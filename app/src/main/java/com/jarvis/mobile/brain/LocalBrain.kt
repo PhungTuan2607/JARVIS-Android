@@ -20,6 +20,7 @@ import com.jarvis.mobile.domain.brain.toolDefsFromGeminiDeclarations
 import com.google.gson.Gson
 import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
 import com.jarvis.mobile.domain.model.AgentPlan
+import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.domain.model.AgentStep
 import com.jarvis.mobile.domain.model.BrainReply
 import com.jarvis.mobile.domain.model.ChatMessage
@@ -2577,7 +2578,7 @@ class SentenceStreamer(private val onSentence: (String) -> Unit) {
 
     private fun process() {
         val str = buffer.toString()
-        val regex = Regex("(?<=[.!?,\\n])")
+        val regex = Regex("(?<=[.!?\\n])")
         val parts = str.split(regex)
         if (parts.size > 1) {
             for (i in 0 until parts.size - 1) {

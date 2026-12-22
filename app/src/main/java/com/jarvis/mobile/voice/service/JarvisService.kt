@@ -45,6 +45,7 @@ import androidx.media.session.MediaButtonReceiver
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.MainActivity
 import com.jarvis.mobile.overlay.WakeOverlayManager
+import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.core.navigation.LauncherIntentFactory
 import com.jarvis.mobile.brain.LocalBrain
 import com.jarvis.mobile.domain.search.ResearchOrchestrator
@@ -519,6 +520,8 @@ class JarvisService : Service() {
     private val pendingSentenceQueue = mutableListOf<String>()
     @Volatile
     private var isSentenceStreamingActive = false
+    @Volatile
+    private var isReinitializingTts = false
     private var brain: Brain? = null
     private var toolExecutor: ToolExecutor? = null
     private var db: JarvisDatabase? = null
@@ -888,7 +891,10 @@ class JarvisService : Service() {
         }
 
         sttEngine = ServiceSttEngine(this)
+        initTtsEngine()
+    }
 
+    private fun initTtsEngine() {
         tts = AndroidTextToSpeech(this)
         tts?.initialize(object : TextToSpeechEngine.Listener {
             override fun onInitialized(success: Boolean) {
@@ -941,6 +947,17 @@ class JarvisService : Service() {
                 awaitingConfirmation = false
                 isListeningForConfirmation = false
                 _audioLevel.value = 0f
+
+                if (!isReinitializingTts && (message.contains("khôi phục") || message.contains("Lỗi") || message.contains("connection"))) {
+                    isReinitializingTts = true
+                    Log.i(TAG, "TTS re-initialized due to connection loss")
+                    try {
+                        tts?.shutdown()
+                    } catch (_: Exception) {}
+                    initTtsEngine()
+                    isReinitializingTts = false
+                }
+
                 if (restoreMutedAfterSpeech) {
                     restoreMutedAfterSpeech = false
                     Log.i(TAG, "Mute-Fix: Restoring Muted state after proactive TTS error")
@@ -1533,9 +1550,10 @@ class JarvisService : Service() {
                             if (isListeningForConfirmation) {
                                 onConfirmationTimeout()
                             } else {
+                                val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
                                 handleVoiceError(
                                     hudMessage = "Không nhận diện được nội dung",
-                                    speakText = "Tôi không nghe rõ câu lệnh."
+                                    speakText = "Thưa ${title}, tôi không nghe thấy câu lệnh."
                                 )
                             }
                             return
@@ -1648,9 +1666,10 @@ class JarvisService : Service() {
 
             if (!isPublicQuery) {
                 Log.w(TAG, "Blocked guest command (chars=${prompt.length})")
+                val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
                 handleVoiceError(
                     hudMessage = "Từ chối: Chưa xác minh giọng chủ nhân",
-                    speakText = "Xin lỗi, tôi chỉ thực hiện lệnh này khi có chủ nhân."
+                    speakText = "Xin lỗi ${title}, tôi chỉ thực hiện lệnh này khi có chủ nhân."
                 )
                 return // Chặn không cho gọi Brain
             }
@@ -2215,7 +2234,8 @@ class JarvisService : Service() {
         // Mã 1: Đúng câu lệnh mute (isSleepCommand)
         // Mã 2: Đúng giọng chủ nhân (lastSpeakerIsOwner)
         if (lastSpeakerIsOwner) {
-            val speakText = "Tôi đi ngủ đây, thưa anh."
+            val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
+            val speakText = "Tôi tạm nghỉ đây, thưa ${title}."
             Log.i(TAG, "Voice sleep command accepted. Muting microphone.")
 
             scope.launch(Dispatchers.IO) {
@@ -2241,7 +2261,8 @@ class JarvisService : Service() {
                 transitionToMuted()
             }, 2000L)
         } else {
-            val speakText = "Tôi chưa xác nhận được giọng anh, anh dùng nút hoặc điện thoại nhé."
+            val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
+            val speakText = "Tôi chưa xác nhận được giọng ${title}, ngài vui lòng dùng nút bấm hoặc điện thoại nhé."
             Log.w(TAG, "Voice sleep command rejected: speaker verification failed.")
             handleVoiceError(
                 hudMessage = "Từ chối lệnh ngắt mic (Chưa xác minh giọng)",

@@ -3,7 +3,6 @@ package com.jarvis.mobile.receiver
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -42,18 +41,7 @@ class BluetoothReceiver @JvmOverloads constructor(
             BluetoothAdapter.ACTION_STATE_CHANGED -> {
                 val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                 if (state == BluetoothAdapter.STATE_OFF) {
-                    Log.w(TAG, "A8: Bluetooth adapter turned OFF; triggering disconnect handler")
-                    onBluetoothDisconnected?.invoke()
-                }
-            }
-            BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> {
-                val state = intent.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, -1)
-                Log.d(TAG, "Bluetooth connection state changed: $state for $deviceName")
-                if (state == BluetoothProfile.STATE_CONNECTED) {
-                    ProactiveEventEngine.getInstance(context).onEventOccurred("BLUETOOTH_CONNECTED", deviceName)
-                    onBluetoothConnected?.invoke()
-                } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
-                    ProactiveEventEngine.getInstance(context).onEventOccurred("BLUETOOTH_DISCONNECTED", deviceName)
+                    Log.w(TAG, "Bluetooth adapter turned OFF; triggering disconnect handler")
                     onBluetoothDisconnected?.invoke()
                 }
             }

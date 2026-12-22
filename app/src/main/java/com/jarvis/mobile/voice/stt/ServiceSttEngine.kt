@@ -61,7 +61,9 @@ class ServiceSttEngine(
 
             override fun onPartialResult(text: String) {
                 if (active) {
-                    listener.onPartialResult(text)
+                    val cleanPartial = text.replace("(?i)^(hey\\s+)?jarvis[,\\s]*".toRegex(), "").trim()
+                    val rawPartial = if (cleanPartial.isBlank()) text.trim() else cleanPartial
+                    listener.onPartialResult(rawPartial)
                 }
             }
 

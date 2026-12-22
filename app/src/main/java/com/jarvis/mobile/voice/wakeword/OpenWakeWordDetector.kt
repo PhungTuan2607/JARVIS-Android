@@ -35,6 +35,7 @@ class OpenWakeWordDetector(
     private val threshold: Float = 0.3f,
     private val melModel: String = "oww/melspectrogram.onnx",
     private val embeddingModel: String = "oww/embedding_model.onnx",
+    // TODO: Option A - Add standalone jarvis.onnx model when generated via openWakeWord training pipeline
     private val keywordModel: String = "oww/hey_jarvis.onnx",
     /** Callback invoked every 80 ms with current score for HUD debug display. */
     private val onScore: ((Float) -> Unit)? = null

@@ -19,11 +19,10 @@ class DotAndOverlayTest {
         streamer.append(" Hôm nay trời đẹp quá! Ngài cần giúp gì không?")
         streamer.flush()
 
-        assertEquals(4, sentences.size)
-        assertEquals("Chào anh,", sentences[0])
-        assertEquals("tôi là Jarvis.", sentences[1])
-        assertEquals("Hôm nay trời đẹp quá!", sentences[2])
-        assertEquals("Ngài cần giúp gì không?", sentences[3])
+        assertEquals(3, sentences.size)
+        assertEquals("Chào anh, tôi là Jarvis.", sentences[0])
+        assertEquals("Hôm nay trời đẹp quá!", sentences[1])
+        assertEquals("Ngài cần giúp gì không?", sentences[2])
     }
 
     @Test
