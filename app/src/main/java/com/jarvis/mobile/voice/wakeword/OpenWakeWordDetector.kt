@@ -16,16 +16,24 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.abs
+import kotlin.math.max
+
+data class WakeResult(
+    val maxScore: Float,
+    val winningModel: String,
+    val isTriggered: Boolean,
+    val appliedThreshold: Float
+)
 
 /**
- * Wake word "Hey Jarvis" using openWakeWord (ONNX, offline, no AccessKey required).
- * Includes automatic gain normalization for quiet Android phone microphones.
+ * Dual Wake Word Detector using openWakeWord (ONNX, offline, no AccessKey required).
+ * Detects both "hey jarvis" and "jarvis" in parallel using shared melspectrogram and embedding pipeline.
  *
  * Pipeline:
  *   PCM 16 kHz mono int16, 1280 samples per chunk (80 ms)
  *   -> melspectrogram.onnx  (1280 + 480 context samples) -> 32-bin mel frames, transformed x/10 + 2
  *   -> embedding_model.onnx (76 most recent mel frames)  -> 1 vector of 96 dimensions
- *   -> hey_jarvis.onnx      (16 most recent embeddings)   -> score 0..1
+ *   -> hey_jarvis.onnx & jarvis.onnx (16 most recent embeddings) -> max score 0..1
  *
  * Models placed in app/src/main/assets/oww/
  * Requires AudioPipeline emitting PCM 16 kHz, mono, 16-bit little-endian.
@@ -33,11 +41,12 @@ import kotlin.math.abs
 class OpenWakeWordDetector(
     context: Context,
     private val threshold: Float = 0.3f,
+    private val thresholdJarvis: Float = 0.4f,
     private val melModel: String = "oww/melspectrogram.onnx",
     private val embeddingModel: String = "oww/embedding_model.onnx",
-    // TODO: Option A - Add standalone jarvis.onnx model when generated via openWakeWord training pipeline
-    private val keywordModel: String = "oww/hey_jarvis.onnx",
-    /** Callback invoked every 80 ms with current score for HUD debug display. */
+    private val heyJarvisModel: String = "oww/hey_jarvis.onnx",
+    private val jarvisModel: String = "oww/jarvis.onnx",
+    /** Callback invoked every 80 ms with current max score for HUD debug display. */
     private val onScore: ((Float) -> Unit)? = null
 ) : WakeWordDetector {
 
@@ -56,6 +65,7 @@ class OpenWakeWordDetector(
     private val melSession: OrtSession
     private val embSession: OrtSession
     private val kwSession: OrtSession
+    private var jarvisSession: OrtSession? = null
 
     private val history = FloatArray(CHUNK + MEL_CONTEXT)
     private val pending = FloatArray(CHUNK)
@@ -70,11 +80,21 @@ class OpenWakeWordDetector(
     private var lastTriggerMs = 0L
 
     init {
-        // Throws Exception if model is missing: factory catches and falls back to tap-only HUD mode.
+        // Throws Exception if primary models missing: factory catches and falls back to tap-only mode.
         melSession = env.createSession(context.assets.open(melModel).use { it.readBytes() })
         embSession = env.createSession(context.assets.open(embeddingModel).use { it.readBytes() })
-        kwSession = env.createSession(context.assets.open(keywordModel).use { it.readBytes() })
-        Log.i(TAG, "Loaded models. mel in=${melSession.inputInfo}, emb in=${embSession.inputInfo}, kw in=${kwSession.inputInfo}")
+        kwSession = env.createSession(context.assets.open(heyJarvisModel).use { it.readBytes() })
+
+        // Gracefully load single-word "jarvis.onnx" classifier if present in assets
+        jarvisSession = runCatching {
+            env.createSession(context.assets.open(jarvisModel).use { it.readBytes() })
+        }.onSuccess {
+            Log.i(TAG, "Successfully loaded dual classifier model 'jarvis.onnx'")
+        }.onFailure {
+            Log.w(TAG, "Optional 'jarvis.onnx' model not loaded (${it.message}); running single classifier mode")
+        }.getOrNull()
+
+        Log.i(TAG, "Loaded openWakeWord sessions. mel in=${melSession.inputInfo}, emb in=${embSession.inputInfo}, kw in=${kwSession.inputInfo}")
     }
 
     override fun startListening(audioPipeline: AudioPipeline, listener: WakeWordDetector.Listener) {
@@ -94,13 +114,13 @@ class OpenWakeWordDetector(
                         // Automatic Gain Normalization for quiet phone microphones
                         normalizeGain(pending)
 
-                        val score = processChunk() ?: continue
-                        onScore?.invoke(score)
+                        val result = processChunk() ?: continue
+                        onScore?.invoke(result.maxScore)
                         val now = chunk.timestampMs          // aligns with ring buffer timestamp
-                        if (score >= threshold && now - lastTriggerMs > COOLDOWN_MS) {
+                        if (result.isTriggered && now - lastTriggerMs > COOLDOWN_MS) {
                             lastTriggerMs = now
                             embeddings.clear()               // avoid double trigger for same utterance
-                            Log.i(TAG, "Hey Jarvis detected score=$score at $now")
+                            Log.i(TAG, "WAKE source=OWW model=${result.winningModel} score=${result.maxScore} threshold=${result.appliedThreshold} at $now")
                             listener.onWakeWordDetected(
                                 detectedTimestampMs = now,
                                 keywordStartTimestampMs = (now - 1500L).coerceAtLeast(0L)
@@ -127,8 +147,8 @@ class OpenWakeWordDetector(
         }
     }
 
-    /** Returns classifier score 0..1, or null if warm-up data is insufficient (~1.3s init). */
-    private fun processChunk(): Float? {
+    /** Returns WakeResult with max classifier score, or null if warm-up data is insufficient. */
+    private fun processChunk(): WakeResult? {
         // Shift audio window: keep last 480 samples as context, append 1280 new samples
         System.arraycopy(history, CHUNK, history, 0, MEL_CONTEXT)
         System.arraycopy(pending, 0, history, MEL_CONTEXT, CHUNK)
@@ -137,7 +157,7 @@ class OpenWakeWordDetector(
         val mel = run(melSession, history, longArrayOf(1, history.size.toLong()))
         val nFrames = mel.size / MEL_BINS
         if (!loggedShapes) {
-            Log.i(TAG, "mel output frames per chunk = $nFrames (mong đợi khoảng 8)")
+            Log.i(TAG, "mel output frames per chunk = $nFrames (expected ~8)")
             loggedShapes = true
         }
         for (f in 0 until nFrames) {
@@ -154,10 +174,34 @@ class OpenWakeWordDetector(
         while (embeddings.size > EMB_WINDOW) embeddings.removeFirst()
         if (embeddings.size < EMB_WINDOW) return null
 
-        // 3. "hey jarvis" classifier, shape [1, 16, 96]
+        // 3. Classifiers: hey_jarvis.onnx + jarvis.onnx (shape [1, 16, 96])
         val kwInput = FloatArray(EMB_WINDOW * EMB_DIM)
         embeddings.forEachIndexed { i, e -> System.arraycopy(e, 0, kwInput, i * EMB_DIM, EMB_DIM) }
-        return run(kwSession, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
+
+        val scoreHey = run(kwSession, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
+        val scoreJarvis = jarvisSession?.let { session ->
+            run(session, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
+        } ?: 0f
+
+        val heyTriggered = scoreHey >= threshold
+        val jarvisTriggered = scoreJarvis >= thresholdJarvis
+
+        val isTriggered = heyTriggered || jarvisTriggered
+        val winningModel = when {
+            jarvisTriggered -> "jarvis"
+            heyTriggered -> "hey_jarvis"
+            scoreJarvis > scoreHey -> "jarvis"
+            else -> "hey_jarvis"
+        }
+        val maxScore = max(scoreHey, scoreJarvis)
+        val appliedThreshold = if (winningModel == "jarvis") thresholdJarvis else threshold
+
+        return WakeResult(
+            maxScore = maxScore,
+            winningModel = winningModel,
+            isTriggered = isTriggered,
+            appliedThreshold = appliedThreshold
+        )
     }
 
     private fun run(session: OrtSession, data: FloatArray, shape: LongArray): FloatArray {
@@ -185,7 +229,12 @@ class OpenWakeWordDetector(
     override fun release() {
         stopListening()
         scope.cancel()
-        runCatching { melSession.close(); embSession.close(); kwSession.close() }
+        runCatching {
+            melSession.close()
+            embSession.close()
+            kwSession.close()
+            jarvisSession?.close()
+        }
     }
 
     override fun isListening(): Boolean = isRunning
