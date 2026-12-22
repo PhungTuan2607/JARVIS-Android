@@ -53,9 +53,9 @@ class AuthAndMicLifecycleTest {
         val highBaseVerifier = ONNXSpeakerVerifier(context = null, ownerThresholdScore = 0.93f)
         assertEquals(0.95f, highBaseVerifier.computeAdaptiveThreshold(500.0), 0.0001f)
 
-        // Clamp lower bound at 0.80
-        val lowBaseVerifier = ONNXSpeakerVerifier(context = null, ownerThresholdScore = 0.81f)
-        assertEquals(0.80f, lowBaseVerifier.computeAdaptiveThreshold(50.0), 0.0001f)
+        // Clamp lower bound at 0.70
+        val lowBaseVerifier = ONNXSpeakerVerifier(context = null, ownerThresholdScore = 0.71f)
+        assertEquals(0.70f, lowBaseVerifier.computeAdaptiveThreshold(50.0), 0.0001f)
     }
 
     @Test

@@ -20,6 +20,11 @@ class PersonaAndChunkingTest {
         assertEquals("Thưa ngài", VoicePersona.resolveCapitalizedAddress(1))
         assertEquals("Thưa cô chủ", VoicePersona.resolveCapitalizedAddress(2))
         assertEquals("Thưa quý khách", VoicePersona.resolveCapitalizedAddress(null))
+
+        // Custom name "Anh" test
+        assertEquals("Anh", VoicePersona.resolveOwnerTitle(1, "Anh"))
+        assertEquals("thưa Anh", VoicePersona.resolveAddress(1, "Anh"))
+        assertEquals("Thưa Anh", VoicePersona.resolveCapitalizedAddress(1, "Anh"))
     }
 
     @Test

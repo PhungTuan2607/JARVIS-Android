@@ -34,7 +34,7 @@ class ONNXSpeakerVerifier(
     companion object {
         private const val TAG = "ONNXSpeakerVerifier"
         const val DEFAULT_OWNER_THRESHOLD = 0.85f
-        const val MIN_ADAPTIVE_THRESHOLD = 0.80f
+        const val MIN_ADAPTIVE_THRESHOLD = 0.70f
         const val MAX_ADAPTIVE_THRESHOLD = 0.95f
         const val HIGH_NOISE_FLOOR_RMS = 400.0
         const val LOW_NOISE_FLOOR_RMS = 120.0
@@ -83,11 +83,11 @@ class ONNXSpeakerVerifier(
         calculateCosineSimilarity(currentEmbedding, ownerEmbedding)
     }
 
-    fun computeAdaptiveThreshold(noiseFloorRms: Double): Float {
+    fun computeAdaptiveThreshold(noiseFloorRms: Double, baseThreshold: Float = ownerThresholdScore): Float {
         val adjusted = when {
-            noiseFloorRms >= HIGH_NOISE_FLOOR_RMS -> ownerThresholdScore + NOISE_THRESHOLD_DELTA
-            noiseFloorRms <= LOW_NOISE_FLOOR_RMS -> ownerThresholdScore - NOISE_THRESHOLD_DELTA
-            else -> ownerThresholdScore
+            noiseFloorRms >= HIGH_NOISE_FLOOR_RMS -> baseThreshold + NOISE_THRESHOLD_DELTA
+            noiseFloorRms <= LOW_NOISE_FLOOR_RMS -> baseThreshold - NOISE_THRESHOLD_DELTA
+            else -> baseThreshold
         }
         return adjusted.coerceIn(MIN_ADAPTIVE_THRESHOLD, MAX_ADAPTIVE_THRESHOLD)
     }
@@ -98,7 +98,7 @@ class ONNXSpeakerVerifier(
     ): VerificationResult = withContext(Dispatchers.IO) {
         val totalBytes = pcmChunks.sumOf { it.size }
         val noiseFloorRms = noiseFloorProvider?.invoke() ?: 0.0
-        val effectiveThreshold = computeAdaptiveThreshold(noiseFloorRms)
+        val defaultAdaptiveThreshold = computeAdaptiveThreshold(noiseFloorRms, ownerThresholdScore)
 
         // 1. Audio too short check (< 1s)
         if (totalBytes < MIN_PCM_BYTES_FOR_VERIFY) {
@@ -108,7 +108,7 @@ class ONNXSpeakerVerifier(
                 name = null,
                 score = 0f,
                 matchedTemplateId = null,
-                appliedThreshold = effectiveThreshold,
+                appliedThreshold = defaultAdaptiveThreshold,
                 noiseFloorRms = noiseFloorRms,
                 decision = VerificationDecision.PUBLIC_ONLY,
                 isTooShort = true
@@ -160,14 +160,14 @@ class ONNXSpeakerVerifier(
             if (templates.isEmpty()) {
                 Log.w(
                     TAG,
-                    "VERIFY backend=$backendName score=0.0 threshold=$effectiveThreshold noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY (No registered owner templates)"
+                    "VERIFY backend=$backendName score=0.0 threshold=$defaultAdaptiveThreshold base=$ownerThresholdScore noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY (No registered owner templates)"
                 )
                 return@withTimeoutOrNull VerificationResult(
                     ownerId = null,
                     name = null,
                     score = 0.0f,
                     matchedTemplateId = null,
-                    appliedThreshold = effectiveThreshold,
+                    appliedThreshold = defaultAdaptiveThreshold,
                     noiseFloorRms = noiseFloorRms,
                     decision = VerificationDecision.PUBLIC_ONLY
                 )
@@ -190,12 +190,14 @@ class ONNXSpeakerVerifier(
                 }
             }
 
+            val baseThreshold = bestTemplate?.thresholdOverride ?: ownerThresholdScore
+            val effectiveThreshold = computeAdaptiveThreshold(noiseFloorRms, baseThreshold)
             val isMatch = bestScore >= effectiveThreshold && bestTemplate != null
 
             if (isMatch && bestTemplate != null) {
                 Log.i(
                     TAG,
-                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold noiseFloor=$noiseFloorRms decision=OWNER owner=${bestTemplate.name} (id=${bestTemplate.id})"
+                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=OWNER owner=${bestTemplate.name} (id=${bestTemplate.id})"
                 )
                 VerificationResult(
                     ownerId = bestTemplate.id,
@@ -209,7 +211,7 @@ class ONNXSpeakerVerifier(
             } else {
                 Log.i(
                     TAG,
-                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY"
+                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY"
                 )
                 VerificationResult(
                     ownerId = null,
@@ -228,7 +230,7 @@ class ONNXSpeakerVerifier(
             name = null,
             score = 0f,
             matchedTemplateId = null,
-            appliedThreshold = effectiveThreshold,
+            appliedThreshold = defaultAdaptiveThreshold,
             noiseFloorRms = noiseFloorRms,
             decision = VerificationDecision.PUBLIC_ONLY,
             isTimedOut = true

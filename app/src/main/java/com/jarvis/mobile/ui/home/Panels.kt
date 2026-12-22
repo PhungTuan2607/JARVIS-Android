@@ -443,7 +443,12 @@ internal fun VoicePanel(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                if (owner.isEnrolled) "Trạng thái: Đã đăng ký" else "Trạng thái: Chưa đăng ký",
+                                if (owner.isEnrolled) {
+                                    val threshStr = owner.threshold?.let { String.format(Locale.US, "%.2f", it) } ?: "0.85"
+                                    "Trạng thái: Đã đăng ký (Threshold: $threshStr)"
+                                } else {
+                                    "Trạng thái: Chưa đăng ký"
+                                },
                                 color = if (owner.isEnrolled) JC.Green else JC.TextDim,
                                 fontSize = 12.sp
                             )
@@ -457,7 +462,7 @@ internal fun VoicePanel(
                                     showEnrollmentDialog = true
                                 }
                             ) {
-                                Text(if (owner.isEnrolled) "Ghi lại" else "Ghi mẫu", color = JC.Blue, fontSize = 12.sp)
+                                Text(if (owner.isEnrolled) "Calibrate lại" else "Ghi mẫu", color = JC.Blue, fontSize = 12.sp)
                             }
                             if (owner.isEnrolled) {
                                 TextButton(

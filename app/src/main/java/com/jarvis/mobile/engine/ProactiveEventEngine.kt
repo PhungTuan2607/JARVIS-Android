@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.jarvis.mobile.core.di.AppContainer
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.LogEntity
 import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
 import com.jarvis.mobile.domain.brain.Brain
@@ -178,7 +179,8 @@ class ProactiveEventEngine(
                     channel = "background"
                 )
 
-                val addr = VoicePersona.resolveCapitalizedAddress(1)
+                val owner1Name = getOwnerName(1)
+                val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
                 val fallbackText = when (eventType) {
                     "BATTERY_LOW" -> "$addr, dung lượng pin đang ở mức $value%, ngài nên cắm sạc."
                     "BATTERY_CRITICAL" -> "$addr, dung lượng pin sắp cạn chỉ còn $value%, ngài cần cắm sạc ngay lập tức."
@@ -344,7 +346,8 @@ class ProactiveEventEngine(
                     else -> packageName
                 }
 
-                val addr = VoicePersona.resolveCapitalizedAddress(1)
+                val owner1Name = getOwnerName(1)
+                val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
                 val speakText = when (category) {
                     NotificationCategory.TRANSACTION_IN -> "$addr, tài khoản vừa nhận được một khoản tiền."
                     NotificationCategory.TRANSACTION_OUT -> "$addr, tài khoản vừa bị trừ tiền."
@@ -387,5 +390,11 @@ class ProactiveEventEngine(
         } else {
             false
         }
+    }
+
+    private suspend fun getOwnerName(ownerId: Int = 1): String? = withContext(ioDispatcher) {
+        runCatching {
+            SpeakersDatabase.getInstance(context).ownerTemplateDao().getTemplateById(ownerId)?.name
+        }.getOrNull()
     }
 }

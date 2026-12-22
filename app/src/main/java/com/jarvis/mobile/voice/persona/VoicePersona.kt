@@ -8,36 +8,35 @@ object VoicePersona {
 
     /**
      * Resolves owner/user title based on ownerId or custom speaker name:
-     * - null -> "quý khách" (Guest / Unverified User)
-     * - 1 -> "ngài" (Owner 1)
-     * - 2 -> "cô chủ" (Owner 2)
-     * - default -> "chủ nhân"
+     * - name present and not blank -> name
+     * - ownerId 1 -> "ngài" (Owner 1)
+     * - ownerId 2 -> "cô chủ" (Owner 2)
+     * - null / other -> "quý khách" (Guest / Unverified User)
      */
-    fun resolveOwnerTitle(ownerId: Int?, speakerName: String? = null): String {
-        if (!speakerName.isNullOrBlank() && speakerName != "Người lạ" && !speakerName.startsWith("Chủ nhân (id=")) {
-            return speakerName
+    fun resolveOwnerTitle(ownerId: Int?, name: String? = null): String {
+        if (!name.isNullOrBlank()) {
+            return name
         }
         return when (ownerId) {
-            null -> "quý khách"
             1 -> "ngài"
             2 -> "cô chủ"
-            else -> "chủ nhân"
+            else -> "quý khách"
         }
     }
 
     /**
-     * Resolves full address prefix (e.g., "thưa ngài", "thưa cô chủ", "thưa quý khách").
+     * Resolves full address prefix (e.g., "thưa ngài", "thưa cô chủ", "thưa quý khách", "thưa Anh").
      */
-    fun resolveAddress(ownerId: Int?, speakerName: String? = null): String {
-        val title = resolveOwnerTitle(ownerId, speakerName)
+    fun resolveAddress(ownerId: Int?, name: String? = null): String {
+        val title = resolveOwnerTitle(ownerId, name)
         return if (title == "quý khách") "thưa quý khách" else "thưa $title"
     }
 
     /**
-     * Resolves capitalized full address prefix (e.g., "Thưa ngài", "Thưa cô chủ", "Thưa quý khách").
+     * Resolves capitalized full address prefix (e.g., "Thưa ngài", "Thưa cô chủ", "Thưa quý khách", "Thưa Anh").
      */
-    fun resolveCapitalizedAddress(ownerId: Int?, speakerName: String? = null): String {
-        val addr = resolveAddress(ownerId, speakerName)
+    fun resolveCapitalizedAddress(ownerId: Int?, name: String? = null): String {
+        val addr = resolveAddress(ownerId, name)
         return addr.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
 }

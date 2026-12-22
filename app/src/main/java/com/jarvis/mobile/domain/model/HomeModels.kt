@@ -18,7 +18,8 @@ import org.json.JSONObject
 data class OwnerUiModel(
     val id: Int,
     val name: String,
-    val isEnrolled: Boolean
+    val isEnrolled: Boolean,
+    val threshold: Float? = null
 )
 
 /** Một đoạn chat (session) trong Nhật ký. */

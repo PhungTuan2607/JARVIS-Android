@@ -511,13 +511,16 @@ class LocalBrain(
                     throw e
                 } catch (e: LocalUnhealthyException) {
                     Log.w(TAG, "Local fallback blocked due to device health: ${e.message}")
+                    val askingOwnerId = input.ownerId ?: 1
+                    val ownerName = runCatching { toolExecutor.getOwnerTemplates().firstOrNull { it.id == askingOwnerId }?.name }.getOrNull()
+                    val addr = VoicePersona.resolveCapitalizedAddress(askingOwnerId, ownerName)
                     val text = if (input.source == "PROACTIVE" || input.channel == "background") {
                         if (question.contains("Mất kết nối") || question.contains("mạng")) {
-                            "Thưa ngài, thiết bị đã mất kết nối mạng."
+                            "$addr, thiết bị đã mất kết nối mạng."
                         } else if (question.contains("Pin") || question.contains("pin")) {
-                            "Thưa ngài, dung lượng pin đang ở mức thấp, ngài nên cắm sạc."
+                            "$addr, dung lượng pin đang ở mức thấp, ngài nên cắm sạc."
                         } else {
-                            "Thưa ngài, hệ thống vừa ghi nhận sự kiện mới."
+                            "$addr, hệ thống vừa ghi nhận sự kiện mới."
                         }
                     } else {
                         "Thiết bị đang quá nhiệt hoặc pin yếu, tôi không thể chạy bộ não cục bộ lúc này."
@@ -529,13 +532,16 @@ class LocalBrain(
                     )
                 } catch (e: Exception) {
                     Log.w(TAG, "ModelRouter failed (${e.javaClass.simpleName}: ${e.message})")
+                    val askingOwnerId = input.ownerId ?: 1
+                    val ownerName = runCatching { toolExecutor.getOwnerTemplates().firstOrNull { it.id == askingOwnerId }?.name }.getOrNull()
+                    val addr = VoicePersona.resolveCapitalizedAddress(askingOwnerId, ownerName)
                     val text = if (input.source == "PROACTIVE" || input.channel == "background") {
                         if (question.contains("Mất kết nối") || question.contains("mạng")) {
-                            "Thưa ngài, thiết bị đã mất kết nối mạng."
+                            "$addr, thiết bị đã mất kết nối mạng."
                         } else if (question.contains("Pin") || question.contains("pin")) {
-                            "Thưa ngài, dung lượng pin đang ở mức thấp, ngài nên cắm sạc."
+                            "$addr, dung lượng pin đang ở mức thấp, ngài nên cắm sạc."
                         } else {
-                            "Thưa ngài, hệ thống vừa ghi nhận sự kiện mới."
+                            "$addr, hệ thống vừa ghi nhận sự kiện mới."
                         }
                     } else if (!networkMonitor.isOnline()) {
                         "Không thể kết nối, vui lòng thử lại."

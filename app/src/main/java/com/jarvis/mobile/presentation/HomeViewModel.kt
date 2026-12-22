@@ -1167,11 +1167,11 @@ class HomeViewModel @JvmOverloads constructor(
                 }
                 val list = mutableListOf<OwnerUiModel>()
                 val t1 = templates.find { it.id == 1 }
-                list.add(OwnerUiModel(id = 1, name = t1?.name ?: "Chủ nhân 1", isEnrolled = t1 != null))
+                list.add(OwnerUiModel(id = 1, name = t1?.name ?: "Chủ nhân 1", isEnrolled = t1 != null, threshold = t1?.thresholdOverride))
 
                 val t2 = templates.find { it.id == 2 }
                 if (t2 != null || list.any { it.isEnrolled }) {
-                    list.add(OwnerUiModel(id = 2, name = t2?.name ?: "Chủ nhân 2", isEnrolled = t2 != null))
+                    list.add(OwnerUiModel(id = 2, name = t2?.name ?: "Chủ nhân 2", isEnrolled = t2 != null, threshold = t2?.thresholdOverride))
                 }
 
                 _ownerList.value = list

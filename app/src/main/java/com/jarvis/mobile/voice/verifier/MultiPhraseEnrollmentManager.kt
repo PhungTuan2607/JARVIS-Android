@@ -15,7 +15,7 @@ import kotlin.math.sqrt
 /**
  * Multi-Phrase Voice Enrollment Manager.
  * Collects distinct PCM audio phrases, computes the L2-normalized mean embedding vector,
- * and saves encrypted owner template to speakers.db (max 2 owners).
+ * auto-calibrates the threshold baseline, and saves encrypted owner template to speakers.db (max 2 owners).
  */
 class MultiPhraseEnrollmentManager(
     private val verifier: ONNXSpeakerVerifier,
@@ -78,17 +78,32 @@ class MultiPhraseEnrollmentManager(
         if (phraseEmbeddings.isEmpty()) return@withContext false
 
         val meanEmbedding = computeMeanEmbedding(phraseEmbeddings)
+
+        // Compute score distribution: cosine similarity of each sample against cluster center
+        val sampleScores = phraseEmbeddings.map { emb ->
+            verifier.calculateCosineSimilarity(emb, meanEmbedding)
+        }
+        val minSampleScore = sampleScores.minOrNull() ?: 1.0f
+        val baselineThreshold = (minSampleScore - 0.10f).coerceIn(0.75f, 0.90f)
+
+        Log.i(
+            "EnrollmentManager",
+            "Auto-calibrated threshold for ownerId=$ownerId: min sample score=$minSampleScore -> baselineThreshold=$baselineThreshold"
+        )
+
         val embeddingBytes = verifier.floatArrayToBytes(meanEmbedding)
         val encryptedBytes = cipher.encrypt(embeddingBytes)
 
         try {
             speakersDb.withTransaction {
-                // Save to owner_templates
+                // Save to owner_templates with thresholdOverride
                 speakersDb.ownerTemplateDao().insertTemplate(
                     OwnerTemplateEntity(
                         id = ownerId,
                         name = speakerName,
-                        embedding = encryptedBytes
+                        embedding = encryptedBytes,
+                        createdAt = System.currentTimeMillis(),
+                        thresholdOverride = baselineThreshold
                     )
                 )
 
@@ -104,7 +119,7 @@ class MultiPhraseEnrollmentManager(
                     )
                 }
             }
-            Log.i("EnrollmentManager", "Owner template saved for id=$ownerId name=$speakerName")
+            Log.i("EnrollmentManager", "Owner template saved for id=$ownerId name=$speakerName threshold=$baselineThreshold")
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.e("EnrollmentManager", "Failed to save owner speaker profile for ownerId=$ownerId", e)

@@ -137,4 +137,42 @@ class EcapaAndMultiOwnerTest {
         )
         assertFalse(requiresReverify30s)
     }
+
+    @Test
+    fun testAutoCalibratedThresholdCalculation() {
+        val minScore = 0.88f
+        val calculatedBaseline = (minScore - 0.10f).coerceIn(0.75f, 0.90f)
+        assertEquals(0.78f, calculatedBaseline, 0.001f)
+
+        val lowMinScore = 0.70f
+        val clampedBaseline = (lowMinScore - 0.10f).coerceIn(0.75f, 0.90f)
+        assertEquals(0.75f, clampedBaseline, 0.001f)
+    }
+
+    @Test
+    fun testAdaptiveThresholdWithBaseOverride() {
+        val verifier = ONNXSpeakerVerifier(context = null)
+        val baseOverride = 0.78f
+
+        // Normal noise floor -> returns baseOverride
+        val normalThreshold = verifier.computeAdaptiveThreshold(
+            noiseFloorRms = 200.0,
+            baseThreshold = baseOverride
+        )
+        assertEquals(0.78f, normalThreshold, 0.001f)
+
+        // High noise floor -> base + 0.05 = 0.83
+        val highNoiseThreshold = verifier.computeAdaptiveThreshold(
+            noiseFloorRms = ONNXSpeakerVerifier.HIGH_NOISE_FLOOR_RMS,
+            baseThreshold = baseOverride
+        )
+        assertEquals(0.83f, highNoiseThreshold, 0.001f)
+
+        // Low noise floor -> base - 0.05 = 0.73
+        val lowNoiseThreshold = verifier.computeAdaptiveThreshold(
+            noiseFloorRms = ONNXSpeakerVerifier.LOW_NOISE_FLOOR_RMS,
+            baseThreshold = baseOverride
+        )
+        assertEquals(0.73f, lowNoiseThreshold, 0.001f)
+    }
 }

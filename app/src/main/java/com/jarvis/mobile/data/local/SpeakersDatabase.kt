@@ -20,7 +20,7 @@ import net.sqlcipher.database.SupportFactory
  */
 @Database(
     entities = [SpeakerEntity::class, OwnerTemplateEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SpeakersDatabase : RoomDatabase() {
@@ -39,6 +39,14 @@ abstract class SpeakersDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "INSERT OR REPLACE INTO `owner_templates` (`id`, `name`, `embedding`, `createdAt`) SELECT 1, name, embeddingBlob, createdAt FROM `speakers` WHERE isOwner = 1 LIMIT 1"
+                )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `owner_templates` ADD COLUMN `thresholdOverride` REAL DEFAULT NULL"
                 )
             }
         }
@@ -83,7 +91,7 @@ abstract class SpeakersDatabase : RoomDatabase() {
                 "speakers.db"
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
 
             // Verify writable DB access immediately

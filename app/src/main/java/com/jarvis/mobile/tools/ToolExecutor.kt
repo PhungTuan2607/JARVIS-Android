@@ -523,6 +523,7 @@ class ToolExecutor(
                 ?: args.optString("name", args.optString("title", "")).trim()
             val timeArg = parsedGraphForPrompt?.triggerValue?.ifBlank { null }
                 ?: args.optString("time", args.optString("triggerTime", "08:00")).trim()
+            val owner1Name = getOwnerTemplates().firstOrNull { it.id == 1 }?.name
             val promptMsg = when (name) {
                 "forget_memory" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa mục ghi nhớ '$keyArg' không?"
                 "delete_todo" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa việc cần làm '${args.optString("title")}' không?"
@@ -532,8 +533,8 @@ class ToolExecutor(
                 "delete_calendar_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn hủy sự kiện '${args.optString("title")}' không?"
                 "delete_note" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa ghi chú '${args.optString("title").ifBlank { "#${args.optLong("note_id", -1L)}" }}' không?"
                 "update_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn cập nhật sự kiện lịch #${args.optLong("event_id", -1L)} không?"
-                "create_automation", "create_workflow", "create_workflow_graph" -> "${VoicePersona.resolveCapitalizedAddress(1)}, ngài có chắc muốn tạo tự động hóa '$nameArg' vào lúc $timeArg không?"
-                "delete_automation", "delete_workflow" -> "${VoicePersona.resolveCapitalizedAddress(1)}, ngài có chắc muốn xóa tự động hóa '$nameArg' không?"
+                "create_automation", "create_workflow", "create_workflow_graph" -> "${VoicePersona.resolveCapitalizedAddress(1, owner1Name)}, ngài có chắc muốn tạo tự động hóa '$nameArg' vào lúc $timeArg không?"
+                "delete_automation", "delete_workflow" -> "${VoicePersona.resolveCapitalizedAddress(1, owner1Name)}, ngài có chắc muốn xóa tự động hóa '$nameArg' không?"
                 else -> "Thao tác '$name' yêu cầu phê duyệt từ chủ nhân."
             }
 
