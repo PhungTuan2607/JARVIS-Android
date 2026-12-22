@@ -17,6 +17,9 @@ interface SettingsRepository {
     val alwaysOnBackgroundFlow: Flow<Boolean>
     val hapticFeedbackEnabledFlow: Flow<Boolean>
     val soundFeedbackEnabledFlow: Flow<Boolean>
+    val languageFlow: Flow<String>
+    suspend fun getLanguage(): String
+    suspend fun saveLanguage(lang: String)
     suspend fun isWakeEnabled(): Boolean
     suspend fun saveWakeEnabled(enabled: Boolean)
     suspend fun isUserMuted(): Boolean

@@ -38,6 +38,7 @@ import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.SpeakersDatabase
+import com.jarvis.mobile.data.local.entity.OwnerConversationEntity
 import com.jarvis.mobile.data.local.entity.OwnerMemoryEntity
 import com.jarvis.mobile.data.local.entity.OwnerPreferenceEntity
 import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
@@ -188,6 +189,25 @@ class ToolExecutor(
 
     suspend fun saveOwnerMemory(ownerId: Int, content: String) = withContext(ioDispatcher) {
         db?.ownerMemoryDao()?.insertMemory(OwnerMemoryEntity(ownerId = ownerId, content = content))
+    }
+
+    suspend fun saveOwnerConversation(ownerId: Int, role: String, content: String) = withContext(ioDispatcher) {
+        val database = db ?: context?.let { JarvisDatabase.getInstance(it) }
+        database?.ownerConversationDao()?.insertConversation(
+            OwnerConversationEntity(ownerId = ownerId, role = role, content = content)
+        )
+        database?.ownerConversationDao()?.trimExcessOwnerHistory(ownerId, 200)
+    }
+
+    suspend fun getRecentOwnerConversation(ownerId: Int, minTimestampMs: Long): List<OwnerConversationEntity> = withContext(ioDispatcher) {
+        val database = db ?: context?.let { JarvisDatabase.getInstance(it) }
+        database?.ownerConversationDao()?.getRecentHistory(ownerId, minTimestampMs, 200).orEmpty()
+    }
+
+    suspend fun purgeOldOwnerConversations() = withContext(ioDispatcher) {
+        val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 3600 * 1000L
+        val database = db ?: context?.let { JarvisDatabase.getInstance(it) }
+        database?.ownerConversationDao()?.deleteOldHistory(sevenDaysAgo)
     }
 
     suspend fun getOwnerTemplates(): List<OwnerTemplateEntity> = withContext(ioDispatcher) {

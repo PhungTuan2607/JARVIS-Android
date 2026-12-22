@@ -317,6 +317,20 @@ class LocalBrain(
         return sb.toString()
     }
 
+    private suspend fun getOwnerConversationHistoryBlock(ownerId: Int): String {
+        val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 3600 * 1000L
+        val history = toolExecutor.getRecentOwnerConversation(ownerId, sevenDaysAgo)
+        if (history.isEmpty()) return ""
+
+        val sb = StringBuilder("\n\n[LỊCH SỬ TRÒ CHUYỆN 7 NGÀY GẦN NHẤT CỦA OWNER $ownerId]:\n")
+        history.takeLast(20).forEach { entry ->
+            val sender = if (entry.role == "user") "Chủ nhân" else "JARVIS"
+            sb.append("- $sender: ${entry.content}\n")
+        }
+        sb.append("[HẾT LỊCH SỬ TRÒ CHUYỆN]\n")
+        return sb.toString()
+    }
+
     private suspend fun getVocabularyPromptBlock(): String {
         val vocabList = toolExecutor.getVocabularyList().take(15)
         if (vocabList.isEmpty()) return ""
@@ -484,8 +498,9 @@ class LocalBrain(
             val timeBlock = getCurrentTimePromptBlock()
             val memoryBlock = getMemoryPromptBlock(question)
             val multiOwnerBlock = getMultiOwnerPromptBlock(input.ownerId)
+            val convHistoryBlock = getOwnerConversationHistoryBlock(input.ownerId ?: 1)
             val vocabBlock = getVocabularyPromptBlock()
-            val baseSystemInstruction = SYSTEM_PROMPT + timeBlock + memoryBlock + multiOwnerBlock + vocabBlock
+            val baseSystemInstruction = SYSTEM_PROMPT + timeBlock + memoryBlock + multiOwnerBlock + convHistoryBlock + vocabBlock
             var effectiveSystemInstruction = baseSystemInstruction
 
             val executedTools = mutableListOf<String>()

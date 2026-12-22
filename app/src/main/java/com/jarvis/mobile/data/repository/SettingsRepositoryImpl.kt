@@ -50,6 +50,7 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val IS_USER_MUTED = booleanPreferencesKey("is_user_muted")
         private val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
         private val SOUND_FEEDBACK_ENABLED = booleanPreferencesKey("sound_feedback_enabled")
+        private val APP_LANGUAGE = stringPreferencesKey("app_language")
         private val KWS_THRESHOLD = floatPreferencesKey("kws_threshold")
         private val CLAP_ENABLED = booleanPreferencesKey("clap_enabled")
 
@@ -108,6 +109,18 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
 
     override val soundFeedbackEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[SOUND_FEEDBACK_ENABLED] ?: false
+    }
+
+    override val languageFlow: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[APP_LANGUAGE] ?: "vi"
+    }
+
+    override suspend fun getLanguage(): String = languageFlow.first()
+
+    override suspend fun saveLanguage(lang: String) {
+        context.dataStore.edit { prefs ->
+            prefs[APP_LANGUAGE] = lang
+        }
     }
 
     override suspend fun isHapticFeedbackEnabled(): Boolean = hapticFeedbackEnabledFlow.first()

@@ -28,6 +28,19 @@ class PersonaAndChunkingTest {
     }
 
     @Test
+    fun testVoicePersonaEnglishResolution() {
+        assertEquals("Sir", VoicePersona.resolveOwnerTitle(1, lang = "en"))
+        assertEquals("Madam", VoicePersona.resolveOwnerTitle(2, lang = "en"))
+        assertEquals("Guest", VoicePersona.resolveOwnerTitle(null, lang = "en"))
+
+        assertEquals("Dear Sir", VoicePersona.resolveAddress(1, lang = "en"))
+        assertEquals("Dear Madam", VoicePersona.resolveAddress(2, lang = "en"))
+        assertEquals("Dear Guest", VoicePersona.resolveAddress(null, lang = "en"))
+
+        assertEquals("Dear John", VoicePersona.resolveCapitalizedAddress(1, name = "John", lang = "en"))
+    }
+
+    @Test
     fun testSentenceStreamerNoCommaSplit() {
         val sentences = mutableListOf<String>()
         val streamer = SentenceStreamer { sentence ->

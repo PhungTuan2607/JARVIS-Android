@@ -3,7 +3,9 @@ package com.jarvis.mobile.voice.verifier
 import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
+import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.SpeakersDatabase
+import com.jarvis.mobile.data.local.entity.OwnerPreferenceEntity
 import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.security.SpeakerCipher
@@ -14,8 +16,9 @@ import kotlin.math.sqrt
 
 /**
  * Multi-Phrase Voice Enrollment Manager.
- * Collects distinct PCM audio phrases, computes the L2-normalized mean embedding vector,
- * auto-calibrates the threshold baseline, and saves encrypted owner template to speakers.db (max 2 owners).
+ * Collects distinct PCM audio phrases (Q&A answers), computes the L2-normalized mean embedding vector,
+ * auto-calibrates the threshold baseline, saves encrypted owner template to speakers.db (max 2 owners),
+ * and persists personalization Q&A preferences to JarvisDatabase.
  */
 class MultiPhraseEnrollmentManager(
     private val verifier: ONNXSpeakerVerifier,
@@ -61,7 +64,8 @@ class MultiPhraseEnrollmentManager(
         speakersDb: SpeakersDatabase,
         phrasesPcmList: List<List<ByteArray>>,
         speakerName: String = "Chủ nhân 1",
-        ownerId: Int = 1
+        ownerId: Int = 1,
+        qaAnswers: List<String> = emptyList()
     ): Boolean = withContext(Dispatchers.IO) {
         if (phrasesPcmList.isEmpty() || ownerId !in 1..2) return@withContext false
 
@@ -120,6 +124,26 @@ class MultiPhraseEnrollmentManager(
                 }
             }
             Log.i("EnrollmentManager", "Owner template saved for id=$ownerId name=$speakerName threshold=$baselineThreshold")
+
+            // Save Q&A personalization preferences to owner_preferences
+            if (qaAnswers.isNotEmpty()) {
+                try {
+                    val jdb = JarvisDatabase.getInstance(context)
+                    qaAnswers.forEachIndexed { idx, answer ->
+                        if (answer.isNotBlank()) {
+                            jdb.ownerPreferencesDao().insertPreference(
+                                OwnerPreferenceEntity(
+                                    ownerId = ownerId,
+                                    key = "qa_${idx + 1}",
+                                    value = answer.trim()
+                                )
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("EnrollmentManager", "Could not save Q&A preferences: ${e.message}")
+                }
+            }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.e("EnrollmentManager", "Failed to save owner speaker profile for ownerId=$ownerId", e)
