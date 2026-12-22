@@ -44,6 +44,7 @@ import androidx.core.content.ContextCompat
 import androidx.media.session.MediaButtonReceiver
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.MainActivity
+import com.jarvis.mobile.overlay.WakeOverlayManager
 import com.jarvis.mobile.core.navigation.LauncherIntentFactory
 import com.jarvis.mobile.brain.LocalBrain
 import com.jarvis.mobile.domain.search.ResearchOrchestrator
@@ -514,6 +515,10 @@ class JarvisService : Service() {
     private var clapDetector: ClapDetector? = null
     private var sttEngine: SttEngine? = null
     private var tts: TextToSpeechEngine? = null
+    private var wakeOverlayManager: WakeOverlayManager? = null
+    private val pendingSentenceQueue = mutableListOf<String>()
+    @Volatile
+    private var isSentenceStreamingActive = false
     private var brain: Brain? = null
     private var toolExecutor: ToolExecutor? = null
     private var db: JarvisDatabase? = null
@@ -779,6 +784,11 @@ class JarvisService : Service() {
         userMutedSetting = initialMuted
         _wakeWordOn.value = wakeEnabledSetting && !userMutedSetting
 
+        wakeOverlayManager = WakeOverlayManager(this)
+        if (wakeEnabledSetting) {
+            wakeOverlayManager?.checkAndRequestPermission()
+        }
+
         val accessKey = try {
             val field = BuildConfig::class.java.getField("PORCUPINE_ACCESS_KEY")
             field.get(null) as? String
@@ -891,9 +901,17 @@ class JarvisService : Service() {
                 }
             }
 
+            override fun onSentenceStarted(sentence: String) {
+                if (!activeErrorSpeech && sentence.isNotBlank()) {
+                    updateState(JarvisState.Speaking(text = sentence))
+                }
+            }
+
             override fun onSpeechCompleted() {
                 Log.d(TAG, "TTS speech completed. Tail delay ($TTS_AUDIO_TAIL_DELAY_MS ms)")
                 Log.i(TAG, "TTS done: scoActive=${audioRouteManager?.isScoActive()}, route=${audioRouteManager?.currentState()}")
+                isSentenceStreamingActive = false
+                pendingSentenceQueue.clear()
                 activeErrorSpeech = false
                 _audioLevel.value = 0f
                 if (awaitingConfirmation) {
@@ -917,6 +935,8 @@ class JarvisService : Service() {
 
             override fun onError(message: String) {
                 Log.e(TAG, "TTS error: $message")
+                isSentenceStreamingActive = false
+                pendingSentenceQueue.clear()
                 activeErrorSpeech = false
                 awaitingConfirmation = false
                 isListeningForConfirmation = false
@@ -975,6 +995,7 @@ class JarvisService : Service() {
         Log.i(TAG, "setWakeWordEnabled: on=$on")
 
         if (on) {
+            wakeOverlayManager?.checkAndRequestPermission()
             if (isLiveModeEnabled) {
                 stopLiveSession()
             }
@@ -1154,6 +1175,11 @@ class JarvisService : Service() {
     private fun updateState(newState: JarvisState) {
         _state.value = newState
         updateNotificationContent(newState)
+        wakeOverlayManager?.updateState(
+            state = newState,
+            isVerifying = isVerifyingSpeaker,
+            isOwnerActive = isOwnerSessionAuthenticated()
+        )
     }
 
     /**
@@ -1342,12 +1368,14 @@ class JarvisService : Service() {
                 Log.i(TAG, "VERIFY skipped source=${wakeSource.name} decision=PUBLIC_ONLY")
             } else {
                 isVerifyingSpeaker = true
+                wakeOverlayManager?.updateState(_state.value, isVerifying = true, isOwnerActive = isOwnerSessionAuthenticated())
                 updateNotificationContent(JarvisState.Handoff)
                 val startTime = System.currentTimeMillis()
                 val preRollChunks = audioPipeline?.readPcmSince(keywordStartMs).orEmpty()
                 val result = verifier?.verifySpeaker(preRollChunks, detectedMs)
                 val verifyTimeMs = System.currentTimeMillis() - startTime
                 isVerifyingSpeaker = false
+                wakeOverlayManager?.updateState(_state.value, isVerifying = false, isOwnerActive = isOwnerSessionAuthenticated())
 
                 val verifyScore = result?.similarityScore ?: 0f
                 val threshold = result?.appliedThreshold ?: ONNXSpeakerVerifier.DEFAULT_OWNER_THRESHOLD
@@ -1656,6 +1684,14 @@ class JarvisService : Service() {
                     }
                 }
 
+                (currentBrain as? LocalBrain)?.onSentenceChunk = { sentence ->
+                    if (currentThinkingRequestId == requestId) {
+                        mainHandler.post {
+                            enqueueTtsSentence(sentence)
+                        }
+                    }
+                }
+
                 val reply = if (currentBrain != null) {
                     withTimeout(90_000L) {
                         withContext(Dispatchers.IO) {
@@ -1895,6 +1931,40 @@ class JarvisService : Service() {
         }
     }
 
+    private fun enqueueTtsSentence(sentence: String) {
+        if (sentence.isBlank()) return
+        val clean = AndroidTextToSpeech.stripMarkdown(sentence)
+        if (clean.isBlank()) return
+
+        pendingSentenceQueue.add(clean)
+        if (!isSentenceStreamingActive) {
+            startSentenceStreaming()
+        }
+    }
+
+    private fun startSentenceStreaming() {
+        if (pendingSentenceQueue.isEmpty()) return
+        isSentenceStreamingActive = true
+        val sentencesToSpeak = pendingSentenceQueue.toList()
+        pendingSentenceQueue.clear()
+
+        _isInteractingViaVoice.value = true
+        cancelTimeouts()
+        listeningSetupJob?.cancel()
+        bargeInJob?.cancel()
+        bargeInJob = null
+        _audioLevel.value = 0f
+        speakingStartedAt = System.currentTimeMillis()
+
+        audioFocusManager?.requestFocus()
+        audioRouteManager?.applyForState(AudioRouteState.SPEAKING)
+
+        val firstSentence = sentencesToSpeak.firstOrNull().orEmpty()
+        updateState(JarvisState.Speaking(text = firstSentence))
+
+        tts?.speakStreaming(sentencesToSpeak)
+    }
+
     private var speakingStartedAt = 0L
     private var isSpeakingProactive = false
     @Volatile
@@ -1905,6 +1975,10 @@ class JarvisService : Service() {
      * Đọc câu trả lời hoặc câu hỏi xin phép phê duyệt bằng tổng hợp giọng nói TTS.
      */
     private fun transitionToSpeaking(text: String, isProactive: Boolean = false) {
+        if (isSentenceStreamingActive) {
+            Log.i(TAG, "Sentence streaming TTS active, skipping duplicate full speak")
+            return
+        }
         _isInteractingViaVoice.value = true
         cancelTimeouts()
         listeningSetupJob?.cancel()
@@ -1912,6 +1986,7 @@ class JarvisService : Service() {
         bargeInJob = null
         _audioLevel.value = 0f
         speakingStartedAt = System.currentTimeMillis()
+        isSpeakingProactive = isProactive
         isSpeakingProactive = isProactive
 
         audioFocusManager?.requestFocus()
@@ -2408,6 +2483,8 @@ class JarvisService : Service() {
             Log.w(TAG, "Failed to unregister powerConnectionReceiver: ${e.message}")
         }
         Log.d(TAG, "JarvisService onDestroy")
+        wakeOverlayManager?.destroy()
+        wakeOverlayManager = null
         cancelOwnerNotificationRefresh()
         listeningSetupJob?.cancel()
         audioRouteManager?.applyForState(AudioRouteState.MUTED)

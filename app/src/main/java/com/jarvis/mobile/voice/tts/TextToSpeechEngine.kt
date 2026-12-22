@@ -6,6 +6,7 @@ interface TextToSpeechEngine {
     interface Listener {
         fun onInitialized(success: Boolean)
         fun onSpeechStarted()
+        fun onSentenceStarted(sentence: String) {}
         fun onSpeechCompleted()
         fun onError(message: String)
     }

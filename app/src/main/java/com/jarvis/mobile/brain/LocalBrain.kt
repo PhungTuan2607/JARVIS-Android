@@ -378,15 +378,24 @@ class LocalBrain(
     }
 
     var onStatusUpdate: ((String) -> Unit)? = null
+    var onSentenceChunk: ((String) -> Unit)? = null
 
     override suspend fun ask(input: UserInput): BrainReply {
         val askStartedAt = System.currentTimeMillis()
         Log.i(TAG, "ask start")
         runCatching { Log.d("BRAIN_DEBUG", "1. Bắt đầu gọi ask") }
         return try {
-            withTimeout(90_000L) {
+            val reply = withTimeout(90_000L) {
                 askInternal(input)
             }
+            if (!reply.isError && reply.text.isNotBlank() && onSentenceChunk != null) {
+                val streamer = SentenceStreamer { sentence ->
+                    onSentenceChunk?.invoke(sentence)
+                }
+                streamer.append(reply.text)
+                streamer.flush()
+            }
+            reply
         } catch (_: TimeoutCancellationException) {
             Log.w(TAG, "ask timeout after 90000ms")
             BrainReply("Quá trình nghiên cứu mất quá nhiều thời gian, vui lòng thử lại sau.", isError = true)
@@ -2547,5 +2556,38 @@ class LocalBrain(
         )
 
         return declarations
+    }
+}
+
+class SentenceStreamer(private val onSentence: (String) -> Unit) {
+    private val buffer = StringBuilder()
+
+    fun append(text: String) {
+        buffer.append(text)
+        process()
+    }
+
+    fun flush() {
+        val remaining = buffer.toString().trim()
+        if (remaining.isNotEmpty()) {
+            onSentence(remaining)
+            buffer.clear()
+        }
+    }
+
+    private fun process() {
+        val str = buffer.toString()
+        val regex = Regex("(?<=[.!?,\\n])")
+        val parts = str.split(regex)
+        if (parts.size > 1) {
+            for (i in 0 until parts.size - 1) {
+                val sentence = parts[i].trim()
+                if (sentence.isNotEmpty()) {
+                    onSentence(sentence)
+                }
+            }
+            buffer.clear()
+            buffer.append(parts.last())
+        }
     }
 }
