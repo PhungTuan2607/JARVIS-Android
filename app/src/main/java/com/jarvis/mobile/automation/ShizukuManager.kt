@@ -64,6 +64,7 @@ object ShizukuManager {
             Shizuku.addBinderReceivedListener(binderReceivedListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(permissionResultListener)
+            Log.i(TAG, "ShizukuManager initialized successfully")
         } catch (e: Exception) {
             Log.e(TAG, "Error registering Shizuku listeners: ${e.message}")
         }
@@ -72,8 +73,11 @@ object ShizukuManager {
 
     fun isRunning(): Boolean {
         return try {
-            Shizuku.pingBinder()
+            val ping = Shizuku.pingBinder()
+            Log.d(TAG, "isRunning (pingBinder): $ping")
+            ping
         } catch (e: Exception) {
+            Log.d(TAG, "isRunning (pingBinder) failed: ${e.message}")
             false
         }
     }
@@ -81,8 +85,11 @@ object ShizukuManager {
     fun hasPermission(): Boolean {
         if (!isRunning()) return false
         return try {
-            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+            val granted = Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+            Log.d(TAG, "hasPermission: $granted")
+            granted
         } catch (e: Exception) {
+            Log.d(TAG, "hasPermission failed: ${e.message}")
             false
         }
     }
@@ -93,9 +100,12 @@ object ShizukuManager {
         val pm = try { ctx.packageManager } catch (_: Exception) { null } ?: return false
         for (pkg in SHIZUKU_PACKAGES) {
             try {
-                pm.getPackageInfo(pkg, 0)
+                val info = pm.getPackageInfo(pkg, 0)
+                Log.d(TAG, "isInstalled found package: $pkg (vName=${info.versionName})")
                 return true
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.d(TAG, "isInstalled package $pkg check failed: ${e.message}")
+            }
         }
         return false
     }
@@ -103,30 +113,34 @@ object ShizukuManager {
     fun getStatus(context: Context? = null): ShizukuStatus {
         val ctx = context ?: appContext
         val running = isRunning()
-        if (running) {
-            return if (hasPermission()) {
-                ShizukuStatus.CONNECTED
-            } else {
-                ShizukuStatus.PERMISSION_DENIED
-            }
-        } else {
-            val installed = if (ctx != null) isInstalled(ctx) else false
-            return if (installed) {
-                ShizukuStatus.NOT_RUNNING
-            } else {
-                ShizukuStatus.NOT_INSTALLED
-            }
+        val perm = if (running) hasPermission() else false
+        val installed = if (ctx != null) isInstalled(ctx) else false
+
+        val status = when {
+            running && perm -> ShizukuStatus.CONNECTED
+            running && !perm -> ShizukuStatus.PERMISSION_DENIED
+            installed -> ShizukuStatus.NOT_RUNNING
+            else -> ShizukuStatus.NOT_INSTALLED
         }
+
+        Log.i(TAG, "getStatus: running=$running perm=$perm installed=$installed -> status=$status")
+        return status
     }
 
     fun updateStatus(context: Context? = null) {
         val ctx = context ?: appContext
-        _statusFlow.value = getStatus(ctx)
+        val newStatus = getStatus(ctx)
+        Log.i(TAG, "updateStatus -> $newStatus")
+        _statusFlow.value = newStatus
     }
 
     fun requestPermission(requestCode: Int = REQUEST_CODE_PERMISSION) {
-        if (!isRunning()) return
+        if (!isRunning()) {
+            Log.w(TAG, "requestPermission called while Shizuku is not running")
+            return
+        }
         try {
+            Log.i(TAG, "Requesting Shizuku permission with requestCode=$requestCode")
             Shizuku.requestPermission(requestCode)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to request Shizuku permission: ${e.message}")
@@ -140,12 +154,13 @@ object ShizukuManager {
                 val intent = pm.getLaunchIntentForPackage(pkg)
                 if (intent != null) {
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    Log.i(TAG, "Opening installed Shizuku app: $pkg")
                     context.startActivity(intent)
                     return
                 }
             }
         }
-        // Fallback: Open Play Store or Shizuku guide if app is NOT installed
+        Log.i(TAG, "Shizuku app not found locally. Opening Play Store / browser.")
         try {
             val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=moe.shizuku.privileged.api")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

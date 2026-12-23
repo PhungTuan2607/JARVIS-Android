@@ -148,7 +148,11 @@
             android:multiprocess="false"
             android:enabled="true"
             android:exported="true"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+            android:permission="moe.shizuku.manager.permission.API_V23" />
+
+        <meta-data
+            android:name="moe.shizuku.client.V3.support"
+            android:value="true" />
 
     </application>
 
