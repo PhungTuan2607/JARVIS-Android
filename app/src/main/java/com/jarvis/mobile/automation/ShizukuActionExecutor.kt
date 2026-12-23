@@ -31,7 +31,7 @@ object ShizukuActionExecutor {
         }
     }
 
-    private fun executeOpenApp(packageName: String, context: Context): ActionResult {
+    private suspend fun executeOpenApp(packageName: String, context: Context): ActionResult {
         return try {
             val pm = context.packageManager
             val intent = pm.getLaunchIntentForPackage(packageName)
@@ -54,7 +54,7 @@ object ShizukuActionExecutor {
         }
     }
 
-    private fun executeClickNode(
+    private suspend fun executeClickNode(
         index: Int,
         scanResult: ScanResult
     ): ActionResult {
@@ -73,7 +73,7 @@ object ShizukuActionExecutor {
         }
     }
 
-    private fun executeClickText(
+    private suspend fun executeClickText(
         text: String,
         scanResult: ScanResult
     ): ActionResult {
@@ -132,7 +132,7 @@ object ShizukuActionExecutor {
         }
     }
 
-    private fun executeScroll(
+    private suspend fun executeScroll(
         direction: ScrollDirection,
         scanResult: ScanResult
     ): ActionResult {
@@ -185,12 +185,12 @@ object ShizukuActionExecutor {
         }
     }
 
-    private fun executeSystemBack(): ActionResult {
+    private suspend fun executeSystemBack(): ActionResult {
         val res = ShizukuManager.execShell("input keyevent 4")
         return ActionResult(res.isSuccess, if (res.isSuccess) "Đã thực hiện Quay lại" else "Không thể Quay lại: ${res.error}")
     }
 
-    private fun executeSystemHome(): ActionResult {
+    private suspend fun executeSystemHome(): ActionResult {
         val res = ShizukuManager.execShell("input keyevent 3")
         return ActionResult(res.isSuccess, if (res.isSuccess) "Đã về Màn hình chính" else "Không thể về Màn hình chính: ${res.error}")
     }

@@ -12,8 +12,8 @@ object ShizukuUiTreeScanner {
     private const val MAX_NODES = 80
     private const val DUMP_CMD = "uiautomator dump /data/local/tmp/jarvis_ui.xml && cat /data/local/tmp/jarvis_ui.xml"
 
-    fun scan(): ScanResult {
-        val shellRes = ShizukuManager.execShell(DUMP_CMD, timeoutMs = 6000L)
+    suspend fun scan(): ScanResult {
+        val shellRes = ShizukuManager.execShell(DUMP_CMD)
         if (!shellRes.isSuccess && shellRes.output.isBlank()) {
             Log.e(TAG, "Failed to dump UI via Shizuku: ${shellRes.error}")
             return ScanResult(

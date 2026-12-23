@@ -2,6 +2,7 @@ package com.jarvis.mobile.ui.home
 
 import android.content.Intent
 import android.provider.Settings
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -46,11 +48,14 @@ import com.jarvis.mobile.automation.ShizukuStatus
 import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.domain.model.HomeActions
 import com.jarvis.mobile.domain.model.HomeUiState
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val shizukuStatus by ShizukuManager.statusFlow.collectAsState()
+    val lastError by ShizukuManager.lastErrorFlow.collectAsState()
 
     LaunchedEffect(Unit) {
         ShizukuManager.updateStatus(context)
@@ -74,7 +79,13 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
             Button(
                 onClick = {
                     when (shizukuStatus) {
-                        ShizukuStatus.CONNECTED -> ShizukuManager.updateStatus(context)
+                        ShizukuStatus.CONNECTED -> {
+                            ShizukuManager.updateStatus(context)
+                            scope.launch {
+                                val res = ShizukuManager.testShellPermission()
+                                Log.i("AutomationPanel", "Shizuku testShellPermission exitCode=${res.exitCode} out='${res.output}' err='${res.error}'")
+                            }
+                        }
                         ShizukuStatus.PERMISSION_DENIED -> ShizukuManager.requestPermission()
                         ShizukuStatus.NOT_RUNNING, ShizukuStatus.NOT_INSTALLED -> {
                             ShizukuManager.openShizukuApp(context)
@@ -146,32 +157,43 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                     )
                 }
 
-                Row(
+                Column(
                     Modifier
                         .fillMaxWidth()
                         .background(JC.Card, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(12.dp)
                 ) {
-                    Icon(
-                        Icons.Filled.Terminal,
-                        contentDescription = null,
-                        tint = statusColor,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = statusTitle,
-                            color = statusColor,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Terminal,
+                            contentDescription = null,
+                            tint = statusColor,
+                            modifier = Modifier.size(24.dp)
                         )
-                        Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = statusTitle,
+                                color = statusColor,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = descText,
+                                color = JC.TextBody,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    if (!lastError.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
                         Text(
-                            text = descText,
-                            color = JC.TextBody,
-                            fontSize = 12.sp
+                            text = lastError.orEmpty(),
+                            color = JC.Red,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }

@@ -5,11 +5,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
-import java.util.concurrent.TimeUnit
 
 data class ShellResult(
     val exitCode: Int,
@@ -41,6 +42,9 @@ object ShizukuManager {
     private val _statusFlow = MutableStateFlow(ShizukuStatus.NOT_RUNNING)
     val statusFlow: StateFlow<ShizukuStatus> = _statusFlow.asStateFlow()
 
+    private val _lastErrorFlow = MutableStateFlow<String?>(null)
+    val lastErrorFlow: StateFlow<String?> = _lastErrorFlow.asStateFlow()
+
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         Log.i(TAG, "Shizuku binder received")
         updateStatus()
@@ -53,6 +57,13 @@ object ShizukuManager {
 
     private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         Log.i(TAG, "Shizuku permission result requestCode=$requestCode grantResult=$grantResult")
+        if (grantResult == PackageManager.PERMISSION_GRANTED) {
+            Log.i(TAG, "Shizuku permission granted successfully!")
+            _lastErrorFlow.value = null
+        } else {
+            Log.w(TAG, "Shizuku permission denied by user")
+            _lastErrorFlow.value = "Người dùng chưa chấp thuận cấp quyền Shizuku."
+        }
         updateStatus()
     }
 
@@ -64,7 +75,7 @@ object ShizukuManager {
             Shizuku.addBinderReceivedListener(binderReceivedListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(permissionResultListener)
-            Log.i(TAG, "ShizukuManager initialized successfully")
+            Log.i(TAG, "ShizukuManager initialized & listeners registered")
         } catch (e: Exception) {
             Log.e(TAG, "Error registering Shizuku listeners: ${e.message}")
         }
@@ -92,6 +103,14 @@ object ShizukuManager {
             Log.d(TAG, "hasPermission failed: ${e.message}")
             false
         }
+    }
+
+    suspend fun testShellPermission(): ShellResult {
+        if (!isRunning()) return ShellResult(-1, "", "Dịch vụ Shizuku chưa chạy")
+        if (!hasPermission()) return ShellResult(-1, "", "Quyền Shizuku chưa được cấp")
+        val res = execShell("id")
+        Log.i(TAG, "testShellPermission output='${res.output}' err='${res.error}' exitCode=${res.exitCode}")
+        return res
     }
 
     fun isInstalled(context: Context? = null): Boolean {
@@ -137,6 +156,8 @@ object ShizukuManager {
     fun requestPermission(requestCode: Int = REQUEST_CODE_PERMISSION) {
         if (!isRunning()) {
             Log.w(TAG, "requestPermission called while Shizuku is not running")
+            _lastErrorFlow.value = "Dịch vụ Shizuku chưa chạy. Vui lòng mở Shizuku và bật qua Wireless Debugging."
+            appContext?.let { openShizukuApp(it) }
             return
         }
         try {
@@ -144,6 +165,7 @@ object ShizukuManager {
             Shizuku.requestPermission(requestCode)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to request Shizuku permission: ${e.message}")
+            _lastErrorFlow.value = "Lỗi khi xin quyền Shizuku: ${e.message}"
         }
     }
 
@@ -187,11 +209,11 @@ object ShizukuManager {
         return method.invoke(null, cmd, env, dir) as Process
     }
 
-    fun execShell(command: String, timeoutMs: Long = 10000L): ShellResult {
+    suspend fun execShell(command: String): ShellResult = withContext(Dispatchers.IO) {
         if (!hasPermission()) {
-            return ShellResult(-1, "", "Quyền Shizuku chưa được cấp")
+            return@withContext ShellResult(-1, "", "Quyền Shizuku chưa được cấp")
         }
-        return try {
+        return@withContext try {
             val process = newShizukuProcess(arrayOf("sh", "-c", command))
             val stdoutBuilder = StringBuilder()
             val stderrBuilder = StringBuilder()
@@ -216,16 +238,12 @@ object ShizukuManager {
             stdoutThread.start()
             stderrThread.start()
 
-            val completed = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-            if (!completed) {
-                process.destroy()
-                return ShellResult(-1, stdoutBuilder.toString().trimEnd(), "Thời gian xử lý lệnh shell vượt quá $timeoutMs ms")
-            }
+            val exitCode = process.waitFor()
 
-            stdoutThread.join(500)
-            stderrThread.join(500)
+            stdoutThread.join(1000)
+            stderrThread.join(1000)
 
-            ShellResult(process.exitValue(), stdoutBuilder.toString().trimEnd(), stderrBuilder.toString().trimEnd())
+            ShellResult(exitCode, stdoutBuilder.toString().trimEnd(), stderrBuilder.toString().trimEnd())
         } catch (e: Exception) {
             Log.e(TAG, "execShell failed for command: $command", e)
             ShellResult(-1, "", e.message.orEmpty())
