@@ -178,9 +178,41 @@ class AutomationTest {
 
         val planner = AutomationPlanner(mockRouter, mockContext, maxStepsLimit = 5)
 
-        // When activeInstance is null (accessibility not enabled), handles gracefully
+        // When Shizuku and activeInstance are null, handles gracefully with Shizuku prompt
         val result = planner.runAutomationLoop("Thử nghiệm timeout", maxSteps = 5)
         assertNotNull(result)
-        assertTrue(result.contains("trợ năng"))
+        assertTrue(result.contains("Shizuku") || result.contains("trợ năng"))
+    }
+
+    @Test
+    fun testShizukuXmlParsing() {
+        val sampleXml = """
+            <?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+            <hierarchy rotation="0">
+              <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.android.settings" content-desc="" clickable="false" enabled="true" focused="false" scrollable="false" selected="false" bounds="[0,0][1080,2400]">
+                <node index="0" text="Cài đặt hệ thống" resource-id="com.android.settings:id/title" class="android.widget.TextView" package="com.android.settings" content-desc="" clickable="true" enabled="true" focused="false" scrollable="false" selected="false" bounds="[0,100][1080,200]" />
+                <node index="1" text="" resource-id="com.android.settings:id/search" class="android.widget.EditText" package="com.android.settings" content-desc="Tìm kiếm cài đặt" clickable="true" enabled="true" focused="false" scrollable="false" selected="false" bounds="[0,200][1080,300]" />
+              </node>
+            </hierarchy>
+        """.trimIndent()
+
+        val scanResult = ShizukuUiTreeScanner.parseXml(sampleXml)
+
+        assertEquals("com.android.settings", scanResult.windowPackage)
+        assertEquals(2, scanResult.nodes.size)
+
+        val node0 = scanResult.nodes[0]
+        assertEquals("Cài đặt hệ thống", node0.text)
+        assertTrue(node0.isClickable)
+
+        val node1 = scanResult.nodes[1]
+        assertEquals("Tìm kiếm cài đặt", node1.contentDescription)
+        assertTrue(node1.isEditable)
+
+        assertTrue(scanResult.snapshotText.contains("[0] TextView text=\"Cài đặt hệ thống\""))
+        assertTrue(scanResult.snapshotText.contains("[1] EditText desc=\"Tìm kiếm cài đặt\""))
+
+        assertTrue(scanResult.snapshotText.contains("[0] TextView text=\"Cài đặt hệ thống\""))
+        assertTrue(scanResult.snapshotText.contains("[1] EditText desc=\"Tìm kiếm cài đặt\""))
     }
 }

@@ -3513,23 +3513,6 @@ class ToolExecutor(
 
         val ctx = context ?: return errorResult("Context không khả dụng.")
 
-        if (!JarvisAccessibilityService.isServiceEnabled(ctx)) {
-            val err = ToolResult(
-                JSONObject()
-                    .put("success", false)
-                    .put("message", "Ngài cần bật quyền điều khiển trợ năng cho tôi để thực hiện thao tác tự động.")
-                    .put("requires_accessibility", true)
-            )
-            try {
-                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                ctx.startActivity(intent)
-            } catch (_: Exception) {}
-            logAction("run_automation", command, riskCode, "REJECTED", err.data.toString())
-            return err
-        }
-
         val appContainer = (ctx.applicationContext as? JarvisApplication)?.container
         val modelRouter = appContainer?.modelRouter
             ?: return errorResult("ModelRouter không khả dụng cho tự động hóa.")

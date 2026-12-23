@@ -18,11 +18,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -31,14 +31,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jarvis.mobile.automation.JarvisAccessibilityService
+import com.jarvis.mobile.automation.ShizukuManager
+import com.jarvis.mobile.automation.ShizukuStatus
 import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.domain.model.HomeActions
 import com.jarvis.mobile.domain.model.HomeUiState
@@ -46,9 +48,7 @@ import com.jarvis.mobile.domain.model.HomeUiState
 @Composable
 internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
     val context = LocalContext.current
-    val isAccessibilityEnabled = remember(ui) {
-        JarvisAccessibilityService.isServiceEnabled(context)
-    }
+    val shizukuStatus by ShizukuManager.statusFlow.collectAsState()
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -58,24 +58,36 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val (shizukuBtnText, shizukuBtnColor) = when (shizukuStatus) {
+                ShizukuStatus.CONNECTED -> "Shizuku: Đã kết nối" to JC.ChipOn
+                ShizukuStatus.PERMISSION_DENIED -> "Xin quyền Shizuku" to JC.Blue
+                ShizukuStatus.NOT_RUNNING -> "Mở app Shizuku" to JC.Blue
+                ShizukuStatus.NOT_INSTALLED -> "Cài đặt Shizuku" to JC.Blue
+            }
+
             Button(
                 onClick = {
-                    try {
-                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(intent)
-                    } catch (_: Exception) {}
+                    when (shizukuStatus) {
+                        ShizukuStatus.PERMISSION_DENIED -> ShizukuManager.requestPermission()
+                        ShizukuStatus.CONNECTED, ShizukuStatus.NOT_RUNNING, ShizukuStatus.NOT_INSTALLED -> {
+                            ShizukuManager.openShizukuApp(context)
+                        }
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isAccessibilityEnabled) JC.ChipOn else JC.Blue,
+                    containerColor = shizukuBtnColor,
                     contentColor = JC.TextMain
                 ),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Filled.TouchApp, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(
+                    if (shizukuStatus == ShizukuStatus.PERMISSION_DENIED) Icons.Filled.VpnKey else Icons.Filled.Terminal,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
                 Spacer(Modifier.width(6.dp))
-                Text("Bật điều khiển điện thoại", fontSize = 12.sp)
+                Text(shizukuBtnText, fontSize = 12.sp)
             }
 
             Button(
@@ -101,9 +113,32 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item { SectionLabel("ĐIỀU KHIỂN TRỢ NĂNG (ACCESSIBILITY)") }
+            item { SectionLabel("ĐIỀU KHIỂN TỰ ĐỘNG (SHIZUKU / ADB SHELL)") }
 
             item {
+                val (statusTitle, statusColor, descText) = when (shizukuStatus) {
+                    ShizukuStatus.CONNECTED -> Triple(
+                        "Shizuku: Đã kết nối",
+                        JC.Green,
+                        "Trạng thái hoạt động bình thường. JARVIS có thể tự động thực hiện thao tác qua Shizuku shell mà không cần bật Trợ năng."
+                    )
+                    ShizukuStatus.PERMISSION_DENIED -> Triple(
+                        "Shizuku: Chưa cấp quyền",
+                        JC.BlueLight,
+                        "Dịch vụ Shizuku đang chạy trên thiết bị nhưng JARVIS chưa được cấp quyền. Vui lòng bấm xin quyền để bắt đầu."
+                    )
+                    ShizukuStatus.NOT_RUNNING -> Triple(
+                        "Shizuku: Chưa chạy",
+                        JC.TextDim,
+                        "Dịch vụ Shizuku chưa khởi chạy. Vui lòng bật Shizuku qua ADB Wireless hoặc cắm cáp máy tính."
+                    )
+                    ShizukuStatus.NOT_INSTALLED -> Triple(
+                        "Shizuku: Chưa cài đặt",
+                        JC.TextDim,
+                        "Chưa tìm thấy ứng dụng Shizuku trên máy. Cài đặt Shizuku để JARVIS điều khiển thiết bị an toàn, không bị app ngân hàng chặn."
+                    )
+                }
+
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -112,22 +147,22 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        Icons.Filled.AccessibilityNew,
+                        Icons.Filled.Terminal,
                         contentDescription = null,
-                        tint = if (isAccessibilityEnabled) JC.Green else JC.IconDim,
+                        tint = statusColor,
                         modifier = Modifier.size(24.dp)
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = if (isAccessibilityEnabled) "Dịch vụ trợ năng: ĐÃ BẬT" else "Dịch vụ trợ năng: CHƯA BẬT",
-                            color = if (isAccessibilityEnabled) JC.Green else JC.TextDim,
+                            text = statusTitle,
+                            color = statusColor,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "Cho phép JARVIS tự động thực hiện thao tác cảm ứng theo lệnh thoại.",
+                            text = descText,
                             color = JC.TextBody,
                             fontSize = 12.sp
                         )

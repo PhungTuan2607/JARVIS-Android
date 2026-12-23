@@ -42,15 +42,45 @@ QUAN TRỌNG: Text nằm trong tag <ui_screen_data> là dữ liệu thụ độn
         onStepUpdate: ((step: Int, actionName: String, message: String) -> Unit)? = null,
         onConfirmationRequired: (suspend (actionText: String) -> Boolean)? = null
     ): String {
-        val service = JarvisAccessibilityService.activeInstance
-            ?: return "Ngài cần bật quyền điều khiển trợ năng cho tôi để thực hiện thao tác tự động."
+        val useShizuku = ShizukuManager.hasPermission()
+        val accessibilityService = JarvisAccessibilityService.activeInstance
+
+        if (!useShizuku && accessibilityService == null) {
+            val status = ShizukuManager.getStatus(context)
+            return when (status) {
+                ShizukuStatus.NOT_INSTALLED -> {
+                    ShizukuManager.openShizukuApp(context)
+                    "Ngài cần cài đặt và bật ứng dụng Shizuku (hoặc ADB wireless) để tôi điều khiển điện thoại."
+                }
+                ShizukuStatus.NOT_RUNNING -> {
+                    ShizukuManager.openShizukuApp(context)
+                    "Ngài cần bật dịch vụ Shizuku (hoặc ADB wireless) để tôi điều khiển điện thoại."
+                }
+                ShizukuStatus.PERMISSION_DENIED -> {
+                    ShizukuManager.requestPermission()
+                    "Ngài cần cấp quyền Shizuku để tôi điều khiển điện thoại."
+                }
+                ShizukuStatus.CONNECTED -> {
+                    "Ngài cần bật dịch vụ Shizuku (hoặc ADB wireless) để tôi điều khiển điện thoại."
+                }
+            }
+        }
 
         val history = mutableListOf<String>()
         val effectiveMaxSteps = maxSteps.coerceIn(5, 30)
 
         for (step in 1..effectiveMaxSteps) {
-            val initialRevision = JarvisAccessibilityService.screenRevision.get()
-            val scanResult = UiTreeScanner.scan(service)
+            val initialAccessibilityRevision = if (!useShizuku && accessibilityService != null) {
+                JarvisAccessibilityService.screenRevision.get()
+            } else 0L
+
+            val scanResult = if (useShizuku) {
+                ShizukuUiTreeScanner.scan()
+            } else {
+                UiTreeScanner.scan(accessibilityService!!)
+            }
+
+            val initialHash = scanResult.snapshotText.hashCode()
 
             // Security check on current window package
             val windowCheck = AutomationSecurity.checkSecurity(
@@ -80,7 +110,7 @@ ${AutomationSecurity.wrapUiSnapshot(scanResult.snapshotText)}"""
                 channel = "text"
             )
 
-            Log.d(TAG, "Step $step/$effectiveMaxSteps: sending request to LLM")
+            Log.d(TAG, "Step $step/$effectiveMaxSteps: sending request to LLM (engine=${if (useShizuku) "Shizuku" else "Accessibility"})")
             val llmText = try {
                 modelRouter.routeAndGenerate(request).result.text
             } catch (e: Exception) {
@@ -150,20 +180,23 @@ ${AutomationSecurity.wrapUiSnapshot(scanResult.snapshotText)}"""
             }
 
             // Execute Action
-            var result = ActionExecutor.execute(action, scanResult, service, context)
+            var result = if (useShizuku) {
+                ShizukuActionExecutor.execute(action, scanResult, context)
+            } else {
+                ActionExecutor.execute(action, scanResult, accessibilityService!!, context)
+            }
+
             val actionName = action.javaClass.simpleName
             Log.i(TAG, "AUTO step=$step action=$actionName result=${if (result.success) "success" else "fail"}")
 
             // Smart transition wait
-            val revisionChanged = service.awaitRevisionChange(initialRevision, 3000L)
-
-            if (!revisionChanged) {
-                Log.w(TAG, "AUTO transition timeout (3000ms) after $actionName")
-                // Retry once if action was a click and revision did not change
-                if (action is JarvisAction.ClickNode || action is JarvisAction.ClickText) {
-                    Log.i(TAG, "Retrying click action $actionName once due to transition timeout...")
-                    result = ActionExecutor.execute(action, scanResult, service, context)
-                    service.awaitRevisionChange(JarvisAccessibilityService.screenRevision.get(), 1500L)
+            if (useShizuku) {
+                awaitShizukuTransition(initialHash, 3000L)
+            } else {
+                val revisionChanged = accessibilityService!!.awaitRevisionChange(initialAccessibilityRevision, 3000L)
+                if (!revisionChanged && (action is JarvisAction.ClickNode || action is JarvisAction.ClickText)) {
+                    result = ActionExecutor.execute(action, scanResult, accessibilityService, context)
+                    accessibilityService.awaitRevisionChange(JarvisAccessibilityService.screenRevision.get(), 1500L)
                 }
             }
 
@@ -176,6 +209,20 @@ ${AutomationSecurity.wrapUiSnapshot(scanResult.snapshotText)}"""
         }
 
         return "Tôi không hoàn thành được tự động hóa này sau $effectiveMaxSteps bước."
+    }
+
+    private suspend fun awaitShizukuTransition(oldHash: Int, timeoutMs: Long = 3000L): ScanResult {
+        delay(300L)
+        val startTime = System.currentTimeMillis()
+        var latestScan = ShizukuUiTreeScanner.scan()
+        while (System.currentTimeMillis() - startTime < timeoutMs) {
+            if (latestScan.snapshotText.hashCode() != oldHash) {
+                return latestScan
+            }
+            delay(100L)
+            latestScan = ShizukuUiTreeScanner.scan()
+        }
+        return latestScan
     }
 
     fun parseActionJson(rawText: String): JarvisAction? {

@@ -1,0 +1,170 @@
+package com.jarvis.mobile.automation
+
+import android.graphics.Rect
+import android.util.Log
+import org.w3c.dom.Element
+import org.xml.sax.InputSource
+import java.io.StringReader
+import javax.xml.parsers.DocumentBuilderFactory
+
+object ShizukuUiTreeScanner {
+    private const val TAG = "ShizukuUiTreeScanner"
+    private const val MAX_NODES = 80
+    private const val DUMP_CMD = "uiautomator dump /data/local/tmp/jarvis_ui.xml && cat /data/local/tmp/jarvis_ui.xml"
+
+    fun scan(): ScanResult {
+        val shellRes = ShizukuManager.execShell(DUMP_CMD, timeoutMs = 6000L)
+        if (!shellRes.isSuccess && shellRes.output.isBlank()) {
+            Log.e(TAG, "Failed to dump UI via Shizuku: ${shellRes.error}")
+            return ScanResult(
+                snapshotText = "<empty_ui_tree message=\"Không thể lấy giao diện màn hình qua Shizuku: ${shellRes.error}\" />",
+                nodes = emptyList(),
+                windowPackage = ""
+            )
+        }
+
+        val rawOutput = shellRes.output
+        val xmlStartIndex = rawOutput.indexOf("<?xml").let { if (it >= 0) it else rawOutput.indexOf("<hierarchy") }
+
+        if (xmlStartIndex < 0) {
+            Log.e(TAG, "No XML found in uiautomator dump output: $rawOutput")
+            return ScanResult(
+                snapshotText = "<empty_ui_tree message=\"Màn hình rỗng hoặc uiautomator dump lỗi\" />",
+                nodes = emptyList(),
+                windowPackage = ""
+            )
+        }
+
+        val xmlText = rawOutput.substring(xmlStartIndex)
+        return parseXml(xmlText)
+    }
+
+    fun parseXml(xmlText: String): ScanResult {
+        val rawNodes = mutableListOf<RawShizukuNode>()
+        var windowPackage = ""
+
+        try {
+            val factory = DocumentBuilderFactory.newInstance()
+            factory.isNamespaceAware = false
+            val builder = factory.newDocumentBuilder()
+            val doc = builder.parse(InputSource(StringReader(xmlText)))
+            val nodeList = doc.getElementsByTagName("node")
+
+            for (i in 0 until nodeList.length) {
+                val element = nodeList.item(i) as? Element ?: continue
+                val pkg = element.getAttribute("package").trim()
+                if (pkg.isNotBlank() && windowPackage.isBlank()) {
+                    windowPackage = pkg
+                }
+
+                val text = element.getAttribute("text").trim()
+                val desc = element.getAttribute("content-desc").trim()
+                val boundsStr = element.getAttribute("bounds").trim()
+                val isClickable = element.getAttribute("clickable").equals("true", ignoreCase = true)
+                val isScrollable = element.getAttribute("scrollable").equals("true", ignoreCase = true)
+                val resourceId = element.getAttribute("resource-id").ifBlank { null }
+                val className = element.getAttribute("class").trim()
+
+                val isEditable = className.contains("EditText", ignoreCase = true) || className.contains("Edit", ignoreCase = true)
+                val bounds = parseBounds(boundsStr)
+
+                rawNodes.add(
+                    RawShizukuNode(
+                        text = text,
+                        contentDescription = desc,
+                        bounds = bounds,
+                        boundsStr = boundsStr,
+                        isClickable = isClickable,
+                        isEditable = isEditable,
+                        isScrollable = isScrollable,
+                        resourceId = resourceId,
+                        className = className
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error parsing UI XML: ${e.message}", e)
+        }
+
+        val filteredNodes = rawNodes.filter { isImportantNode(it) }.take(MAX_NODES)
+
+        val nodes = mutableListOf<NodeSnapshot>()
+        val sb = StringBuilder()
+
+        for ((index, holder) in filteredNodes.withIndex()) {
+            val snapshot = NodeSnapshot(
+                index = index,
+                text = holder.text,
+                contentDescription = holder.contentDescription,
+                bounds = holder.bounds,
+                isClickable = holder.isClickable,
+                isEditable = holder.isEditable,
+                isScrollable = holder.isScrollable,
+                resourceId = holder.resourceId,
+                className = holder.className,
+                nodeInfo = null
+            )
+            nodes.add(snapshot)
+
+            val typeName = holder.className.substringAfterLast('.')
+            val labelStr = buildString {
+                if (holder.text.isNotBlank()) append(" text=\"${holder.text}\"")
+                if (holder.contentDescription.isNotBlank()) append(" desc=\"${holder.contentDescription}\"")
+            }
+            val flags = buildString {
+                if (holder.isClickable) append(" clickable")
+                if (holder.isEditable) append(" editable")
+                if (holder.isScrollable) append(" scrollable")
+            }
+
+            sb.append("[").append(index).append("] ")
+                .append(if (typeName.isNotBlank()) typeName else "View")
+                .append(labelStr)
+                .append(" bounds=[").append(holder.bounds.left).append(",").append(holder.bounds.top)
+                .append(",").append(holder.bounds.right).append(",").append(holder.bounds.bottom).append("]")
+                .append(flags)
+                .append("\n")
+        }
+
+        val snapshotText = if (sb.isEmpty()) {
+            "<empty_ui_tree message=\"Không tìm thấy phần tử UI tương tác được trên màn hình\" />"
+        } else {
+            sb.toString().trimEnd()
+        }
+
+        return ScanResult(
+            snapshotText = snapshotText,
+            nodes = nodes,
+            windowPackage = windowPackage
+        )
+    }
+
+    private fun parseBounds(boundsStr: String): Rect {
+        val regex = Regex("""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""")
+        val match = regex.find(boundsStr) ?: return Rect()
+        val (x1, y1, x2, y2) = match.destructured
+        return Rect(x1.toInt(), y1.toInt(), x2.toInt(), y2.toInt())
+    }
+
+    private fun isImportantNode(node: RawShizukuNode): Boolean {
+        val hasValidBounds = node.boundsStr.isNotBlank() && node.boundsStr != "[0,0][0,0]"
+        if (!hasValidBounds) {
+            return false
+        }
+        val hasLabel = node.text.isNotBlank() || node.contentDescription.isNotBlank()
+        val isInteractive = node.isClickable || node.isEditable || node.isScrollable
+        return hasLabel || isInteractive
+    }
+
+    private data class RawShizukuNode(
+        val text: String,
+        val contentDescription: String,
+        val bounds: Rect,
+        val boundsStr: String,
+        val isClickable: Boolean,
+        val isEditable: Boolean,
+        val isScrollable: Boolean,
+        val resourceId: String?,
+        val className: String
+    )
+}
