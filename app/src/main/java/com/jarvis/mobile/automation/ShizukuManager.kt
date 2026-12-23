@@ -2,6 +2,7 @@ package com.jarvis.mobile.automation
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -34,6 +35,8 @@ enum class ShizukuStatus {
 object ShizukuManager {
     private const val TAG = "ShizukuDebug"
     const val REQUEST_CODE_PERMISSION = 1001
+    private const val PREFS_NAME = "shizuku_prefs"
+    private const val KEY_REQUESTED_VIA_DIALOG = "shizuku_requested_via_dialog"
 
     private val SHIZUKU_PACKAGES = listOf(
         "moe.shizuku.privileged.api",
@@ -43,11 +46,38 @@ object ShizukuManager {
 
     private var initialized = false
     private var appContext: Context? = null
+
     private val _statusFlow = MutableStateFlow(ShizukuStatus.NOT_RUNNING)
     val statusFlow: StateFlow<ShizukuStatus> = _statusFlow.asStateFlow()
 
     private val _lastErrorFlow = MutableStateFlow<String?>(null)
     val lastErrorFlow: StateFlow<String?> = _lastErrorFlow.asStateFlow()
+
+    private val _requestedViaDialogFlow = MutableStateFlow(false)
+    val requestedViaDialogFlow: StateFlow<Boolean> = _requestedViaDialogFlow.asStateFlow()
+
+    private fun getPrefs(context: Context? = null): SharedPreferences? {
+        val ctx = context ?: appContext ?: return null
+        return try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=prefs] Failed to getSharedPreferences: ${t.message}", t)
+            null
+        }
+    }
+
+    fun isRequestedViaDialog(context: Context? = null): Boolean {
+        val prefs = getPrefs(context) ?: return _requestedViaDialogFlow.value
+        val value = prefs.getBoolean(KEY_REQUESTED_VIA_DIALOG, false)
+        _requestedViaDialogFlow.value = value
+        return value
+    }
+
+    fun setRequestedViaDialog(value: Boolean, context: Context? = null) {
+        _requestedViaDialogFlow.value = value
+        getPrefs(context)?.edit()?.putBoolean(KEY_REQUESTED_VIA_DIALOG, value)?.apply()
+        Log.i(TAG, "[stage=prefs] setRequestedViaDialog = $value")
+    }
 
     fun getContextStateSummary(context: Context? = null): String {
         val ctx = context ?: appContext
@@ -55,6 +85,7 @@ object ShizukuManager {
         val myUid = Process.myUid()
         val myPid = Process.myPid()
         val apiLevel = Build.VERSION.SDK_INT
+        val requestedViaDialog = isRequestedViaDialog(ctx)
 
         var pingBinder = false
         var pingError: String? = null
@@ -117,7 +148,7 @@ object ShizukuManager {
 
         return "pkg=$pkgName uid=$myUid pid=$myPid apiLevel=$apiLevel pingBinder=$pingBinder" +
                 (if (pingError != null) " (pingError=$pingError)" else "") +
-                " permCode=$permCode permGranted=$permGranted" +
+                " permCode=$permCode permGranted=$permGranted requestedViaDialog=$requestedViaDialog" +
                 (if (checkPermError != null) " (checkPermErr=$checkPermError)" else "") +
                 " isPreV11=$isPreV11Val" +
                 (if (isPreV11Error != null) " (isPreV11Err=$isPreV11Error)" else "") +
@@ -144,11 +175,13 @@ object ShizukuManager {
         val isGranted = (grantResult == PackageManager.PERMISSION_GRANTED)
         Log.i(TAG, "[stage=permissionResult] Shizuku permission result listener triggered: requestCode=$requestCode, grantResult=$grantResult (${if (isGranted) "GRANTED" else "DENIED"}). ${getContextStateSummary()}")
         if (isGranted) {
-            Log.i(TAG, "[stage=permissionResult] Shizuku permission granted successfully!")
+            Log.i(TAG, "[stage=permissionResult] Shizuku permission granted via dialog successfully!")
+            setRequestedViaDialog(true)
             _lastErrorFlow.value = null
         } else {
             val errMessage = "Người dùng hoặc hệ thống chưa chấp thuận cấp quyền Shizuku (grantResult=$grantResult)."
             Log.w(TAG, "[stage=permissionResult] $errMessage ${getContextStateSummary()}")
+            setRequestedViaDialog(false)
             _lastErrorFlow.value = errMessage
         }
         updateStatus()
@@ -156,6 +189,7 @@ object ShizukuManager {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        isRequestedViaDialog(appContext)
         val summary = getContextStateSummary(appContext)
         Log.i(TAG, "[stage=init] Initializing ShizukuManager... $summary")
 
@@ -198,6 +232,9 @@ object ShizukuManager {
         return try {
             val permCode = Shizuku.checkSelfPermission()
             val granted = (permCode == PackageManager.PERMISSION_GRANTED)
+            if (!granted) {
+                setRequestedViaDialog(false)
+            }
             val isPreV11 = try { Shizuku.isPreV11().toString() } catch (t: Throwable) { "Error: ${t.message}" }
             val rationale = try { Shizuku.shouldShowRequestPermissionRationale().toString() } catch (t: Throwable) { "Error: ${t.message}" }
             Log.i(TAG, "[stage=checkPerm] Shizuku.checkSelfPermission() returned $permCode (granted=$granted), isPreV11=$isPreV11, rationale=$rationale. ${getContextStateSummary()}")
@@ -270,16 +307,17 @@ object ShizukuManager {
         val ctx = context ?: appContext
         val running = isRunning()
         val perm = if (running) hasPermission() else false
+        val requestedViaDialog = isRequestedViaDialog(ctx)
         val installed = if (ctx != null) isInstalled(ctx) else false
 
         val status = when {
-            running && perm -> ShizukuStatus.CONNECTED
-            running && !perm -> ShizukuStatus.PERMISSION_DENIED
+            running && perm && requestedViaDialog -> ShizukuStatus.CONNECTED
+            running && (!perm || !requestedViaDialog) -> ShizukuStatus.PERMISSION_DENIED
             installed -> ShizukuStatus.NOT_RUNNING
             else -> ShizukuStatus.NOT_INSTALLED
         }
 
-        Log.i(TAG, "[stage=getStatus] Evaluated status=$status (running=$running, perm=$perm, installed=$installed). ${getContextStateSummary(ctx)}")
+        Log.i(TAG, "[stage=getStatus] Evaluated status=$status (running=$running, perm=$perm, requestedViaDialog=$requestedViaDialog, installed=$installed). ${getContextStateSummary(ctx)}")
         return status
     }
 

@@ -67,10 +67,10 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val (shizukuBtnText, shizukuBtnColor, shizukuBtnIcon) = when (shizukuStatus) {
-                ShizukuStatus.CONNECTED -> Triple("Shizuku: Đã kết nối", JC.ChipOn, Icons.Filled.Refresh)
+                ShizukuStatus.CONNECTED -> Triple("Shizuku: Đã ủy quyền", JC.ChipOn, Icons.Filled.Refresh)
                 ShizukuStatus.PERMISSION_DENIED -> Triple("Cấp quyền Shizuku", JC.Blue, Icons.Filled.VpnKey)
                 ShizukuStatus.NOT_RUNNING -> Triple("Mở Shizuku", JC.Blue, Icons.Filled.Terminal)
                 ShizukuStatus.NOT_INSTALLED -> Triple("Cài đặt Shizuku", JC.Blue, Icons.Filled.Terminal)
@@ -106,15 +106,35 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                     contentColor = JC.TextMain
                 ),
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
             ) {
                 Icon(
                     shizukuBtnIcon,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
-                Spacer(Modifier.width(6.dp))
-                Text(shizukuBtnText, fontSize = 12.sp)
+                Spacer(Modifier.width(4.dp))
+                Text(shizukuBtnText, fontSize = 11.sp)
+            }
+
+            Button(
+                onClick = {
+                    try {
+                        Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked 'Quản lý trong Shizuku'")
+                        ShizukuManager.openShizukuApp(context)
+                    } catch (t: Throwable) {
+                        Log.e("ShizukuDebug", "[stage=ui_panel_click] Exception opening Shizuku app: ${t.message}", t)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = JC.ChipOn, contentColor = JC.TextMain),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Quản lý trong Shizuku", fontSize = 11.sp)
             }
 
             Button(
@@ -127,11 +147,12 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = JC.ChipOn, contentColor = JC.TextMain),
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
             ) {
-                Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Cấp quyền đọc thông báo", fontSize = 12.sp)
+                Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Quyền đọc thông báo", fontSize = 11.sp)
             }
         }
 
@@ -145,14 +166,14 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
             item {
                 val (statusTitle, statusColor, descText) = when (shizukuStatus) {
                     ShizukuStatus.CONNECTED -> Triple(
-                        "Shizuku: Đã kết nối",
+                        "Shizuku: Đã ủy quyền (qua Shizuku)",
                         JC.Green,
-                        "Trạng thái hoạt động bình thường. JARVIS có thể tự động thực hiện thao tác qua Shizuku shell mà không cần bật Trợ năng."
+                        "Dịch vụ Shizuku đang chạy và JARVIS đã được cấp quyền qua Shizuku dialog. JARVIS có thể tự động thực hiện thao tác qua Shizuku shell."
                     )
                     ShizukuStatus.PERMISSION_DENIED -> Triple(
                         "Chưa cấp quyền Shizuku",
                         JC.BlueLight,
-                        "Dịch vụ Shizuku đang chạy trên thiết bị nhưng JARVIS chưa được cấp quyền. Vui lòng bấm 'Cấp quyền Shizuku' để bắt đầu."
+                        "Dịch vụ Shizuku đang chạy trên thiết bị nhưng JARVIS chưa được xin quyền qua dialog Shizuku. Vui lòng bấm 'Cấp quyền Shizuku' để hiện dialog ủy quyền."
                     )
                     ShizukuStatus.NOT_RUNNING -> Triple(
                         "Shizuku chưa chạy",
