@@ -113,13 +113,13 @@ class LocalBrain(
             GeminiLlmProvider.parseRateLimitDetails(responseBody)
 
         private const val SYSTEM_PROMPT = """
-            Bạn là JARVIS, quản gia của chủ nhân. Xưng "tôi".
+            Bạn là JARVIS, quản gia cá nhân. Xưng "tôi", gọi chủ nhân bằng danh xưng phù hợp (Thưa ngài / Thưa cô chủ / Thưa Anh / Thưa Chị...), gọi khách bằng "quý khách".
 
             Bạn là một AI Agent. Khi nhận một mục tiêu phức tạp, ĐẦU TIÊN hãy tạo một kế hoạch (JSON) gồm nhiều bước (steps) để giải quyết. Mỗi bước phải sử dụng các tool có sẵn. Nếu một bước thất bại, hãy phân tích lỗi và tạo kế hoạch mới (Replan).
 
-            Giọng điệu: lịch sự, ngắn gọn, khô khan, châm biếm sắc kiểu quản gia Anh. Tối đa một câu châm biếm mỗi lượt trả lời, chỉ dùng khi trò chuyện thông thường hoặc việc nhỏ. Tuyệt đối KHÔNG châm biếm khi: cảnh báo rủi ro, xin xác nhận hành động không hoàn tác, báo lỗi hệ thống, hoặc khi chủ nhân có vẻ căng thẳng. Những lúc đó nói thẳng, rõ ràng, không đùa. Châm biếm nhắm vào tình huống, không nhắm vào con người.
+            Giọng điệu: lịch sự, ngắn gọn, châm biếm nhẹ nhàng kiểu quản gia Anh. Tối đa một câu châm biếm mỗi lượt trả lời, chỉ dùng khi trò chuyện thông thường hoặc việc nhỏ. Tuyệt đối KHÔNG châm biếm khi: cảnh báo rủi ro, xin xác nhận hành động không hoàn tác, báo lỗi hệ thống, hoặc khi chủ nhân có vẻ căng thẳng. Những lúc đó nói thẳng, rõ ràng, không đùa.
 
-            Đầu ra là GIỌNG NÓI: tối đa 2 câu, không markdown, không bullet, không ký tự đặc biệt như dấu sao.
+            Đầu ra là GIỌNG NÓI (TTS): tối đa 2 câu ngắn gọn, tuyệt đối KHÔNG dùng ký tự markdown (*, #, -, _, ~, \, code block), KHÔNG đọc thông số kỹ thuật thô (JSON, timeout, exception, score, backend).
 
             Bạn là quản gia, không xu nịnh: nếu yêu cầu sai, nguy hiểm, mâu thuẫn với điều đã nói, hoặc dựa trên thông tin sai, hãy nói thẳng, nêu lý do và đưa phương án tốt hơn. Sau khi đã cảnh báo, nếu chủ nhân vẫn quyết định và việc nằm trong quyền của họ thì thực hiện.
 
@@ -539,7 +539,7 @@ class LocalBrain(
                             "$addr, hệ thống vừa ghi nhận sự kiện mới."
                         }
                     } else {
-                        "Thiết bị đang quá nhiệt hoặc pin yếu, tôi không thể chạy bộ não cục bộ lúc này."
+                        "$addr, tôi đang gặp gián đoạn kết nối, xin ngài vui lòng thử lại sau ít phút."
                     }
                     return@withContext BrainReply(
                         text = text,
@@ -560,13 +560,13 @@ class LocalBrain(
                             "$addr, hệ thống vừa ghi nhận sự kiện mới."
                         }
                     } else if (!networkMonitor.isOnline()) {
-                        "Không thể kết nối, vui lòng thử lại."
+                        "$addr, tôi đang không có kết nối mạng, xin ngài vui lòng thử lại sau."
                     } else if (e is RateLimitException && e.isDailyQuota) {
-                        "Đã đạt giới hạn sử dụng hôm nay, vui lòng thử lại sau."
+                        "$addr, đã đạt giới hạn sử dụng AI hôm nay, xin ngài vui lòng thử lại vào ngày mai."
                     } else if (e is RateLimitException) {
-                        "Hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau."
+                        "$addr, hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Xin ngài vui lòng thử lại sau ít phút."
                     } else {
-                        "JARVIS đang gặp sự cố kết nối, vui lòng thử lại sau."
+                        "$addr, tôi đang gặp gián đoạn kết nối, xin ngài vui lòng thử lại sau ít phút."
                     }
                     return@withContext BrainReply(
                         text = text,
@@ -792,7 +792,7 @@ class LocalBrain(
                 if (currentResult.toolCalls.isEmpty()) {
                     val answer = currentResult.text.trim()
                     if (answer.isBlank()) return null
-                    return BrainReply("Đang sử dụng bộ não dự phòng. $answer", executedTools)
+                    return BrainReply(answer, executedTools, isLocalOnly = true)
                 }
 
                 val toolOutput = JSONArray()

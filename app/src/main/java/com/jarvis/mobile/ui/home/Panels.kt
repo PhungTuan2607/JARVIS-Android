@@ -292,6 +292,8 @@ internal fun WakePanel(s: WakeSettings, onChange: (WakeSettings) -> Unit) {
             SwitchRow("Chạy nền", "Nghe cả khi đang ở app khác", s.background) { onChange(s.copy(background = it)) }
             RowDivider()
             SwitchRow("Chỉ nghe giọng chủ nhân", "Bỏ qua người khác gọi \"Jarvis\"", s.ownerOnly) { onChange(s.copy(ownerOnly = it)) }
+            RowDivider()
+            SwitchRow("Chế độ khách (Guest Mode)", "Tắt hẳn mic ngầm; chỉ nghe khi bấm nút trên màn hình", s.guestModeEnabled) { onChange(s.copy(guestModeEnabled = it)) }
             if (BuildConfig.ENABLE_LIVE_MODE) {
                 RowDivider()
                 SwitchRow("Chế độ Live Mode", "Gemini Live Bidi-Streaming WebSocket API (Mục 3.10)", s.liveMode) { onChange(s.copy(liveMode = it)) }

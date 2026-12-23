@@ -1,6 +1,7 @@
 package com.jarvis.mobile.domain.notification
 
 import android.util.Log
+import com.jarvis.mobile.automation.AutomationSecurity
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.UserInput
 
@@ -10,9 +11,10 @@ class NotificationClassifier {
         private const val TAG = "NotificationClassifier"
 
         private val AD_KEYWORDS = listOf(
-            "khuyến mãi", "ưu đãi", "lãi suất", "vay vốn", "tri ân",
-            "chúc mừng sinh nhật", "quà tặng", "voucher", "vouchers",
-            "sale", "đăng ký ngay", "giảm giá", "chiết khấu", "mở thẻ ngay"
+            "khuyến mãi", "ưu đãi", "lãi suất", "vay vốn", "vay", "tri ân",
+            "chúc mừng sinh nhật", "chúc mừng", "quà tặng", "nhận quà", "voucher", "vouchers",
+            "sale", "đăng ký ngay", "giảm giá", "chiết khấu", "mở thẻ ngay", "mở thẻ", "đăng nhập",
+            "sắp hết hạn", "trúng thưởng", "mở tài khoản"
         )
 
         private val TRANS_IN_KEYWORDS = listOf(
@@ -24,6 +26,8 @@ class NotificationClassifier {
             "trừ", "ghi nợ", "thanh toán", "biến động giảm",
             "chuyển tiền đi", "tiền ra", "rút tiền thành công", "chuyển khoản thành công"
         )
+
+        private val CURRENCY_REGEX = Regex("""[+-]?\s*\d+[\d.,]*\s*(đ|vnd|vnđ|dồng|đồng|d)""", RegexOption.IGNORE_CASE)
 
         private val MESSAGING_PACKAGES = setOf(
             "com.zing.zalo",
@@ -38,18 +42,37 @@ class NotificationClassifier {
 
     fun quickClassify(packageName: String, title: String, text: String): NotificationCategory {
         val content = "$title $text".lowercase()
+        val isBankPkg = AutomationSecurity.isPackageDenied(packageName)
 
-        // Check for Advertisement first
-        if (AD_KEYWORDS.any { content.contains(it) }) {
+        // Check for Advertisement / Bank Promo first
+        val containsAdKeyword = AD_KEYWORDS.any { content.contains(it) }
+        if (containsAdKeyword) {
+            if (isBankPkg) {
+                Log.i(TAG, "SKIP bank promo text from pkg=$packageName: title=$title text=$text")
+            }
             return NotificationCategory.ADVERTISEMENT
         }
 
-        // Check for Transaction In
+        // For Bank App notifications: require explicit currency/amount pattern and real transaction keyword
+        if (isBankPkg) {
+            val hasAmount = CURRENCY_REGEX.containsMatchIn(content) || content.contains("+") || content.contains("-")
+            val isTransIn = TRANS_IN_KEYWORDS.any { content.contains(it) }
+            val isTransOut = TRANS_OUT_KEYWORDS.any { content.contains(it) }
+
+            if (!hasAmount || (!isTransIn && !isTransOut)) {
+                Log.i(TAG, "SKIP bank promo text from pkg=$packageName (no transaction amount/keyword): title=$title text=$text")
+                return NotificationCategory.ADVERTISEMENT
+            }
+
+            if (isTransIn) return NotificationCategory.TRANSACTION_IN
+            return NotificationCategory.TRANSACTION_OUT
+        }
+
+        // Non-bank notifications
         if (TRANS_IN_KEYWORDS.any { content.contains(it) } || content.contains("+")) {
             return NotificationCategory.TRANSACTION_IN
         }
 
-        // Check for Transaction Out
         if (TRANS_OUT_KEYWORDS.any { content.contains(it) } || content.contains("-")) {
             return NotificationCategory.TRANSACTION_OUT
         }

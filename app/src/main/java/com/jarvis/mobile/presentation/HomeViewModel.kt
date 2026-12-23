@@ -886,7 +886,7 @@ class HomeViewModel @JvmOverloads constructor(
                     reply.requiresConfirmation -> JarvisState.WaitingApproval(reply.pendingActionName.orEmpty(), replyText)
                     reply.isError && (replyText.contains("kết nối") || replyText.contains("Offline") || replyText.contains("mạng")) -> JarvisState.Offline
                     reply.isError -> JarvisState.Error(replyText)
-                    replyText.contains("bộ não dự phòng") || replyText.contains("Local LLM") -> JarvisState.LocalOnly(replyText)
+                    reply.isLocalOnly || replyText.contains("Local LLM") -> JarvisState.LocalOnly(replyText)
                     else -> JarvisState.Speaking(replyText)
                 }
 
@@ -937,6 +937,11 @@ class HomeViewModel @JvmOverloads constructor(
                 }
             }
         }
+    }
+
+    override fun onToggleGuestMode(enabled: Boolean) {
+        val updated = _ui.value.wake.copy(guestModeEnabled = enabled)
+        onWakeChange(updated)
     }
 
     override fun onWakeChange(settings: WakeSettings) {

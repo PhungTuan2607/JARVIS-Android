@@ -54,5 +54,6 @@ data class BrainReply(
     val requiresConfirmation: Boolean = false,
     val requiresBiometric: Boolean = false,
     val pendingActionName: String? = null,
-    val pendingArgs: JSONObject? = null
+    val pendingArgs: JSONObject? = null,
+    val isLocalOnly: Boolean = false
 )

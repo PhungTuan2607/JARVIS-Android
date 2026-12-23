@@ -19,6 +19,7 @@ interface SettingsRepository {
     val automationMaxStepsFlow: Flow<Int>
     val hapticFeedbackEnabledFlow: Flow<Boolean>
     val soundFeedbackEnabledFlow: Flow<Boolean>
+    val guestModeEnabledFlow: Flow<Boolean>
     val languageFlow: Flow<String>
     suspend fun getLanguage(): String
     suspend fun saveLanguage(lang: String)
@@ -36,6 +37,8 @@ interface SettingsRepository {
     suspend fun saveHapticFeedbackEnabled(enabled: Boolean)
     suspend fun isSoundFeedbackEnabled(): Boolean
     suspend fun saveSoundFeedbackEnabled(enabled: Boolean)
+    suspend fun isGuestModeEnabled(): Boolean
+    suspend fun saveGuestModeEnabled(enabled: Boolean)
     suspend fun isLocalFallbackEnabled(): Boolean
     suspend fun saveUseLocalFallback(enabled: Boolean)
     suspend fun saveWakeSettings(settings: WakeSettings)

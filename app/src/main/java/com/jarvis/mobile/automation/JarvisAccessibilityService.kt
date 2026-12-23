@@ -1,8 +1,10 @@
 package com.jarvis.mobile.automation
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
@@ -20,6 +22,9 @@ class JarvisAccessibilityService : AccessibilityService() {
     var lastPackageName: String = ""
         private set
 
+    @Volatile
+    var pausedForBank: Boolean = false
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstance = this
@@ -33,9 +38,33 @@ class JarvisAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 screenRevision.incrementAndGet()
                 event.packageName?.let {
-                    if (it.isNotBlank()) {
-                        lastPackageName = it.toString()
+                    val pkg = it.toString()
+                    if (pkg.isNotBlank()) {
+                        lastPackageName = pkg
+                        checkAndHandleBankPackage(pkg)
                     }
+                }
+            }
+        }
+    }
+
+    private fun checkAndHandleBankPackage(packageName: String) {
+        if (AutomationSecurity.isPackageDenied(packageName)) {
+            if (!pausedForBank) {
+                pausedForBank = true
+                Log.w(TAG, "Bank/Gov app detected ($packageName). Pausing accessibility service.")
+                if (hasWriteSecureSettings(this)) {
+                    disableAccessibilityService(this)
+                } else {
+                    Log.w(TAG, "WRITE_SECURE_SETTINGS permission not granted. Prompting user to temporarily disable accessibility for bank app.")
+                }
+            }
+        } else {
+            if (pausedForBank) {
+                pausedForBank = false
+                Log.i(TAG, "Left bank/gov app ($packageName). Re-enabling accessibility service.")
+                if (hasWriteSecureSettings(this)) {
+                    enableAccessibilityService(this)
                 }
             }
         }
@@ -82,6 +111,60 @@ class JarvisAccessibilityService : AccessibilityService() {
                 }
             }
             return false
+        }
+
+        fun hasWriteSecureSettings(context: Context): Boolean {
+            return context.checkCallingOrSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+        }
+
+        fun disableAccessibilityService(context: Context) {
+            if (!hasWriteSecureSettings(context)) return
+            try {
+                val expectedServiceName = "${context.packageName}/${JarvisAccessibilityService::class.java.canonicalName}"
+                val enabledServices = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ) ?: ""
+                val servicesList = enabledServices.split(":").filter { it.isNotBlank() && !it.equals(expectedServiceName, ignoreCase = true) }
+                val newEnabledServices = servicesList.joinToString(":")
+                Settings.Secure.putString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    newEnabledServices
+                )
+                Log.i(TAG, "Disabled accessibility service via WRITE_SECURE_SETTINGS")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to disable accessibility service: ${e.message}")
+            }
+        }
+
+        fun enableAccessibilityService(context: Context) {
+            if (!hasWriteSecureSettings(context)) return
+            try {
+                val expectedServiceName = "${context.packageName}/${JarvisAccessibilityService::class.java.canonicalName}"
+                val enabledServices = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ) ?: ""
+                val servicesList = enabledServices.split(":").filter { it.isNotBlank() }.toMutableList()
+                if (!servicesList.any { it.equals(expectedServiceName, ignoreCase = true) }) {
+                    servicesList.add(expectedServiceName)
+                    val newEnabledServices = servicesList.joinToString(":")
+                    Settings.Secure.putString(
+                        context.contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        newEnabledServices
+                    )
+                    Settings.Secure.putInt(
+                        context.contentResolver,
+                        Settings.Secure.ACCESSIBILITY_ENABLED,
+                        1
+                    )
+                    Log.i(TAG, "Enabled accessibility service via WRITE_SECURE_SETTINGS")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to enable accessibility service: ${e.message}")
+            }
         }
     }
 }

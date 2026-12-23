@@ -80,6 +80,7 @@ data class WakeSettings(
     val clap: Boolean = true,
     val headsetButton: Boolean = false,
     val alwaysOnBackground: Boolean = false,
+    val guestModeEnabled: Boolean = false
 )
 
 data class VoiceOption(val id: String, val label: String)
@@ -149,6 +150,7 @@ interface HomeActions {
     fun onSend(text: String)
     fun onWakeChange(settings: WakeSettings)
     fun onVoiceChange(settings: VoiceSettings)
+    fun onToggleGuestMode(enabled: Boolean) {}
     fun onToggleAllowedApp(packageName: String, isAllowed: Boolean) {}
     fun onUpdateQuietHours(startHour: Int, endHour: Int) {}
     fun onToggleCalendarTriggers(enabled: Boolean) {}

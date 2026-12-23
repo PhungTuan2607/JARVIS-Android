@@ -548,18 +548,19 @@ class ToolExecutor(
             val timeArg = parsedGraphForPrompt?.triggerValue?.ifBlank { null }
                 ?: args.optString("time", args.optString("triggerTime", "08:00")).trim()
             val owner1Name = getOwnerTemplates().firstOrNull { it.id == 1 }?.name
+            val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
             val promptMsg = when (name) {
-                "forget_memory" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa mục ghi nhớ '$keyArg' không?"
-                "delete_todo" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa việc cần làm '${args.optString("title")}' không?"
-                "place_call" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn gọi tới số '${args.optString("phoneNumber")}' không?"
-                "send_email" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn mở soạn email tới '${args.optString("to")}' với tiêu đề '${args.optString("subject")}' không?"
-                "create_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn tạo sự kiện '${args.optString("title")}' không?"
-                "delete_calendar_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn hủy sự kiện '${args.optString("title")}' không?"
-                "delete_note" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa ghi chú '${args.optString("title").ifBlank { "#${args.optLong("note_id", -1L)}" }}' không?"
-                "update_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn cập nhật sự kiện lịch #${args.optLong("event_id", -1L)} không?"
-                "create_automation", "create_workflow", "create_workflow_graph" -> "${VoicePersona.resolveCapitalizedAddress(1, owner1Name)}, ngài có chắc muốn tạo tự động hóa '$nameArg' vào lúc $timeArg không?"
-                "delete_automation", "delete_workflow" -> "${VoicePersona.resolveCapitalizedAddress(1, owner1Name)}, ngài có chắc muốn xóa tự động hóa '$nameArg' không?"
-                else -> "Thao tác '$name' yêu cầu phê duyệt từ chủ nhân."
+                "forget_memory" -> "$addr, ngài có chắc chắn muốn xóa mục ghi nhớ '$keyArg' không?"
+                "delete_todo" -> "$addr, ngài có chắc chắn muốn xóa việc cần làm '${args.optString("title")}' không?"
+                "place_call" -> "$addr, ngài có chắc chắn muốn gọi tới số '${args.optString("phoneNumber")}' không?"
+                "send_email" -> "$addr, ngài có chắc chắn muốn soạn email tới '${args.optString("to")}' không?"
+                "create_event" -> "$addr, ngài có chắc chắn muốn tạo sự kiện '${args.optString("title")}' không?"
+                "delete_calendar_event" -> "$addr, ngài có chắc chắn muốn hủy sự kiện '${args.optString("title")}' không?"
+                "delete_note" -> "$addr, ngài có chắc chắn muốn xóa ghi chú '${args.optString("title").ifBlank { "#${args.optLong("note_id", -1L)}" }}' không?"
+                "update_event" -> "$addr, ngài có chắc chắn muốn cập nhật sự kiện lịch #${args.optLong("event_id", -1L)} không?"
+                "create_automation", "create_workflow", "create_workflow_graph" -> "$addr, ngài có chắc muốn tạo tự động hóa '$nameArg' vào lúc $timeArg không?"
+                "delete_automation", "delete_workflow" -> "$addr, ngài có chắc muốn xóa tự động hóa '$nameArg' không?"
+                else -> "$addr, thao tác này yêu cầu xác nhận từ ngài."
             }
 
             val res = ToolResult(
@@ -880,7 +881,7 @@ class ToolExecutor(
 
             "add_vocabulary" -> {
                 if (!isOwner) {
-                    val err = errorResult("Chỉ chủ nhân mới có quyền bổ sung từ vựng riêng.")
+                    val err = errorResult("Xin lỗi quý khách, tính năng này cần xác thực chủ nhân.")
                     logAction("add_vocabulary", "guest_rejected", riskCode, "REJECTED", err.data.toString())
                     return err
                 }
@@ -1627,7 +1628,7 @@ class ToolExecutor(
 
                 if (!isOwner) {
                     val err = errorResult(
-                        "Vui lòng xác thực giọng chủ nhân để lưu trí nhớ",
+                        "Xin lỗi quý khách, tính năng này cần xác thực chủ nhân.",
                         code = "needs_owner_auth"
                     )
                     logAction("remember", "", riskCode, "REJECTED", err.data.toString())

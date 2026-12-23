@@ -10,6 +10,8 @@ sealed class SecurityCheckResult {
 
 object AutomationSecurity {
 
+    val denyList: Set<String> get() = BANKING_AND_GOV_PACKAGES
+
     private val BANKING_AND_GOV_PACKAGES = setOf(
         "com.vnpay",
         "com.momo",

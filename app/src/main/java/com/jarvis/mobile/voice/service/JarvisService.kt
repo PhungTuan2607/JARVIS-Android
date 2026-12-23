@@ -297,9 +297,11 @@ class JarvisService : Service() {
             state: JarvisState,
             isVerifying: Boolean,
             isOwnerActive: Boolean,
-            remainingMinutes: Int
+            remainingMinutes: Int,
+            isGuestMode: Boolean = false
         ): String {
             return when {
+                isGuestMode -> "Chế độ khách - mic tắt"
                 isVerifying -> "🎤 Đang xác thực..."
                 isOwnerActive -> "🟢 Chủ nhân — phiên còn $remainingMinutes phút"
                 state is JarvisState.Muted -> "⚪ Chế độ công khai (MUTED)"
@@ -563,6 +565,9 @@ class JarvisService : Service() {
     private var lastSpeakerSource = WakeSource.UNKNOWN.name
     @Volatile
     private var wakeEnabledSetting = false
+    @Volatile
+    private var isGuestModeEnabled = false
+    private var lastGuestRejectTimeMs = 0L
     @Volatile
     private var userMutedSetting = false
     @Volatile
@@ -888,6 +893,31 @@ class JarvisService : Service() {
         scope.launch {
             repo.soundFeedbackEnabledFlow.collect { enabled ->
                 soundFeedbackEnabled = enabled
+            }
+        }
+        scope.launch {
+            repo.guestModeEnabledFlow.collect { enabled ->
+                isGuestModeEnabled = enabled
+                if (enabled) {
+                    _wakeWordOn.value = false
+                    try {
+                        detector?.stopListening()
+                        clapDetector?.stopListening()
+                        audioPipeline?.stop()
+                        audioPipeline?.release()
+                        audioPipeline = null
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Error stopping audio pipeline for guest mode: ${e.message}")
+                    }
+                    updateState(JarvisState.Muted)
+                    updateNotificationContent(JarvisState.Muted)
+                } else {
+                    _wakeWordOn.value = wakeEnabledSetting && !userMutedSetting
+                    if (wakeEnabledSetting && !userMutedSetting) {
+                        transitionToStandby()
+                    }
+                    updateNotificationContent(_state.value)
+                }
             }
         }
 
@@ -1228,7 +1258,7 @@ class JarvisService : Service() {
         sttEngine?.stopListening()
         silentKeeper?.start()
 
-        if (!_wakeWordOn.value && !isLiveModeEnabled) {
+        if (isGuestModeEnabled || (!_wakeWordOn.value && !isLiveModeEnabled)) {
             detector?.stopListening()
             clapDetector?.stopListening()
             audioPipeline?.release()
@@ -1252,9 +1282,10 @@ class JarvisService : Service() {
                 }
                 updateState(JarvisState.Standby)
 
-                if (_wakeWordOn.value) {
+                if (_wakeWordOn.value && !isGuestModeEnabled) {
                     detector?.startListening(pipeline, object : WakeWordDetector.Listener {
                         override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
+                            if (isGuestModeEnabled) return
                             val score = _kwsScore.value ?: 0f
                             Log.i(TAG, "WAKE source=WAKE_WORD score=$score at timestamp=$detectedTimestampMs (start=$keywordStartTimestampMs)")
                             transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "WAKE_WORD", score = score)
@@ -1267,6 +1298,7 @@ class JarvisService : Service() {
 
                     clapDetector?.startListening(pipeline, object : WakeWordDetector.Listener {
                         override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
+                            if (isGuestModeEnabled) return
                             Log.i(TAG, "WAKE source=CLAP score=1.0 at timestamp=$detectedTimestampMs")
                             transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "CLAP", score = 1.0f)
                         }
@@ -1657,21 +1689,31 @@ class JarvisService : Service() {
         val isOwner = isOwnerSessionAuthenticated()
         Log.i(TAG, "Brain.ask request received (chars=${prompt.length}, isOwner=$isOwner)")
 
-        // THÊM LOGIC KIỂM TRA NGƯỜI LẠ (Mục 6.1)
+        // THÊM LOGIC KIỂM TRA NGƯỜI LẠ / KHÁCH (Mục 6.1)
         if (!isOwner) {
             val lowerPrompt = prompt.lowercase(Locale.getDefault())
             val isPublicQuery = lowerPrompt.contains("giờ") || lowerPrompt.contains("thời tiết") ||
                     lowerPrompt.contains("ngày mấy") || lowerPrompt.contains("thứ mấy") ||
-                    lowerPrompt.contains("giá vàng") || lowerPrompt.contains("tin tức") ||
-                    lowerPrompt.contains("hôm nay")
+                    lowerPrompt.contains("ngày") || lowerPrompt.contains("thứ") ||
+                    lowerPrompt.contains("pin") || lowerPrompt.contains("giá vàng") ||
+                    lowerPrompt.contains("tin tức") || lowerPrompt.contains("hôm nay") ||
+                    lowerPrompt.contains("mấy") || lowerPrompt.contains("cộng") ||
+                    lowerPrompt.contains("trừ") || lowerPrompt.contains("nhân") ||
+                    lowerPrompt.contains("chia") || lowerPrompt.contains("bằng bao nhiêu")
 
             if (!isPublicQuery) {
                 Log.w(TAG, "Blocked guest command (chars=${prompt.length})")
-                val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
-                handleVoiceError(
-                    hudMessage = "Từ chối: Chưa xác minh giọng chủ nhân",
-                    speakText = "Xin lỗi ${title}, tôi chỉ thực hiện lệnh này khi có chủ nhân."
-                )
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastGuestRejectTimeMs > 10_000L) {
+                    lastGuestRejectTimeMs = now
+                    handleVoiceError(
+                        hudMessage = "Từ chối: Cần xác minh giọng chủ nhân",
+                        speakText = "Xin lỗi quý khách, tính năng này cần xác thực chủ nhân."
+                    )
+                } else {
+                    cancelTimeouts()
+                    transitionToStandby()
+                }
                 return // Chặn không cho gọi Brain
             }
         }

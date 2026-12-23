@@ -48,6 +48,7 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val WAKE_HEADSET = booleanPreferencesKey("wake_headset")
         private val ALWAYS_ON_BACKGROUND = booleanPreferencesKey("always_on_background")
         private val IS_USER_MUTED = booleanPreferencesKey("is_user_muted")
+        private val GUEST_MODE_ENABLED = booleanPreferencesKey("guest_mode_enabled")
         private val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
         private val SOUND_FEEDBACK_ENABLED = booleanPreferencesKey("sound_feedback_enabled")
         private val APP_LANGUAGE = stringPreferencesKey("app_language")
@@ -93,7 +94,8 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
             sensitivity = prefs[WAKE_SENSITIVITY] ?: 0.55f,
             clap = prefs[WAKE_CLAP] ?: (prefs[CLAP_ENABLED] ?: true),
             headsetButton = prefs[WAKE_HEADSET] ?: false,
-            alwaysOnBackground = prefs[ALWAYS_ON_BACKGROUND] ?: false
+            alwaysOnBackground = prefs[ALWAYS_ON_BACKGROUND] ?: false,
+            guestModeEnabled = prefs[GUEST_MODE_ENABLED] ?: false
         )
     }
 
@@ -134,6 +136,10 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         prefs[SOUND_FEEDBACK_ENABLED] ?: false
     }
 
+    override val guestModeEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[GUEST_MODE_ENABLED] ?: false
+    }
+
     override val languageFlow: Flow<String> = context.dataStore.data.map { prefs ->
         prefs[APP_LANGUAGE] ?: "vi"
     }
@@ -159,6 +165,14 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
     override suspend fun saveSoundFeedbackEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[SOUND_FEEDBACK_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun isGuestModeEnabled(): Boolean = guestModeEnabledFlow.first()
+
+    override suspend fun saveGuestModeEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[GUEST_MODE_ENABLED] = enabled
         }
     }
 
@@ -225,6 +239,7 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
             prefs[CLAP_ENABLED] = settings.clap
             prefs[WAKE_HEADSET] = settings.headsetButton
             prefs[ALWAYS_ON_BACKGROUND] = settings.alwaysOnBackground
+            prefs[GUEST_MODE_ENABLED] = settings.guestModeEnabled
         }
     }
 

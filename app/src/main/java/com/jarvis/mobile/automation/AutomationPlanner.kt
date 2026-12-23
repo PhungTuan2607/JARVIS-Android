@@ -85,7 +85,7 @@ ${AutomationSecurity.wrapUiSnapshot(scanResult.snapshotText)}"""
                 modelRouter.routeAndGenerate(request).result.text
             } catch (e: Exception) {
                 Log.e(TAG, "Step $step: LLM call failed", e)
-                return "Không thể kết nối bộ não để lập kế hoạch tự động hóa: ${e.message}"
+                return "Tôi đang gặp gián đoạn kết nối, xin ngài thử lại sau ít phút."
             }
 
             var action = parseActionJson(llmText)

@@ -182,15 +182,15 @@ class ProactiveEventEngine(
                 val owner1Name = getOwnerName(1)
                 val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
                 val fallbackText = when (eventType) {
-                    "BATTERY_LOW" -> "$addr, dung lượng pin đang ở mức $value%, ngài nên cắm sạc."
+                    "BATTERY_LOW" -> "$addr, dung lượng pin đang ở mức $value%, xin ngài lưu ý cắm sạc."
                     "BATTERY_CRITICAL" -> "$addr, dung lượng pin sắp cạn chỉ còn $value%, ngài cần cắm sạc ngay lập tức."
-                    "NETWORK_LOST" -> "$addr, thiết bị đã mất kết nối mạng."
+                    "NETWORK_LOST" -> "$addr, thiết bị vừa mất kết nối mạng."
                     "THERMAL_HIGH" -> "$addr, thiết bị đang quá nhiệt, tôi khuyên ngài nên tạm nghỉ sử dụng."
                     "THERMAL_CRITICAL" -> "$addr, thiết bị đang ở nhiệt độ rất cao, ngài cần để máy nghỉ ngay."
                     "POWER_CONNECTED" -> "$addr, thiết bị đã được cắm sạc."
                     "POWER_DISCONNECTED" -> "$addr, thiết bị đã ngắt sạc."
-                    "BLUETOOTH_CONNECTED" -> if (value == "bluetooth") "$addr, đã kết nối với thiết bị Bluetooth." else "$addr, đã kết nối với tai nghe $value."
-                    "BLUETOOTH_DISCONNECTED" -> "$addr, thiết bị Bluetooth đã mất kết nối."
+                    "BLUETOOTH_CONNECTED" -> if (value == "bluetooth") "$addr, đã kết nối thành công với thiết bị Bluetooth." else "$addr, đã kết nối thành công với tai nghe $value."
+                    "BLUETOOTH_DISCONNECTED" -> "$addr, thiết bị Bluetooth đã ngắt kết nối."
                     "CALENDAR_UPCOMING" -> "$addr, $value."
                     else -> "$addr, hệ thống vừa ghi nhận sự kiện $eventType."
                 }
@@ -204,8 +204,9 @@ class ProactiveEventEngine(
                 }
                 Log.e("PROACTIVE_DEBUG", "3.2. Brain.ask() đã trả về kết quả: ${reply?.text}")
 
-                val finalSpeakText = if (reply != null && !reply.isError && reply.text.isNotBlank() && !reply.text.contains("Không thể kết nối")) {
-                    reply.text
+                val replyText = reply?.text.orEmpty()
+                val finalSpeakText = if (reply != null && !reply.isError && replyText.isNotBlank() && !replyText.contains("gián đoạn") && !replyText.contains("kết nối")) {
+                    replyText
                 } else {
                     Log.w("PROACTIVE_DEBUG", "Local LLM rỗng/lỗi, sử dụng câu thông báo tĩnh fallback: '$fallbackText'")
                     fallbackText
