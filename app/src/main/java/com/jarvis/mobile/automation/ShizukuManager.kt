@@ -37,6 +37,7 @@ object ShizukuManager {
     )
 
     private var initialized = false
+    private var appContext: Context? = null
     private val _statusFlow = MutableStateFlow(ShizukuStatus.NOT_RUNNING)
     val statusFlow: StateFlow<ShizukuStatus> = _statusFlow.asStateFlow()
 
@@ -56,6 +57,7 @@ object ShizukuManager {
     }
 
     fun init(context: Context) {
+        appContext = context.applicationContext
         if (initialized) return
         initialized = true
         try {
@@ -65,7 +67,7 @@ object ShizukuManager {
         } catch (e: Exception) {
             Log.e(TAG, "Error registering Shizuku listeners: ${e.message}")
         }
-        updateStatus(context)
+        updateStatus()
     }
 
     fun isRunning(): Boolean {
@@ -85,9 +87,10 @@ object ShizukuManager {
         }
     }
 
-    fun isInstalled(context: Context): Boolean {
+    fun isInstalled(context: Context? = null): Boolean {
         if (isRunning()) return true
-        val pm = try { context.packageManager } catch (_: Exception) { null } ?: return false
+        val ctx = context ?: appContext ?: return false
+        val pm = try { ctx.packageManager } catch (_: Exception) { null } ?: return false
         for (pkg in SHIZUKU_PACKAGES) {
             try {
                 pm.getPackageInfo(pkg, 0)
@@ -98,34 +101,33 @@ object ShizukuManager {
     }
 
     fun getStatus(context: Context? = null): ShizukuStatus {
-        if (!isRunning()) {
-            return if (context != null && isInstalled(context)) {
-                ShizukuStatus.NOT_RUNNING
-            } else if (context != null) {
-                ShizukuStatus.NOT_INSTALLED
+        val ctx = context ?: appContext
+        val running = isRunning()
+        if (running) {
+            return if (hasPermission()) {
+                ShizukuStatus.CONNECTED
             } else {
-                ShizukuStatus.NOT_RUNNING
+                ShizukuStatus.PERMISSION_DENIED
             }
-        }
-        return if (hasPermission()) {
-            ShizukuStatus.CONNECTED
         } else {
-            ShizukuStatus.PERMISSION_DENIED
+            val installed = if (ctx != null) isInstalled(ctx) else false
+            return if (installed) {
+                ShizukuStatus.NOT_RUNNING
+            } else {
+                ShizukuStatus.NOT_INSTALLED
+            }
         }
     }
 
     fun updateStatus(context: Context? = null) {
-        _statusFlow.value = getStatus(context)
+        val ctx = context ?: appContext
+        _statusFlow.value = getStatus(ctx)
     }
 
     fun requestPermission(requestCode: Int = REQUEST_CODE_PERMISSION) {
         if (!isRunning()) return
         try {
-            if (Shizuku.shouldShowRequestPermissionRationale()) {
-                Shizuku.requestPermission(requestCode)
-            } else {
-                Shizuku.requestPermission(requestCode)
-            }
+            Shizuku.requestPermission(requestCode)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to request Shizuku permission: ${e.message}")
         }
@@ -143,7 +145,7 @@ object ShizukuManager {
                 }
             }
         }
-        // Fallback: Open Play Store or Shizuku guide
+        // Fallback: Open Play Store or Shizuku guide if app is NOT installed
         try {
             val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=moe.shizuku.privileged.api")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

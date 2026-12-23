@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
@@ -31,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -50,6 +52,10 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
     val context = LocalContext.current
     val shizukuStatus by ShizukuManager.statusFlow.collectAsState()
 
+    LaunchedEffect(Unit) {
+        ShizukuManager.updateStatus(context)
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier
@@ -58,18 +64,19 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val (shizukuBtnText, shizukuBtnColor) = when (shizukuStatus) {
-                ShizukuStatus.CONNECTED -> "Shizuku: Đã kết nối" to JC.ChipOn
-                ShizukuStatus.PERMISSION_DENIED -> "Xin quyền Shizuku" to JC.Blue
-                ShizukuStatus.NOT_RUNNING -> "Mở app Shizuku" to JC.Blue
-                ShizukuStatus.NOT_INSTALLED -> "Cài đặt Shizuku" to JC.Blue
+            val (shizukuBtnText, shizukuBtnColor, shizukuBtnIcon) = when (shizukuStatus) {
+                ShizukuStatus.CONNECTED -> Triple("Shizuku: Đã kết nối", JC.ChipOn, Icons.Filled.Refresh)
+                ShizukuStatus.PERMISSION_DENIED -> Triple("Cấp quyền Shizuku", JC.Blue, Icons.Filled.VpnKey)
+                ShizukuStatus.NOT_RUNNING -> Triple("Mở Shizuku", JC.Blue, Icons.Filled.Terminal)
+                ShizukuStatus.NOT_INSTALLED -> Triple("Cài đặt Shizuku", JC.Blue, Icons.Filled.Terminal)
             }
 
             Button(
                 onClick = {
                     when (shizukuStatus) {
+                        ShizukuStatus.CONNECTED -> ShizukuManager.updateStatus(context)
                         ShizukuStatus.PERMISSION_DENIED -> ShizukuManager.requestPermission()
-                        ShizukuStatus.CONNECTED, ShizukuStatus.NOT_RUNNING, ShizukuStatus.NOT_INSTALLED -> {
+                        ShizukuStatus.NOT_RUNNING, ShizukuStatus.NOT_INSTALLED -> {
                             ShizukuManager.openShizukuApp(context)
                         }
                     }
@@ -82,7 +89,7 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
-                    if (shizukuStatus == ShizukuStatus.PERMISSION_DENIED) Icons.Filled.VpnKey else Icons.Filled.Terminal,
+                    shizukuBtnIcon,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
@@ -123,17 +130,17 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                         "Trạng thái hoạt động bình thường. JARVIS có thể tự động thực hiện thao tác qua Shizuku shell mà không cần bật Trợ năng."
                     )
                     ShizukuStatus.PERMISSION_DENIED -> Triple(
-                        "Shizuku: Chưa cấp quyền",
+                        "Chưa cấp quyền Shizuku",
                         JC.BlueLight,
-                        "Dịch vụ Shizuku đang chạy trên thiết bị nhưng JARVIS chưa được cấp quyền. Vui lòng bấm xin quyền để bắt đầu."
+                        "Dịch vụ Shizuku đang chạy trên thiết bị nhưng JARVIS chưa được cấp quyền. Vui lòng bấm 'Cấp quyền Shizuku' để bắt đầu."
                     )
                     ShizukuStatus.NOT_RUNNING -> Triple(
-                        "Shizuku: Chưa chạy",
+                        "Shizuku chưa chạy",
                         JC.TextDim,
-                        "Dịch vụ Shizuku chưa khởi chạy. Vui lòng bật Shizuku qua ADB Wireless hoặc cắm cáp máy tính."
+                        "Đã cài đặt Shizuku nhưng dịch vụ chưa khởi chạy. Vui lòng mở app Shizuku và kích hoạt dịch vụ qua Wireless Debugging / ADB hoặc khởi động lại Shizuku sau reboot."
                     )
                     ShizukuStatus.NOT_INSTALLED -> Triple(
-                        "Shizuku: Chưa cài đặt",
+                        "Shizuku chưa cài đặt",
                         JC.TextDim,
                         "Chưa tìm thấy ứng dụng Shizuku trên máy. Cài đặt Shizuku để JARVIS điều khiển thiết bị an toàn, không bị app ngân hàng chặn."
                     )
