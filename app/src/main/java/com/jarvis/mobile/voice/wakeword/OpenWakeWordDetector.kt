@@ -177,10 +177,10 @@ class OpenWakeWordDetector(
         val kwInput = FloatArray(EMB_WINDOW * EMB_DIM)
         embeddings.forEachIndexed { i, e -> System.arraycopy(e, 0, kwInput, i * EMB_DIM, EMB_DIM) }
 
-        val sensitivityScale = (1.2f - sensitivity).coerceIn(0.2f, 1.2f)
-        val effectiveThresholdHey = threshold * sensitivityScale
-        val effectiveThresholdJarvis = thresholdJarvis * sensitivityScale
-        val effectiveThresholdAssistant = thresholdAssistant * sensitivityScale
+        val sensitivityScale = (1.5f - sensitivity).coerceIn(0.4f, 1.5f)
+        val effectiveThresholdHey = (threshold * sensitivityScale).coerceAtLeast(0.25f)
+        val effectiveThresholdJarvis = (thresholdJarvis * sensitivityScale).coerceAtLeast(0.25f)
+        val effectiveThresholdAssistant = (thresholdAssistant * sensitivityScale).coerceAtLeast(0.25f)
 
         val scoreHey = run(kwSession, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
         val scoreJarvis = jarvisSession?.let { session ->
@@ -190,13 +190,13 @@ class OpenWakeWordDetector(
             run(session, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
         } ?: 0f
 
-        if (scoreJarvis > 0.1f) {
+        if (scoreJarvis >= 0.20f) {
             Log.i(TAG, "WAKE source=OWW model=jarvis score=$scoreJarvis threshold=$effectiveThresholdJarvis")
         }
-        if (scoreHey > 0.1f) {
+        if (scoreHey >= 0.20f) {
             Log.d(TAG, "WAKE source=OWW model=hey_jarvis score=$scoreHey threshold=$effectiveThresholdHey")
         }
-        if (scoreAssistant > 0.1f) {
+        if (scoreAssistant >= 0.20f) {
             Log.d(TAG, "WAKE source=OWW model=assistant score=$scoreAssistant threshold=$effectiveThresholdAssistant")
         }
 

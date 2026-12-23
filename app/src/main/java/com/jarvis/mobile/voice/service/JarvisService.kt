@@ -71,6 +71,7 @@ import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.audio.AudioPipeline
 import com.jarvis.mobile.voice.audio.AudioRouteManager
 import com.jarvis.mobile.voice.audio.AudioRouteState
+import com.jarvis.mobile.voice.audio.AudioUtils
 import com.jarvis.mobile.voice.audio.SilentAudioKeeper
 import com.jarvis.mobile.voice.live.GeminiLiveEngine
 import org.json.JSONObject
@@ -1267,6 +1268,23 @@ class JarvisService : Service() {
                     detector?.startListening(pipeline, object : WakeWordDetector.Listener {
                         override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
                             if (isGuestModeEnabled) return
+
+                            // Speech/Energy Gate check
+                            val startTimeMs = keywordStartTimestampMs.coerceAtLeast(detectedTimestampMs - 1200L)
+                            val preRollChunks = audioPipeline?.readPcmSince(startTimeMs).orEmpty()
+                            val noiseFloor = audioPipeline?.getNoiseFloorRms() ?: 50.0
+                            val speechCheck = AudioUtils.hasSpeechEnergy(
+                                chunks = preRollChunks,
+                                noiseFloorRms = noiseFloor,
+                                minRmsThreshold = 300.0,
+                                minSpeechFrames = 3
+                            )
+
+                            if (!speechCheck.hasSpeech) {
+                                Log.w(TAG, "WAKE rejected: low speech energy rms=${speechCheck.maxRms} speechFrames=${speechCheck.speechFrameCount} noiseFloor=${speechCheck.noiseFloorRms}")
+                                return
+                            }
+
                             val score = _kwsScore.value ?: 0f
                             Log.i(TAG, "WAKE source=WAKE_WORD score=$score at timestamp=$detectedTimestampMs (start=$keywordStartTimestampMs)")
                             transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "WAKE_WORD", score = score)
