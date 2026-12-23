@@ -68,6 +68,7 @@ import com.jarvis.mobile.tools.ToolExecutor
 import android.media.AudioAttributes
 import android.media.AudioManager
 import com.jarvis.mobile.voice.VoiceManager
+import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.model.VoiceState
 import com.jarvis.mobile.voice.model.VoiceStatus
@@ -1190,11 +1191,13 @@ class HomeViewModel @JvmOverloads constructor(
                 }
                 val list = mutableListOf<OwnerUiModel>()
                 val t1 = templates.find { it.id == 1 }
-                list.add(OwnerUiModel(id = 1, name = t1?.name ?: "Chủ nhân 1", isEnrolled = t1 != null, threshold = t1?.thresholdOverride))
+                val t1DefaultName = VoicePersona.resolveOwnerTitle(1, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                list.add(OwnerUiModel(id = 1, name = t1?.name?.ifBlank { null } ?: t1DefaultName, isEnrolled = t1 != null, threshold = t1?.thresholdOverride))
 
                 val t2 = templates.find { it.id == 2 }
+                val t2DefaultName = VoicePersona.resolveOwnerTitle(2, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
                 if (t2 != null || list.any { it.isEnrolled }) {
-                    list.add(OwnerUiModel(id = 2, name = t2?.name ?: "Chủ nhân 2", isEnrolled = t2 != null, threshold = t2?.thresholdOverride))
+                    list.add(OwnerUiModel(id = 2, name = t2?.name?.ifBlank { null } ?: t2DefaultName, isEnrolled = t2 != null, threshold = t2?.thresholdOverride))
                 }
 
                 _ownerList.value = list

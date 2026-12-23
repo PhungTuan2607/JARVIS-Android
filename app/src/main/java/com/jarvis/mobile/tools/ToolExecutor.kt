@@ -39,6 +39,7 @@ import android.util.Log
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
+import com.jarvis.mobile.automation.AutomationSecurity
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.OwnerConversationEntity
@@ -2161,7 +2162,7 @@ class ToolExecutor(
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasPermission) {
-            val err = errorResult("Chưa được cấp quyền đọc danh bạ (READ_CONTACTS).")
+            val err = errorResult("Tôi không có quyền đọc danh bạ, ngài vui lòng cấp quyền trong Cài đặt.")
             logAction("find_contact", name, riskCode, "ERROR", err.data.toString())
             return err
         }
@@ -2172,32 +2173,38 @@ class ToolExecutor(
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                 ContactsContract.CommonDataKinds.Phone.NUMBER
             )
-            val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-            val selectionArgs = arrayOf("%$name%")
+            val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
+            val selectionArgs = arrayOf("%$name%", "%$name%")
             val sortOrder = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
 
-            ctx.contentResolver.query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                sortOrder
-            )?.use { cursor ->
-                val nameIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                val numberIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                while (cursor.moveToNext() && results.size < 3) {
-                    val displayName = if (nameIndex >= 0) cursor.getString(nameIndex).orEmpty().trim() else ""
-                    val number = if (numberIndex >= 0) cursor.getString(numberIndex).orEmpty().trim() else ""
-                    if (displayName.isNotEmpty() && number.isNotEmpty()) {
-                        results.add(displayName to number)
+            runCatching {
+                ctx.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    sortOrder
+                )?.use { cursor ->
+                    val nameIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numberIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    while (cursor.moveToNext() && results.size < 5) {
+                        val displayName = if (nameIndex >= 0) cursor.getString(nameIndex).orEmpty().trim() else ""
+                        val number = if (numberIndex >= 0) cursor.getString(numberIndex).orEmpty().trim() else ""
+                        if (displayName.isNotEmpty() && number.isNotEmpty()) {
+                            results.add(displayName to number)
+                        }
                     }
                 }
+            }.onFailure { e ->
+                Log.e(TAG, "find_contact query='$name' error=${e.message}", e)
             }
             results
         }
 
+        Log.i(TAG, "find_contact query='$name' rows=${contacts.size}")
+
         if (contacts.isEmpty()) {
-            val err = errorResult("Không tìm thấy liên hệ")
+            val err = errorResult("Không tìm thấy liên hệ nào phù hợp với '$name'.")
             logAction("find_contact", name, riskCode, "ERROR", err.data.toString())
             return err
         }
@@ -3390,12 +3397,17 @@ class ToolExecutor(
 
             val knownPackages = mapOf(
                 "youtube" to "com.google.android.youtube",
+                "yt" to "com.google.android.youtube",
                 "maps" to "com.google.android.apps.maps",
                 "google maps" to "com.google.android.apps.maps",
                 "bản đồ" to "com.google.android.apps.maps",
                 "zalo" to "com.zing.zalo",
                 "facebook" to "com.facebook.katana",
+                "fb" to "com.facebook.katana",
+                "face" to "com.facebook.katana",
                 "messenger" to "com.facebook.orca",
+                "mess" to "com.facebook.orca",
+                "mss" to "com.facebook.orca",
                 "telegram" to "org.telegram.messenger",
                 "whatsapp" to "com.whatsapp",
                 "chrome" to "com.android.chrome",
@@ -3406,27 +3418,49 @@ class ToolExecutor(
             )
 
             val pm = ctx.packageManager
-            var launchIntent: Intent? = knownPackages[normalized]?.let { pkg ->
-                pm.getLaunchIntentForPackage(pkg)
-            }
+            var resolvedPkg = knownPackages[normalized]
+            var method = "alias"
             var resolvedLabel = appNameRaw
 
-            if (launchIntent == null) {
+            if (resolvedPkg == null) {
                 val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
                 val candidates = pm.queryIntentActivities(mainIntent, 0)
-                val matches = candidates.filter { info ->
-                    val label = info.loadLabel(pm).toString().lowercase()
-                    label == normalized || label.contains(normalized) || info.activityInfo.packageName.lowercase().contains(normalized)
+                
+                // Priority 1: Exact label match
+                var match = candidates.firstOrNull { info ->
+                    info.loadLabel(pm).toString().trim().lowercase() == normalized
                 }
-                if (matches.size > 1) {
-                    Log.w(TAG, "open_app ambiguous match for '$appNameRaw' (${matches.size} matches); picking first: ${matches.first().activityInfo.packageName}")
-                }
-                val match = matches.firstOrNull()
                 if (match != null) {
-                    launchIntent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
+                    method = "exact_label"
+                } else {
+                    // Priority 2: StartsWith label match
+                    match = candidates.firstOrNull { info ->
+                        info.loadLabel(pm).toString().trim().lowercase().startsWith(normalized)
+                    }
+                    if (match != null) {
+                        method = "startswith_label"
+                    } else {
+                        // Priority 3: Contains fallback
+                        match = candidates.firstOrNull { info ->
+                            val label = info.loadLabel(pm).toString().trim().lowercase()
+                            label.contains(normalized) || info.activityInfo.packageName.lowercase().contains(normalized)
+                        }
+                        if (match != null) method = "contains_fallback"
+                    }
+                }
+
+                if (match != null) {
+                    resolvedPkg = match.activityInfo.packageName
                     resolvedLabel = match.loadLabel(pm).toString()
                 }
+            } else {
+                val appInfo = runCatching { pm.getApplicationInfo(resolvedPkg, 0) }.getOrNull()
+                if (appInfo != null) {
+                    resolvedLabel = pm.getApplicationLabel(appInfo).toString()
+                }
             }
+
+            var launchIntent = resolvedPkg?.let { pm.getLaunchIntentForPackage(it) }
 
             if (launchIntent == null) {
                 val err = errorResult("Không tìm thấy hoặc chưa cài đặt ứng dụng '$appNameRaw'.")
@@ -3435,9 +3469,23 @@ class ToolExecutor(
                 return err
             }
 
+            val targetPackage = resolvedPkg.orEmpty()
+            Log.i(TAG, "OPEN_APP input='$appNameRaw' resolved=$targetPackage label=$resolvedLabel method=$method")
+
+            // Bank pre-check: disable accessibility before opening bank app
+            if (AutomationSecurity.isPackageDenied(targetPackage)) {
+                val hasSecureWrite = JarvisAccessibilityService.hasWriteSecureSettings(ctx)
+                Log.w(TAG, "BANK enter pkg=$targetPackage pausedForBank=true secureWrite=$hasSecureWrite")
+                if (hasSecureWrite) {
+                    JarvisAccessibilityService.disableAccessibilityService(ctx)
+                } else {
+                    Log.w(TAG, "BANK: WRITE_SECURE_SETTINGS not granted")
+                }
+            }
+
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(launchIntent)
-            Log.i(TAG, "open_app launched '$resolvedLabel' (${launchIntent.`package`})")
+            Log.i(TAG, "open_app launched '$resolvedLabel' ($targetPackage)")
             val res = ToolResult(
                 JSONObject()
                     .put("success", true)

@@ -49,21 +49,22 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     private fun checkAndHandleBankPackage(packageName: String) {
+        val hasSecureWrite = hasWriteSecureSettings(this)
         if (AutomationSecurity.isPackageDenied(packageName)) {
             if (!pausedForBank) {
                 pausedForBank = true
-                Log.w(TAG, "Bank/Gov app detected ($packageName). Pausing accessibility service.")
-                if (hasWriteSecureSettings(this)) {
+                Log.w(TAG, "BANK enter pkg=$packageName pausedForBank=true secureWrite=$hasSecureWrite")
+                if (hasSecureWrite) {
                     disableAccessibilityService(this)
                 } else {
-                    Log.w(TAG, "WRITE_SECURE_SETTINGS permission not granted. Prompting user to temporarily disable accessibility for bank app.")
+                    Log.w(TAG, "BANK: WRITE_SECURE_SETTINGS not granted")
                 }
             }
         } else {
             if (pausedForBank) {
                 pausedForBank = false
                 Log.i(TAG, "Left bank/gov app ($packageName). Re-enabling accessibility service.")
-                if (hasWriteSecureSettings(this)) {
+                if (hasSecureWrite) {
                     enableAccessibilityService(this)
                 }
             }

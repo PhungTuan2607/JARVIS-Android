@@ -283,8 +283,8 @@ class LocalBrain(
         val owner1 = templates.find { it.id == 1 }
         val owner2 = templates.find { it.id == 2 }
 
-        val owner1Name = owner1?.name ?: "Owner 1"
-        val owner2Name = owner2?.name ?: "Owner 2"
+        val owner1Name = owner1?.name?.ifBlank { null } ?: VoicePersona.resolveOwnerTitle(1, null)
+        val owner2Name = owner2?.name?.ifBlank { null } ?: VoicePersona.resolveOwnerTitle(2, null)
 
         val owner1Prefs = toolExecutor.getOwnerPreferences(1)
         val owner1Mems = toolExecutor.getOwnerMemories(1)
@@ -295,15 +295,19 @@ class LocalBrain(
         val currentAskingOwnerId = askingOwnerId ?: 1
         val askingOwnerName = if (currentAskingOwnerId == 1) owner1Name else owner2Name
 
+        val totalPrefs = if (currentAskingOwnerId == 1) owner1Prefs.size else owner2Prefs.size
+        val totalMems = if (currentAskingOwnerId == 1) owner1Mems.size else owner2Mems.size
+        Log.i(TAG, "LOCAL prompt ownerId=$currentAskingOwnerId name=$askingOwnerName prefs=$totalPrefs memory=$totalMems")
+
         val sb = StringBuilder()
-        sb.append("\n\n[SỞ THÍCH & TRÍ NHỚ MULTI-OWNER (QUẢN LÝ TỐI ĐA 2 OWNER)]\n")
-        sb.append("1. Owner 1 ($owner1Name):\n")
+        sb.append("\n\n[SỞ THÍCH & TRÍ NHỚ CHỦ NHÂN (TỐI ĐA 2 CHỦ NHÂN)]\n")
+        sb.append("1. Chủ nhân 1 ($owner1Name):\n")
         val pref1Str = if (owner1Prefs.isNotEmpty()) owner1Prefs.joinToString("; ") { "${it.key}: ${it.value}" } else "Chưa có sở thích riêng"
         val mem1Str = if (owner1Mems.isNotEmpty()) owner1Mems.joinToString("; ") { it.content } else "Chưa có ghi nhớ riêng"
         sb.append("   - Sở thích: $pref1Str\n")
         sb.append("   - Ghi nhớ: $mem1Str\n")
 
-        sb.append("2. Owner 2 ($owner2Name):\n")
+        sb.append("2. Chủ nhân 2 ($owner2Name):\n")
         val pref2Str = if (owner2Prefs.isNotEmpty()) owner2Prefs.joinToString("; ") { "${it.key}: ${it.value}" } else "Chưa có sở thích riêng"
         val mem2Str = if (owner2Mems.isNotEmpty()) owner2Mems.joinToString("; ") { it.content } else "Chưa có ghi nhớ riêng"
         sb.append("   - Sở thích: $pref2Str\n")
@@ -311,9 +315,9 @@ class LocalBrain(
 
         sb.append("\n[NGƯỜI ĐANG HỎI]: Owner $currentAskingOwnerId ($askingOwnerName)\n")
         sb.append("HƯỚNG DẪN TƯ VẤN & ĐỀ XUẤT:\n")
-        sb.append("- Owner 1 thích $pref1Str. Owner 2 thích $pref2Str. Người hỏi hiện tại là $askingOwnerName (Owner $currentAskingOwnerId).\n")
-        sb.append("- Hãy đưa ra đề xuất phù hợp chính cho $askingOwnerName, đồng thời có thể nhắc khéo sở thích của cả hai owner để đưa ra phương án ăn uống/hoạt động hòa hợp cả 2.\n")
-        sb.append("[HẾT MULTI-OWNER]\n")
+        sb.append("- Tên/danh xưng chủ nhân đang giao tiếp: $askingOwnerName. BẮT BUỘC xưng 'tôi' và gọi tên/danh xưng '$askingOwnerName'.\n")
+        sb.append("- Sở thích đã ghi nhận: $pref1Str.\n")
+        sb.append("[HẾT TRÍ NHỚ CHỦ NHÂN]\n")
 
         return sb.toString()
     }

@@ -93,7 +93,7 @@ class AndroidTextToSpeech(
                             if (utteranceId != null) {
                                 utteranceMap.remove(utteranceId)
                             }
-                            if (utteranceId == lastQueuedUtteranceId) {
+                            if (utteranceId == lastQueuedUtteranceId && utteranceMap.isEmpty()) {
                                 this@AndroidTextToSpeech.listener?.onSpeechCompleted()
                             }
                         }
@@ -176,10 +176,15 @@ class AndroidTextToSpeech(
         speakStreaming(sentences)
     }
 
-    override fun speakStreaming(sentences: List<String>) {
+    override fun speakStreaming(sentences: List<String>, flush: Boolean) {
         if (!initialized || sentences.isEmpty()) {
             listener?.onError("TTS chưa sẵn sàng hoặc nội dung trống")
             return
+        }
+
+        if (flush) {
+            utteranceMap.clear()
+            engine?.stop()
         }
 
         val ttsParams = Bundle().apply {
@@ -195,13 +200,15 @@ class AndroidTextToSpeech(
 
         var anyQueued = false
         queuedUtterances.forEachIndexed { index, (utteranceId, sentence) ->
-            val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val queueMode = if (flush && index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val result = engine?.speak(
                 sentence,
                 queueMode,
                 ttsParams,
                 utteranceId
             )
+
+            Log.i(TAG, "TTS chunk len=${sentence.length} flush=${flush && index == 0} queued=${utteranceMap.size} utteranceId=$utteranceId result=$result")
 
             if (result == TextToSpeech.SUCCESS) {
                 anyQueued = true

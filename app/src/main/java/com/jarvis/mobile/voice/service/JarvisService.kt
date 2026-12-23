@@ -898,26 +898,7 @@ class JarvisService : Service() {
         scope.launch {
             repo.guestModeEnabledFlow.collect { enabled ->
                 isGuestModeEnabled = enabled
-                if (enabled) {
-                    _wakeWordOn.value = false
-                    try {
-                        detector?.stopListening()
-                        clapDetector?.stopListening()
-                        audioPipeline?.stop()
-                        audioPipeline?.release()
-                        audioPipeline = null
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Error stopping audio pipeline for guest mode: ${e.message}")
-                    }
-                    updateState(JarvisState.Muted)
-                    updateNotificationContent(JarvisState.Muted)
-                } else {
-                    _wakeWordOn.value = wakeEnabledSetting && !userMutedSetting
-                    if (wakeEnabledSetting && !userMutedSetting) {
-                        transitionToStandby()
-                    }
-                    updateNotificationContent(_state.value)
-                }
+                updateNotificationContent(_state.value)
             }
         }
 
@@ -1258,7 +1239,7 @@ class JarvisService : Service() {
         sttEngine?.stopListening()
         silentKeeper?.start()
 
-        if (isGuestModeEnabled || (!_wakeWordOn.value && !isLiveModeEnabled)) {
+        if (!_wakeWordOn.value && !isLiveModeEnabled) {
             detector?.stopListening()
             clapDetector?.stopListening()
             audioPipeline?.release()
@@ -2041,9 +2022,12 @@ class JarvisService : Service() {
         val clean = AndroidTextToSpeech.stripMarkdown(sentence)
         if (clean.isBlank()) return
 
-        pendingSentenceQueue.add(clean)
         if (!isSentenceStreamingActive) {
+            pendingSentenceQueue.add(clean)
             startSentenceStreaming()
+        } else {
+            Log.i(TAG, "TTS streaming active, appending chunk: '$clean'")
+            tts?.speakStreaming(listOf(clean), flush = false)
         }
     }
 
@@ -2067,7 +2051,7 @@ class JarvisService : Service() {
         val firstSentence = sentencesToSpeak.firstOrNull().orEmpty()
         updateState(JarvisState.Speaking(text = firstSentence))
 
-        tts?.speakStreaming(sentencesToSpeak)
+        tts?.speakStreaming(sentencesToSpeak, flush = true)
     }
 
     private var speakingStartedAt = 0L

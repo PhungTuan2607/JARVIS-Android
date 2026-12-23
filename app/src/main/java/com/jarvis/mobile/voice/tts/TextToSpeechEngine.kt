@@ -13,7 +13,7 @@ interface TextToSpeechEngine {
 
     fun initialize(listener: Listener)
     fun speak(text: String)
-    fun speakStreaming(sentences: List<String>) {
+    fun speakStreaming(sentences: List<String>, flush: Boolean = true) {
         speak(sentences.joinToString(" "))
     }
     fun setSpeechRate(rate: Float) {}

@@ -32,7 +32,7 @@ data class WakeResult(
 class OpenWakeWordDetector(
     context: Context,
     private val threshold: Float = 0.3f,
-    private val thresholdJarvis: Float = 0.4f,
+    private val thresholdJarvis: Float = 0.30f,
     private val thresholdAssistant: Float = 0.4f,
     private val sensitivity: Float = 0.55f, // Sensitivity slider 0.1..0.9
     private val melModel: String = "oww/melspectrogram.onnx",
@@ -91,7 +91,10 @@ class OpenWakeWordDetector(
             Log.i(TAG, "Successfully loaded wake phrase 3 model 'assistant.onnx'")
         }.getOrNull()
 
-        Log.i(TAG, "Loaded openWakeWord sessions. mel in=${melSession.inputInfo}, emb in=${embSession.inputInfo}, kw in=${kwSession.inputInfo}")
+        val loadedModels = mutableListOf("hey_jarvis")
+        if (jarvisSession != null) loadedModels.add("jarvis")
+        if (assistantSession != null) loadedModels.add("assistant")
+        Log.i(TAG, "OWW loaded: ${loadedModels.joinToString(", ")}. mel in=${melSession.inputInfo}, emb in=${embSession.inputInfo}, kw in=${kwSession.inputInfo}")
     }
 
     override fun startListening(audioPipeline: AudioPipeline, listener: WakeWordDetector.Listener) {
@@ -186,6 +189,16 @@ class OpenWakeWordDetector(
         val scoreAssistant = assistantSession?.let { session ->
             run(session, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
         } ?: 0f
+
+        if (scoreJarvis > 0.1f) {
+            Log.i(TAG, "WAKE source=OWW model=jarvis score=$scoreJarvis threshold=$effectiveThresholdJarvis")
+        }
+        if (scoreHey > 0.1f) {
+            Log.d(TAG, "WAKE source=OWW model=hey_jarvis score=$scoreHey threshold=$effectiveThresholdHey")
+        }
+        if (scoreAssistant > 0.1f) {
+            Log.d(TAG, "WAKE source=OWW model=assistant score=$scoreAssistant threshold=$effectiveThresholdAssistant")
+        }
 
         val heyTriggered = scoreHey >= effectiveThresholdHey
         val jarvisTriggered = scoreJarvis >= effectiveThresholdJarvis
