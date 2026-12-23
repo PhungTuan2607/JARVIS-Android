@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +32,7 @@ enum class ShizukuStatus {
 }
 
 object ShizukuManager {
-    private const val TAG = "ShizukuManager"
+    private const val TAG = "ShizukuDebug"
     const val REQUEST_CODE_PERMISSION = 1001
 
     private val SHIZUKU_PACKAGES = listOf(
@@ -45,39 +49,131 @@ object ShizukuManager {
     private val _lastErrorFlow = MutableStateFlow<String?>(null)
     val lastErrorFlow: StateFlow<String?> = _lastErrorFlow.asStateFlow()
 
+    fun getContextStateSummary(context: Context? = null): String {
+        val ctx = context ?: appContext
+        val pkgName = ctx?.packageName ?: "unknown"
+        val myUid = Process.myUid()
+        val myPid = Process.myPid()
+        val apiLevel = Build.VERSION.SDK_INT
+
+        var pingBinder = false
+        var pingError: String? = null
+        try {
+            pingBinder = Shizuku.pingBinder()
+        } catch (t: Throwable) {
+            pingError = "${t.javaClass.name}: ${t.message}"
+        }
+
+        var permCode = -999
+        var checkPermError: String? = null
+        if (pingBinder) {
+            try {
+                permCode = Shizuku.checkSelfPermission()
+            } catch (t: Throwable) {
+                checkPermError = "${t.javaClass.name}: ${t.message}"
+            }
+        }
+        val permGranted = (permCode == PackageManager.PERMISSION_GRANTED)
+
+        var isPreV11Val: Boolean? = null
+        var isPreV11Error: String? = null
+        if (pingBinder) {
+            try {
+                isPreV11Val = Shizuku.isPreV11()
+            } catch (t: Throwable) {
+                isPreV11Error = "${t.javaClass.name}: ${t.message}"
+            }
+        }
+
+        var rationaleVal: Boolean? = null
+        var rationaleError: String? = null
+        if (pingBinder) {
+            try {
+                rationaleVal = Shizuku.shouldShowRequestPermissionRationale()
+            } catch (t: Throwable) {
+                rationaleError = "${t.javaClass.name}: ${t.message}"
+            }
+        }
+
+        var versionVal: Int? = null
+        var versionError: String? = null
+        if (pingBinder) {
+            try {
+                versionVal = Shizuku.getVersion()
+            } catch (t: Throwable) {
+                versionError = "${t.javaClass.name}: ${t.message}"
+            }
+        }
+
+        var uidVal: Int? = null
+        var uidError: String? = null
+        if (pingBinder) {
+            try {
+                uidVal = Shizuku.getUid()
+            } catch (t: Throwable) {
+                uidError = "${t.javaClass.name}: ${t.message}"
+            }
+        }
+
+        return "pkg=$pkgName uid=$myUid pid=$myPid apiLevel=$apiLevel pingBinder=$pingBinder" +
+                (if (pingError != null) " (pingError=$pingError)" else "") +
+                " permCode=$permCode permGranted=$permGranted" +
+                (if (checkPermError != null) " (checkPermErr=$checkPermError)" else "") +
+                " isPreV11=$isPreV11Val" +
+                (if (isPreV11Error != null) " (isPreV11Err=$isPreV11Error)" else "") +
+                " rationale=$rationaleVal" +
+                (if (rationaleError != null) " (rationaleErr=$rationaleError)" else "") +
+                " shizukuVer=$versionVal" +
+                (if (versionError != null) " (verErr=$versionError)" else "") +
+                " shizukuUid=$uidVal" +
+                (if (uidError != null) " (uidErr=$uidError)" else "")
+    }
+
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        Log.i(TAG, "Shizuku binder received")
+        Log.i(TAG, "[stage=binderReceived] Shizuku binder received listener triggered. ${getContextStateSummary()}")
         updateStatus()
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
-        Log.i(TAG, "Shizuku binder dead")
+        Log.i(TAG, "[stage=binderDead] Shizuku binder dead listener triggered. ${getContextStateSummary()}")
+        _lastErrorFlow.value = "Dịch vụ Shizuku đã bị ngắt kết nối (binder dead)."
         updateStatus()
     }
 
     private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        Log.i(TAG, "Shizuku permission result requestCode=$requestCode grantResult=$grantResult")
-        if (grantResult == PackageManager.PERMISSION_GRANTED) {
-            Log.i(TAG, "Shizuku permission granted successfully!")
+        val isGranted = (grantResult == PackageManager.PERMISSION_GRANTED)
+        Log.i(TAG, "[stage=permissionResult] Shizuku permission result listener triggered: requestCode=$requestCode, grantResult=$grantResult (${if (isGranted) "GRANTED" else "DENIED"}). ${getContextStateSummary()}")
+        if (isGranted) {
+            Log.i(TAG, "[stage=permissionResult] Shizuku permission granted successfully!")
             _lastErrorFlow.value = null
         } else {
-            Log.w(TAG, "Shizuku permission denied by user")
-            _lastErrorFlow.value = "Người dùng chưa chấp thuận cấp quyền Shizuku."
+            val errMessage = "Người dùng hoặc hệ thống chưa chấp thuận cấp quyền Shizuku (grantResult=$grantResult)."
+            Log.w(TAG, "[stage=permissionResult] $errMessage ${getContextStateSummary()}")
+            _lastErrorFlow.value = errMessage
         }
         updateStatus()
     }
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        if (initialized) return
+        val summary = getContextStateSummary(appContext)
+        Log.i(TAG, "[stage=init] Initializing ShizukuManager... $summary")
+
+        if (initialized) {
+            Log.d(TAG, "[stage=init] ShizukuManager is already initialized. Skipping listener registration.")
+            updateStatus()
+            return
+        }
         initialized = true
+
         try {
             Shizuku.addBinderReceivedListener(binderReceivedListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(permissionResultListener)
-            Log.i(TAG, "ShizukuManager initialized & listeners registered")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error registering Shizuku listeners: ${e.message}")
+            Log.i(TAG, "[stage=init] Registered Shizuku listeners successfully.")
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=init] Error registering Shizuku listeners: ${t.javaClass.name}: ${t.message} (cause=${t.cause?.message})", t)
+            _lastErrorFlow.value = "Lỗi khi đăng ký Shizuku listeners: ${t.message}"
         }
         updateStatus()
     }
@@ -85,47 +181,88 @@ object ShizukuManager {
     fun isRunning(): Boolean {
         return try {
             val ping = Shizuku.pingBinder()
-            Log.d(TAG, "isRunning (pingBinder): $ping")
+            Log.i(TAG, "[stage=ping] Shizuku.pingBinder() returned $ping. ${getContextStateSummary()}")
             ping
-        } catch (e: Exception) {
-            Log.d(TAG, "isRunning (pingBinder) failed: ${e.message}")
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=ping] Shizuku.pingBinder() failed: ${t.javaClass.name}: ${t.message} (cause=${t.cause?.message}). ${getContextStateSummary()}", t)
+            _lastErrorFlow.value = "Không thể ping Shizuku binder [${t.javaClass.simpleName}]: ${t.message}"
             false
         }
     }
 
     fun hasPermission(): Boolean {
-        if (!isRunning()) return false
+        if (!isRunning()) {
+            Log.d(TAG, "[stage=checkPerm] hasPermission returning false because isRunning() is false.")
+            return false
+        }
         return try {
-            val granted = Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-            Log.d(TAG, "hasPermission: $granted")
+            val permCode = Shizuku.checkSelfPermission()
+            val granted = (permCode == PackageManager.PERMISSION_GRANTED)
+            val isPreV11 = try { Shizuku.isPreV11().toString() } catch (t: Throwable) { "Error: ${t.message}" }
+            val rationale = try { Shizuku.shouldShowRequestPermissionRationale().toString() } catch (t: Throwable) { "Error: ${t.message}" }
+            Log.i(TAG, "[stage=checkPerm] Shizuku.checkSelfPermission() returned $permCode (granted=$granted), isPreV11=$isPreV11, rationale=$rationale. ${getContextStateSummary()}")
             granted
-        } catch (e: Exception) {
-            Log.d(TAG, "hasPermission failed: ${e.message}")
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=checkPerm] Shizuku.checkSelfPermission() failed: ${t.javaClass.name}: ${t.message} (cause=${t.cause?.message}). ${getContextStateSummary()}", t)
+            _lastErrorFlow.value = "Lỗi khi kiểm tra quyền Shizuku [${t.javaClass.simpleName}]: ${t.message}"
             false
         }
     }
 
     suspend fun testShellPermission(): ShellResult {
-        if (!isRunning()) return ShellResult(-1, "", "Dịch vụ Shizuku chưa chạy")
-        if (!hasPermission()) return ShellResult(-1, "", "Quyền Shizuku chưa được cấp")
+        Log.i(TAG, "[stage=execShell_test] Starting testShellPermission with command 'sh -c id'... ${getContextStateSummary()}")
+        if (!isRunning()) {
+            val errStr = "Dịch vụ Shizuku chưa chạy (pingBinder=false)"
+            Log.w(TAG, "[stage=execShell_test] Failed: $errStr")
+            _lastErrorFlow.value = errStr
+            return ShellResult(-1, "", errStr)
+        }
+        if (!hasPermission()) {
+            val errStr = "Quyền Shizuku chưa được cấp (checkSelfPermission != PERMISSION_GRANTED)"
+            Log.w(TAG, "[stage=execShell_test] Failed: $errStr")
+            _lastErrorFlow.value = errStr
+            return ShellResult(-1, "", errStr)
+        }
+
         val res = execShell("id")
-        Log.i(TAG, "testShellPermission output='${res.output}' err='${res.error}' exitCode=${res.exitCode}")
+        Log.i(TAG, "[stage=execShell_test] Finished execShell('id'): exitCode=${res.exitCode}, stdout='${res.output}', stderr='${res.error}'. ${getContextStateSummary()}")
+        if (res.isSuccess) {
+            _lastErrorFlow.value = null
+        } else {
+            _lastErrorFlow.value = "Thử nghiệm Shizuku shell thất bại (exitCode=${res.exitCode}): ${res.error.ifBlank { res.output }}"
+        }
         return res
     }
 
     fun isInstalled(context: Context? = null): Boolean {
-        if (isRunning()) return true
-        val ctx = context ?: appContext ?: return false
-        val pm = try { ctx.packageManager } catch (_: Exception) { null } ?: return false
+        if (isRunning()) {
+            Log.d(TAG, "[stage=isInstalled] returns true because isRunning() is true.")
+            return true
+        }
+        val ctx = context ?: appContext
+        if (ctx == null) {
+            Log.w(TAG, "[stage=isInstalled] Context is null. Cannot check package installation.")
+            return false
+        }
+        val pm = try {
+            ctx.packageManager
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=isInstalled] Failed to obtain packageManager: ${t.javaClass.name}: ${t.message}", t)
+            null
+        } ?: return false
+
         for (pkg in SHIZUKU_PACKAGES) {
             try {
+                @Suppress("DEPRECATION")
                 val info = pm.getPackageInfo(pkg, 0)
-                Log.d(TAG, "isInstalled found package: $pkg (vName=${info.versionName})")
+                @Suppress("DEPRECATION")
+                Log.i(TAG, "[stage=isInstalled] Found installed Shizuku package: $pkg (vName=${info.versionName}, vCode=${info.versionCode})")
                 return true
-            } catch (e: Exception) {
-                Log.d(TAG, "isInstalled package $pkg check failed: ${e.message}")
+            } catch (t: Throwable) {
+                Log.d(TAG, "[stage=isInstalled] Package $pkg check result: ${t.javaClass.name}: ${t.message}")
             }
         }
+        Log.i(TAG, "[stage=isInstalled] None of Shizuku packages found installed.")
         return false
     }
 
@@ -142,77 +279,125 @@ object ShizukuManager {
             else -> ShizukuStatus.NOT_INSTALLED
         }
 
-        Log.i(TAG, "getStatus: running=$running perm=$perm installed=$installed -> status=$status")
+        Log.i(TAG, "[stage=getStatus] Evaluated status=$status (running=$running, perm=$perm, installed=$installed). ${getContextStateSummary(ctx)}")
         return status
     }
 
     fun updateStatus(context: Context? = null) {
         val ctx = context ?: appContext
         val newStatus = getStatus(ctx)
-        Log.i(TAG, "updateStatus -> $newStatus")
+        Log.i(TAG, "[stage=updateStatus] Status updated to $newStatus. ${getContextStateSummary(ctx)}")
         _statusFlow.value = newStatus
     }
 
     fun requestPermission(requestCode: Int = REQUEST_CODE_PERMISSION) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.i(TAG, "[stage=requestPerm] requestPermission called on background thread '${Thread.currentThread().name}'. Dispatching to Main Thread Handler...")
+            Handler(Looper.getMainLooper()).post {
+                requestPermission(requestCode)
+            }
+            return
+        }
+
+        Log.i(TAG, "[stage=requestPerm] Calling requestPermission(requestCode=$requestCode) on Main thread. ${getContextStateSummary()}")
+
         if (!isRunning()) {
-            Log.w(TAG, "requestPermission called while Shizuku is not running")
-            _lastErrorFlow.value = "Dịch vụ Shizuku chưa chạy. Vui lòng mở Shizuku và bật qua Wireless Debugging."
+            val errStr = "Dịch vụ Shizuku chưa chạy (pingBinder=false). Không thể gọi Shizuku.requestPermission vì sẽ ném IllegalStateException! Mở ứng dụng Shizuku để bật dịch vụ."
+            Log.w(TAG, "[stage=requestPerm] $errStr ${getContextStateSummary()}")
+            _lastErrorFlow.value = errStr
             appContext?.let { openShizukuApp(it) }
             return
         }
+
         try {
-            Log.i(TAG, "Requesting Shizuku permission with requestCode=$requestCode")
+            Log.i(TAG, "[stage=requestPerm] Invoking Shizuku.requestPermission($requestCode)...")
             Shizuku.requestPermission(requestCode)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to request Shizuku permission: ${e.message}")
-            _lastErrorFlow.value = "Lỗi khi xin quyền Shizuku: ${e.message}"
+            Log.i(TAG, "[stage=requestPerm] Shizuku.requestPermission($requestCode) executed without immediate exception.")
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=requestPerm] Shizuku.requestPermission($requestCode) threw exception: ${t.javaClass.name}: ${t.message} (cause=${t.cause?.message}). ${getContextStateSummary()}", t)
+            val errText = "Lỗi xin quyền Shizuku [${t.javaClass.simpleName}]: ${t.message}"
+            _lastErrorFlow.value = errText
         }
     }
 
     fun openShizukuApp(context: Context) {
-        val pm = try { context.packageManager } catch (_: Exception) { null }
+        Log.i(TAG, "[stage=openApp] openShizukuApp called. ${getContextStateSummary(context)}")
+        val pm = try {
+            context.packageManager
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=openApp] Failed to get packageManager: ${t.javaClass.name}: ${t.message}", t)
+            null
+        }
+
         if (pm != null) {
             for (pkg in SHIZUKU_PACKAGES) {
-                val intent = pm.getLaunchIntentForPackage(pkg)
-                if (intent != null) {
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    Log.i(TAG, "Opening installed Shizuku app: $pkg")
-                    context.startActivity(intent)
-                    return
+                try {
+                    val intent = pm.getLaunchIntentForPackage(pkg)
+                    if (intent != null) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        Log.i(TAG, "[stage=openApp] Found launch intent for package: $pkg. Launching activity...")
+                        context.startActivity(intent)
+                        Log.i(TAG, "[stage=openApp] Successfully launched Shizuku app ($pkg).")
+                        return
+                    } else {
+                        Log.d(TAG, "[stage=openApp] Launch intent for package $pkg is null")
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "[stage=openApp] Failed launch intent or startActivity for $pkg: ${t.javaClass.name}: ${t.message}", t)
                 }
             }
         }
-        Log.i(TAG, "Shizuku app not found locally. Opening Play Store / browser.")
+
+        Log.i(TAG, "[stage=openApp] Shizuku app not found locally. Opening Play Store / browser.")
         try {
             val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=moe.shizuku.privileged.api")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(marketIntent)
-        } catch (_: Exception) {
+            Log.i(TAG, "[stage=openApp] Play Store intent launched.")
+        } catch (t1: Throwable) {
+            Log.e(TAG, "[stage=openApp] Play Store launch failed: ${t1.javaClass.name}: ${t1.message}", t1)
             try {
                 val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/introduction/")).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(webIntent)
-            } catch (_: Exception) {}
+                Log.i(TAG, "[stage=openApp] Browser intent launched.")
+            } catch (t2: Throwable) {
+                Log.e(TAG, "[stage=openApp] Browser launch failed: ${t2.javaClass.name}: ${t2.message}", t2)
+                _lastErrorFlow.value = "Không thể mở ứng dụng Shizuku hay trình duyệt: ${t2.message}"
+            }
         }
     }
 
-    fun newShizukuProcess(cmd: Array<String>, env: Array<String>? = null, dir: String? = null): Process {
-        val method = Shizuku::class.java.getDeclaredMethod(
-            "newProcess",
-            Array<String>::class.java,
-            Array<String>::class.java,
-            String::class.java
-        )
-        method.isAccessible = true
-        return method.invoke(null, cmd, env, dir) as Process
+    fun newShizukuProcess(cmd: Array<String>, env: Array<String>? = null, dir: String? = null): java.lang.Process {
+        Log.i(TAG, "[stage=newProcess] Creating new Shizuku process for cmd=${cmd.joinToString(" ")}. ${getContextStateSummary()}")
+        return try {
+            val method = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            method.isAccessible = true
+            val proc = method.invoke(null, cmd, env, dir) as java.lang.Process
+            Log.i(TAG, "[stage=newProcess] Process created successfully: $proc")
+            proc
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=newProcess] Reflection newProcess failed: ${t.javaClass.name}: ${t.message} (cause=${t.cause?.message}). ${getContextStateSummary()}", t)
+            throw t
+        }
     }
 
     suspend fun execShell(command: String): ShellResult = withContext(Dispatchers.IO) {
+        Log.i(TAG, "[stage=execShell] execShell called for command '$command'. ${getContextStateSummary()}")
         if (!hasPermission()) {
-            return@withContext ShellResult(-1, "", "Quyền Shizuku chưa được cấp")
+            val msg = "Quyền Shizuku chưa được cấp"
+            Log.w(TAG, "[stage=execShell] Cannot execute command '$command': $msg. ${getContextStateSummary()}")
+            _lastErrorFlow.value = "Không thể thực thi lệnh shell: $msg"
+            return@withContext ShellResult(-1, "", msg)
         }
+
         return@withContext try {
             val process = newShizukuProcess(arrayOf("sh", "-c", command))
             val stdoutBuilder = StringBuilder()
@@ -224,7 +409,9 @@ object ShizukuManager {
                         val text = reader.readText()
                         stdoutBuilder.append(text)
                     }
-                } catch (_: Exception) {}
+                } catch (t: Throwable) {
+                    Log.e(TAG, "[stage=execShell] Exception reading stdout for '$command': ${t.javaClass.name}: ${t.message}", t)
+                }
             }
             val stderrThread = Thread {
                 try {
@@ -232,7 +419,9 @@ object ShizukuManager {
                         val text = reader.readText()
                         stderrBuilder.append(text)
                     }
-                } catch (_: Exception) {}
+                } catch (t: Throwable) {
+                    Log.e(TAG, "[stage=execShell] Exception reading stderr for '$command': ${t.javaClass.name}: ${t.message}", t)
+                }
             }
 
             stdoutThread.start()
@@ -243,10 +432,19 @@ object ShizukuManager {
             stdoutThread.join(1000)
             stderrThread.join(1000)
 
-            ShellResult(exitCode, stdoutBuilder.toString().trimEnd(), stderrBuilder.toString().trimEnd())
-        } catch (e: Exception) {
-            Log.e(TAG, "execShell failed for command: $command", e)
-            ShellResult(-1, "", e.message.orEmpty())
+            val outStr = stdoutBuilder.toString().trimEnd()
+            val errStr = stderrBuilder.toString().trimEnd()
+
+            Log.i(TAG, "[stage=execShell] Command '$command' completed with exitCode=$exitCode. stdout='$outStr', stderr='$errStr'. ${getContextStateSummary()}")
+            if (exitCode != 0) {
+                _lastErrorFlow.value = "Lỗi lệnh shell '$command' (code $exitCode): ${errStr.ifBlank { outStr }}"
+            }
+            ShellResult(exitCode, outStr, errStr)
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=execShell] Exception executing command '$command': ${t.javaClass.name}: ${t.message} (cause=${t.cause?.message}). ${getContextStateSummary()}", t)
+            val errText = "Lỗi Shizuku execShell [${t.javaClass.simpleName}]: ${t.message}"
+            _lastErrorFlow.value = errText
+            ShellResult(-1, "", errText)
         }
     }
 }

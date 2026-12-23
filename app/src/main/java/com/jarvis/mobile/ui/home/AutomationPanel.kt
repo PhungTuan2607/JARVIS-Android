@@ -78,18 +78,27 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
 
             Button(
                 onClick = {
-                    when (shizukuStatus) {
-                        ShizukuStatus.CONNECTED -> {
-                            ShizukuManager.updateStatus(context)
-                            scope.launch {
-                                val res = ShizukuManager.testShellPermission()
-                                Log.i("AutomationPanel", "Shizuku testShellPermission exitCode=${res.exitCode} out='${res.output}' err='${res.error}'")
+                    try {
+                        Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked Shizuku button (status=$shizukuStatus). ${ShizukuManager.getContextStateSummary(context)}")
+                        when (shizukuStatus) {
+                            ShizukuStatus.CONNECTED -> {
+                                ShizukuManager.updateStatus(context)
+                                scope.launch {
+                                    val res = ShizukuManager.testShellPermission()
+                                    Log.i("ShizukuDebug", "[stage=ui_panel_click] Shizuku testShellPermission exitCode=${res.exitCode} out='${res.output}' err='${res.error}'")
+                                }
+                            }
+                            ShizukuStatus.PERMISSION_DENIED -> {
+                                Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked 'Cấp quyền Shizuku'. Calling requestPermission()...")
+                                ShizukuManager.requestPermission()
+                            }
+                            ShizukuStatus.NOT_RUNNING, ShizukuStatus.NOT_INSTALLED -> {
+                                Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked 'Mở/Cài đặt Shizuku'. Calling openShizukuApp()...")
+                                ShizukuManager.openShizukuApp(context)
                             }
                         }
-                        ShizukuStatus.PERMISSION_DENIED -> ShizukuManager.requestPermission()
-                        ShizukuStatus.NOT_RUNNING, ShizukuStatus.NOT_INSTALLED -> {
-                            ShizukuManager.openShizukuApp(context)
-                        }
+                    } catch (t: Throwable) {
+                        Log.e("ShizukuDebug", "[stage=ui_panel_click] Exception on Shizuku button click: ${t.javaClass.name}: ${t.message}", t)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(

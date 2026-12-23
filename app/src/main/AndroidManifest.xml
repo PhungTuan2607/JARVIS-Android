@@ -143,7 +143,7 @@
         </activity-alias>
 
         <provider
-            android:name="rikka.shizuku.ShizukuProvider"
+            android:name="com.jarvis.mobile.automation.JarvisShizukuProvider"
             android:authorities="${applicationId}.shizuku"
             android:multiprocess="false"
             android:enabled="true"
