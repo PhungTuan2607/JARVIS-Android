@@ -33,7 +33,7 @@ class OpenWakeWordDetector(
     context: Context,
     private val threshold: Float = 0.3f,
     private val thresholdJarvis: Float = 0.30f,
-    private val thresholdAssistant: Float = 0.4f,
+    private val thresholdAssistant: Float = 0.35f,
     private val sensitivity: Float = 0.55f, // Sensitivity slider 0.1..0.9
     private val melModel: String = "oww/melspectrogram.onnx",
     private val embeddingModel: String = "oww/embedding_model.onnx",
@@ -197,7 +197,7 @@ class OpenWakeWordDetector(
             Log.d(TAG, "WAKE source=OWW model=hey_jarvis score=$scoreHey threshold=$effectiveThresholdHey")
         }
         if (scoreAssistant >= 0.20f) {
-            Log.d(TAG, "WAKE source=OWW model=assistant score=$scoreAssistant threshold=$effectiveThresholdAssistant")
+            Log.i(TAG, "WAKE source=OWW model=assistant score=$scoreAssistant threshold=$effectiveThresholdAssistant")
         }
 
         val heyTriggered = scoreHey >= effectiveThresholdHey
