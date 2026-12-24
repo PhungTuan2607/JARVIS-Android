@@ -5,10 +5,12 @@ import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class AndroidTextToSpeech(
     context: Context
@@ -47,6 +49,8 @@ class AndroidTextToSpeech(
     @Volatile
     private var currentVolume: Float = 1.0f
 
+    private val utteranceMap = ConcurrentHashMap<String, String>()
+
     override fun setVolume(volume: Float) {
         currentVolume = volume.coerceIn(0.0f, 1.0f)
     }
@@ -76,25 +80,42 @@ class AndroidTextToSpeech(
                     object : UtteranceProgressListener() {
 
                         override fun onStart(utteranceId: String?) {
+                            if (utteranceId != null) {
+                                val sentence = utteranceMap[utteranceId]
+                                if (sentence != null) {
+                                    this@AndroidTextToSpeech.listener?.onSentenceStarted(sentence)
+                                }
+                            }
                             this@AndroidTextToSpeech.listener?.onSpeechStarted()
                         }
 
                         override fun onDone(utteranceId: String?) {
-                            if (utteranceId == lastQueuedUtteranceId) {
+                            if (utteranceId != null) {
+                                utteranceMap.remove(utteranceId)
+                            }
+                            if (utteranceId == lastQueuedUtteranceId && utteranceMap.isEmpty()) {
                                 this@AndroidTextToSpeech.listener?.onSpeechCompleted()
                             }
                         }
 
                         override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                            // Routing and AudioFocus are managed centrally by JarvisService / AudioRouteManager
+                            if (utteranceId != null) {
+                                utteranceMap.remove(utteranceId)
+                            }
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
+                            if (utteranceId != null) {
+                                utteranceMap.remove(utteranceId)
+                            }
                             this@AndroidTextToSpeech.listener?.onError("TTS playback failed")
                         }
 
                         override fun onError(utteranceId: String?, errorCode: Int) {
+                            if (utteranceId != null) {
+                                utteranceMap.remove(utteranceId)
+                            }
                             this@AndroidTextToSpeech.listener?.onError("TTS error: $errorCode")
                         }
                     }
@@ -155,22 +176,31 @@ class AndroidTextToSpeech(
         speakStreaming(sentences)
     }
 
-    override fun speakStreaming(sentences: List<String>) {
+    override fun speakStreaming(sentences: List<String>, flush: Boolean) {
         if (!initialized || sentences.isEmpty()) {
             listener?.onError("TTS chưa sẵn sàng hoặc nội dung trống")
             return
         }
 
-        val ttsParams = Bundle().apply {
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        if (flush) {
+            utteranceMap.clear()
+            engine?.stop()
         }
 
-        val queuedUtterances = sentences.map { sentence -> UUID.randomUUID().toString() to sentence }
+        val ttsParams = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentVolume)
+        }
+
+        val queuedUtterances = sentences.map { sentence ->
+            val id = UUID.randomUUID().toString()
+            utteranceMap[id] = sentence
+            id to sentence
+        }
         lastQueuedUtteranceId = queuedUtterances.last().first
 
         var anyQueued = false
         queuedUtterances.forEachIndexed { index, (utteranceId, sentence) ->
-            val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val queueMode = if (flush && index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val result = engine?.speak(
                 sentence,
                 queueMode,
@@ -178,14 +208,25 @@ class AndroidTextToSpeech(
                 utteranceId
             )
 
+            Log.i(TAG, "TTS chunk len=${sentence.length} flush=${flush && index == 0} queued=${utteranceMap.size} utteranceId=$utteranceId result=$result")
+
             if (result == TextToSpeech.SUCCESS) {
                 anyQueued = true
             }
         }
 
         if (!anyQueued) {
+            Log.w(TAG, "TTS speak failed (engine dead or connection lost). Attempting self-healing re-initialization...")
+            runCatching {
+                engine?.stop()
+                engine?.shutdown()
+            }
+            engine = null
+            initialized = false
+            utteranceMap.clear()
             lastQueuedUtteranceId = null
-            listener?.onError("Không thể phát giọng nói")
+            listener?.let { initialize(it) }
+            listener?.onError("Lỗi kết nối TTS Engine, đã khôi phục lại bộ phát giọng nói")
         }
     }
 
@@ -198,6 +239,7 @@ class AndroidTextToSpeech(
     }
 
     override fun stop() {
+        utteranceMap.clear()
         lastQueuedUtteranceId = null
         engine?.stop()
     }

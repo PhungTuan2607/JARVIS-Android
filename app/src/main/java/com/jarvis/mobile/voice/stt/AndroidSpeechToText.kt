@@ -12,6 +12,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.voice.audio.AudioPipeline
 import com.jarvis.mobile.voice.audio.AudioRouteManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,15 @@ class AndroidSpeechToText(
     private var recognizer: SpeechRecognizer? = null
     private var listener: SttEngine.Listener? = null
 
+    override fun startListening(
+        audioPipeline: AudioPipeline,
+        startTimestampMs: Long,
+        listener: SttEngine.Listener
+    ) {
+        Log.i(TAG, "AndroidSpeechToText startListening(audioPipeline) called -> delegating to Android SpeechRecognizer")
+        startListening(listener)
+    }
+
     override fun startListening(listener: SttEngine.Listener) {
         this.listener = listener
 
@@ -52,23 +62,19 @@ class AndroidSpeechToText(
 
             val audioSource = audioRouteManager.getAudioSourceForRecording()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                )
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, "vi-VN")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    putExtra(
-                        RecognizerIntent.EXTRA_AUDIO_SOURCE,
-                        audioSource
-                    )
-                }
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audioSource)
+                }
             }
 
             Log.i(
@@ -130,6 +136,7 @@ class AndroidSpeechToText(
 
         override fun onBeginningOfSpeech() {
             Log.i(TAG, "STT onBeginningOfSpeech")
+            listener?.onBeginningOfSpeech()
         }
 
         override fun onRmsChanged(rmsdB: Float) {

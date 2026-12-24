@@ -296,6 +296,6 @@ class ModelRouter(
     companion object {
         private const val TAG = "ModelRouter"
         const val MIN_BATTERY_FOR_LOCAL = 15
-        const val LOCAL_UNHEALTHY_MESSAGE = "Thưa ngài, thiết bị đang quá nhiệt hoặc pin yếu. Tôi không thể chạy bộ não cục bộ lúc này."
+        const val LOCAL_UNHEALTHY_MESSAGE = "Tôi đang gặp gián đoạn kết nối, xin vui lòng thử lại sau ít phút."
     }
 }

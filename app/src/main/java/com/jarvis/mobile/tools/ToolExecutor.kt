@@ -1,8 +1,14 @@
 package com.jarvis.mobile.tools
 
+import com.jarvis.mobile.voice.persona.VoicePersona
+import com.jarvis.mobile.automation.JarvisAccessibilityService
+import com.jarvis.mobile.automation.AutomationPlanner
+import com.jarvis.mobile.JarvisApplication
+
 import android.Manifest
 import android.R
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,19 +24,29 @@ import androidx.core.app.NotificationManagerCompat
 import android.hardware.camera2.CameraManager
 import android.location.Geocoder
 import android.location.LocationManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
+import com.jarvis.mobile.automation.AutomationSecurity
+import com.jarvis.mobile.automation.ShizukuManager
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.data.local.SpeakersDatabase
+import com.jarvis.mobile.data.local.entity.OwnerConversationEntity
+import com.jarvis.mobile.data.local.entity.OwnerMemoryEntity
+import com.jarvis.mobile.data.local.entity.OwnerPreferenceEntity
+import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.domain.health.HealthConnectManager
 import com.jarvis.mobile.domain.health.HealthConnectUnavailableException
 import com.jarvis.mobile.domain.health.HealthPermissionMissingException
@@ -55,7 +71,9 @@ import com.jarvis.mobile.domain.model.MemoryType
 import com.jarvis.mobile.domain.workflow.WorkflowGraph
 import com.jarvis.mobile.policy.Decision
 import com.jarvis.mobile.policy.PolicyEngine
+import com.jarvis.mobile.policy.RiskLevel
 import com.jarvis.mobile.reminder.ReminderScheduler
+import com.jarvis.mobile.reminder.TimerReceiver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +95,7 @@ import com.jarvis.mobile.domain.task.TaskManager
 import com.jarvis.mobile.service.JarvisNotificationListener
 import com.jarvis.mobile.voice.audio.AudioRouteManager
 import com.jarvis.mobile.voice.audio.AudioRouteState
+import com.jarvis.mobile.voice.service.JarvisService
 import com.jarvis.mobile.work.WorkflowScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -114,6 +133,39 @@ class ToolExecutor(
         private const val CALL_CHANNEL_ID = "jarvis_call_channel"
         private const val CALL_NOTIFICATION_ID_BASE = 3000
         private const val TAG = "ToolExecutor"
+        const val OWNER_REVERIFY_TTL_MS = 60_000L
+        val LEVEL_2_SENSITIVE_REVERIFY_TOOLS = setOf(
+            "send_email",
+            "place_call",
+            "delete_note",
+            "toggle_setting",
+            "forget_memory",
+            "delete_todo",
+            "create_event",
+            "delete_calendar_event",
+            "update_event",
+            "create_workflow",
+            "create_workflow_graph",
+            "delete_workflow",
+            "create_automation",
+            "delete_automation",
+            "delete_proactive_rule",
+            "read_health_summary"
+        )
+    }
+
+    fun requiresSensitiveReverify(
+        toolName: String,
+        ownerVerifiedAtElapsedMs: Long,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Boolean {
+        val riskLevel = policyEngine.getRiskLevel(toolName)
+        val isSensitive = toolName in LEVEL_2_SENSITIVE_REVERIFY_TOOLS ||
+            (riskLevel != null && riskLevel.code >= RiskLevel.LEVEL_2_SENSITIVE.code)
+        if (!isSensitive) return false
+        if (ownerVerifiedAtElapsedMs <= 0L) return false
+        val ageMs = nowElapsedMs - ownerVerifiedAtElapsedMs
+        return ageMs < 0L || ageMs > OWNER_REVERIFY_TTL_MS
     }
 
     data class Todo(
@@ -128,6 +180,64 @@ class ToolExecutor(
     var onMemoryChanged: (() -> Unit)? = null
     var onVoiceProfileChanged: ((speed: Float, pitch: Float) -> Unit)? = null
     var lastWebSearchUrl: String = ""
+
+    suspend fun getOwnerPreferences(ownerId: Int): List<OwnerPreferenceEntity> = withContext(ioDispatcher) {
+        db?.ownerPreferencesDao()?.getPreferencesForOwner(ownerId).orEmpty()
+    }
+
+    suspend fun getOwnerMemories(ownerId: Int): List<OwnerMemoryEntity> = withContext(ioDispatcher) {
+        db?.ownerMemoryDao()?.getMemoriesForOwner(ownerId).orEmpty()
+    }
+
+    suspend fun saveOwnerPreference(ownerId: Int, key: String, value: String) = withContext(ioDispatcher) {
+        db?.ownerPreferencesDao()?.insertPreference(OwnerPreferenceEntity(ownerId, key, value))
+    }
+
+    suspend fun saveOwnerMemory(ownerId: Int, content: String) = withContext(ioDispatcher) {
+        db?.ownerMemoryDao()?.insertMemory(OwnerMemoryEntity(ownerId = ownerId, content = content))
+    }
+
+    suspend fun saveOwnerConversation(ownerId: Int, role: String, content: String) = withContext(ioDispatcher) {
+        val database = db ?: context?.let { JarvisDatabase.getInstance(it) }
+        database?.ownerConversationDao()?.insertConversation(
+            OwnerConversationEntity(ownerId = ownerId, role = role, content = content)
+        )
+        database?.ownerConversationDao()?.trimExcessOwnerHistory(ownerId, 200)
+    }
+
+    suspend fun getRecentOwnerConversation(ownerId: Int, minTimestampMs: Long): List<OwnerConversationEntity> = withContext(ioDispatcher) {
+        val database = db ?: context?.let { JarvisDatabase.getInstance(it) }
+        database?.ownerConversationDao()?.getRecentHistory(ownerId, minTimestampMs, 200).orEmpty()
+    }
+
+    suspend fun purgeOldOwnerConversations() = withContext(ioDispatcher) {
+        val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 3600 * 1000L
+        val database = db ?: context?.let { JarvisDatabase.getInstance(it) }
+        database?.ownerConversationDao()?.deleteOldHistory(sevenDaysAgo)
+    }
+
+    suspend fun getOwnerTemplates(): List<OwnerTemplateEntity> = withContext(ioDispatcher) {
+        val ctx = context
+        if (ctx != null) {
+            try {
+                val speakersDb = SpeakersDatabase.getInstance(ctx)
+                var templates = speakersDb.ownerTemplateDao().getAllTemplates()
+                if (templates.isEmpty()) {
+                    val legacy = speakersDb.speakerDao().getOwnerSpeaker()
+                    if (legacy != null) {
+                        val migrated = OwnerTemplateEntity(id = 1, name = legacy.name, embedding = legacy.embeddingBlob)
+                        speakersDb.ownerTemplateDao().insertTemplate(migrated)
+                        templates = listOf(migrated)
+                    }
+                }
+                templates
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+    }
 
     private val pendingSessionConfirmations = mutableSetOf<String>()
     private val todos = CopyOnWriteArrayList<Todo>()
@@ -263,7 +373,59 @@ class ToolExecutor(
      * 
      * @param isVoiceInput Đánh dấu câu lệnh xuất phát từ luồng thoại (Voice Mode).
      */
+    private suspend fun checkSensitiveReverify(
+        name: String,
+        args: JSONObject,
+        isOwner: Boolean,
+        isVoiceInput: Boolean,
+        isBiometricVerified: Boolean,
+        ownerVerifiedAtElapsedMs: Long,
+        currentElapsedMs: Long
+    ): ToolResult? {
+        if (!isOwner || !isVoiceInput || isBiometricVerified) return null
+        if (!requiresSensitiveReverify(name, ownerVerifiedAtElapsedMs, currentElapsedMs)) return null
+        val ageSec = (currentElapsedMs - ownerVerifiedAtElapsedMs) / 1000L
+        Log.w(TAG, "Sensitive tool '$name' requires voice re-verification (owner auth age=${ageSec}s > ${OWNER_REVERIFY_TTL_MS / 1000L}s)")
+        val promptMsg = "Thao tác nhạy cảm '$name' cần xác minh lại giọng nói chủ nhân trước khi thực thi."
+        val res = ToolResult(
+            JSONObject()
+                .put("success", false)
+                .put("requires_confirmation", true)
+                .put("requires_reverify", true)
+                .put("toolName", name)
+                .put("args", args)
+                .put("message", promptMsg)
+        )
+        logAction(name, args.toString(), policyEngine.getRiskLevel(name)?.code ?: 2, "REVERIFY_REQUIRED", res.data.toString())
+        return res
+    }
+
     suspend fun execute(
+        name: String,
+        args: JSONObject,
+        speakerScore: Float = 1.0f,
+        isOwner: Boolean = false,
+        isSessionApproved: Boolean = false,
+        isVoiceInput: Boolean = false,
+        isBiometricVerified: Boolean = false,
+        ownerVerifiedAtElapsedMs: Long = 0L,
+        currentElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): ToolResult {
+        checkSensitiveReverify(
+            name, args, isOwner, isVoiceInput, isBiometricVerified, ownerVerifiedAtElapsedMs, currentElapsedMs
+        )?.let { return it }
+        return executeInternal(
+            name = name,
+            args = args,
+            speakerScore = speakerScore,
+            isOwner = isOwner,
+            isSessionApproved = isSessionApproved,
+            isVoiceInput = isVoiceInput,
+            isBiometricVerified = isBiometricVerified
+        )
+    }
+
+    private suspend fun executeInternal(
         name: String,
         args: JSONObject,
         speakerScore: Float = 1.0f,
@@ -387,15 +549,20 @@ class ToolExecutor(
                 ?: args.optString("name", args.optString("title", "")).trim()
             val timeArg = parsedGraphForPrompt?.triggerValue?.ifBlank { null }
                 ?: args.optString("time", args.optString("triggerTime", "08:00")).trim()
+            val owner1Name = getOwnerTemplates().firstOrNull { it.id == 1 }?.name
+            val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
             val promptMsg = when (name) {
-                "forget_memory" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa mục ghi nhớ '$keyArg' không?"
-                "delete_todo" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn xóa việc cần làm '${args.optString("title")}' không?"
-                "place_call" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn gọi tới số '${args.optString("phoneNumber")}' không?"
-                "create_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn tạo sự kiện '${args.optString("title")}' không?"
-                "delete_calendar_event" -> "Cần xác nhận từ chủ nhân: Bạn có chắc chắn muốn hủy sự kiện '${args.optString("title")}' không?"
-                "create_automation", "create_workflow", "create_workflow_graph" -> "Thưa ngài, ngài có chắc muốn tạo tự động hóa '$nameArg' vào lúc $timeArg không?"
-                "delete_automation", "delete_workflow" -> "Thưa ngài, ngài có chắc muốn xóa tự động hóa '$nameArg' không?"
-                else -> "Thao tác '$name' yêu cầu phê duyệt từ chủ nhân."
+                "forget_memory" -> "$addr, ngài có chắc chắn muốn xóa mục ghi nhớ '$keyArg' không?"
+                "delete_todo" -> "$addr, ngài có chắc chắn muốn xóa việc cần làm '${args.optString("title")}' không?"
+                "place_call" -> "$addr, ngài có chắc chắn muốn gọi tới số '${args.optString("phoneNumber")}' không?"
+                "send_email" -> "$addr, ngài có chắc chắn muốn soạn email tới '${args.optString("to")}' không?"
+                "create_event" -> "$addr, ngài có chắc chắn muốn tạo sự kiện '${args.optString("title")}' không?"
+                "delete_calendar_event" -> "$addr, ngài có chắc chắn muốn hủy sự kiện '${args.optString("title")}' không?"
+                "delete_note" -> "$addr, ngài có chắc chắn muốn xóa ghi chú '${args.optString("title").ifBlank { "#${args.optLong("note_id", -1L)}" }}' không?"
+                "update_event" -> "$addr, ngài có chắc chắn muốn cập nhật sự kiện lịch #${args.optLong("event_id", -1L)} không?"
+                "create_automation", "create_workflow", "create_workflow_graph" -> "$addr, ngài có chắc muốn tạo tự động hóa '$nameArg' vào lúc $timeArg không?"
+                "delete_automation", "delete_workflow" -> "$addr, ngài có chắc muốn xóa tự động hóa '$nameArg' không?"
+                else -> "$addr, thao tác này yêu cầu xác nhận từ ngài."
             }
 
             val res = ToolResult(
@@ -716,7 +883,7 @@ class ToolExecutor(
 
             "add_vocabulary" -> {
                 if (!isOwner) {
-                    val err = errorResult("Chỉ chủ nhân mới có quyền bổ sung từ vựng riêng.")
+                    val err = errorResult("Xin lỗi quý khách, tính năng này cần xác thực chủ nhân.")
                     logAction("add_vocabulary", "guest_rejected", riskCode, "REJECTED", err.data.toString())
                     return err
                 }
@@ -839,13 +1006,35 @@ class ToolExecutor(
                 res
             }
 
+            "control_media" -> {
+                executeControlMedia(args.optString("action").trim(), riskCode)
+            }
+
+            "open_app" -> {
+                executeOpenApp(args, riskCode)
+            }
+
+            "open_and_search", "search_in_app" -> {
+                executeOpenAndSearch(args, riskCode)
+            }
+
+            "run_automation", "automate_device" -> {
+                executeRunAutomation(args, riskCode)
+            }
+
+            "send_email" -> {
+                executeSendEmail(args, riskCode)
+            }
+
+            "toggle_setting" -> {
+                executeToggleSetting(args, riskCode)
+            }
+
+            "set_timer" -> {
+                executeSetTimer(args, riskCode)
+            }
+
             "toggle_flashlight" -> {
-                val ctx = context
-                if (ctx == null) {
-                    val err = errorResult("Context không khả dụng để bật đèn pin.")
-                    logAction("toggle_flashlight", args.toString(), riskCode, "ERROR", err.data.toString())
-                    return err
-                }
                 val enable = if (args.has("enable")) {
                     args.optBoolean("enable", true)
                 } else {
@@ -855,31 +1044,11 @@ class ToolExecutor(
                         else -> true
                     }
                 }
-                val cameraManager = ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-                val cameraId = cameraManager?.cameraIdList?.firstOrNull()
-
-                if (cameraManager == null || cameraId == null) {
-                    val err = errorResult("Thiết bị không hỗ trợ đèn flash.")
-                    logAction("toggle_flashlight", args.toString(), riskCode, "ERROR", err.data.toString())
-                    return err
-                }
-
-                try {
-                    cameraManager.setTorchMode(cameraId, enable)
-                    val voiceMsg = if (enable) "Đã bật đèn flash thành công." else "Đã tắt đèn flash."
-                    val res = ToolResult(
-                        JSONObject()
-                            .put("success", true)
-                            .put("flashlight_enabled", enable)
-                            .put("message", voiceMsg)
-                    )
-                    logAction("toggle_flashlight", args.toString(), riskCode, "ALLOWED", res.data.toString())
-                    res
-                } catch (e: Exception) {
-                    val err = errorResult("Lỗi điều khiển đèn flash: ${e.message}")
-                    logAction("toggle_flashlight", args.toString(), riskCode, "ERROR", err.data.toString())
-                    err
-                }
+                Log.i(TAG, "Flashlight-Dedup: toggle_flashlight (deprecated) delegating to handleFlashlightToggle(enable=$enable)")
+                val res = handleFlashlightToggle(enable)
+                val ok = res.data.optBoolean("success", false)
+                logAction("toggle_flashlight", args.toString(), riskCode, if (ok) "ALLOWED" else "ERROR", res.data.toString())
+                res
             }
 
             "find_contact" -> {
@@ -1441,6 +1610,18 @@ class ToolExecutor(
                 res
             }
 
+            "delete_note" -> {
+                executeDeleteNote(args, riskCode)
+            }
+
+            "update_note" -> {
+                executeUpdateNote(args, riskCode)
+            }
+
+            "update_event" -> {
+                executeUpdateEvent(args, riskCode)
+            }
+
             "remember" -> {
                 if (db == null) {
                     Log.e("ToolExecutor", "CRITICAL: remember called with NULL db!")
@@ -1453,7 +1634,7 @@ class ToolExecutor(
 
                 if (!isOwner) {
                     val err = errorResult(
-                        "Vui lòng xác thực giọng chủ nhân để lưu trí nhớ",
+                        "Xin lỗi quý khách, tính năng này cần xác thực chủ nhân.",
                         code = "needs_owner_auth"
                     )
                     logAction("remember", "", riskCode, "REJECTED", err.data.toString())
@@ -1986,7 +2167,7 @@ class ToolExecutor(
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasPermission) {
-            val err = errorResult("Chưa được cấp quyền đọc danh bạ (READ_CONTACTS).")
+            val err = errorResult("Tôi không có quyền đọc danh bạ, ngài vui lòng cấp quyền trong Cài đặt.")
             logAction("find_contact", name, riskCode, "ERROR", err.data.toString())
             return err
         }
@@ -1997,32 +2178,38 @@ class ToolExecutor(
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                 ContactsContract.CommonDataKinds.Phone.NUMBER
             )
-            val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-            val selectionArgs = arrayOf("%$name%")
+            val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
+            val selectionArgs = arrayOf("%$name%", "%$name%")
             val sortOrder = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
 
-            ctx.contentResolver.query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                sortOrder
-            )?.use { cursor ->
-                val nameIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                val numberIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                while (cursor.moveToNext() && results.size < 3) {
-                    val displayName = if (nameIndex >= 0) cursor.getString(nameIndex).orEmpty().trim() else ""
-                    val number = if (numberIndex >= 0) cursor.getString(numberIndex).orEmpty().trim() else ""
-                    if (displayName.isNotEmpty() && number.isNotEmpty()) {
-                        results.add(displayName to number)
+            runCatching {
+                ctx.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    sortOrder
+                )?.use { cursor ->
+                    val nameIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numberIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    while (cursor.moveToNext() && results.size < 5) {
+                        val displayName = if (nameIndex >= 0) cursor.getString(nameIndex).orEmpty().trim() else ""
+                        val number = if (numberIndex >= 0) cursor.getString(numberIndex).orEmpty().trim() else ""
+                        if (displayName.isNotEmpty() && number.isNotEmpty()) {
+                            results.add(displayName to number)
+                        }
                     }
                 }
+            }.onFailure { e ->
+                Log.e(TAG, "find_contact query='$name' error=${e.message}", e)
             }
             results
         }
 
+        Log.i(TAG, "find_contact query='$name' rows=${contacts.size}")
+
         if (contacts.isEmpty()) {
-            val err = errorResult("Không tìm thấy liên hệ")
+            val err = errorResult("Không tìm thấy liên hệ nào phù hợp với '$name'.")
             logAction("find_contact", name, riskCode, "ERROR", err.data.toString())
             return err
         }
@@ -3073,6 +3260,1072 @@ class ToolExecutor(
         ToolResult(data)
     }
 
+    private suspend fun executeControlMedia(rawAction: String, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để điều khiển media.")
+            logAction("control_media", rawAction, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+        val action = rawAction.lowercase()
+        val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (audioManager == null) {
+            val err = errorResult("Không thể truy cập AudioManager.")
+            logAction("control_media", action, riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        return try {
+            val msg = when (action) {
+                "play", "resume" -> {
+                    dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PLAY)
+                    "Đã gửi lệnh phát media."
+                }
+                "pause" -> {
+                    dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PAUSE)
+                    "Đã tạm dừng media."
+                }
+                "next", "skip" -> {
+                    dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_NEXT)
+                    "Đã chuyển sang bài tiếp theo."
+                }
+                "previous", "prev" -> {
+                    dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                    "Đã quay lại bài trước."
+                }
+                "stop" -> {
+                    dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_STOP)
+                    "Đã dừng phát media."
+                }
+                "volume_up", "up" -> {
+                    audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_RAISE,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                    "Đã tăng âm lượng media."
+                }
+                "volume_down", "down" -> {
+                    audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_LOWER,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                    "Đã giảm âm lượng media."
+                }
+                "mute" -> {
+                    audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_MUTE,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                    "Đã tắt tiếng media."
+                }
+                else -> {
+                    val err = errorResult("Hành động media không hợp lệ: '$rawAction'. Hỗ trợ: play, pause, next, previous, stop, volume_up, volume_down, mute.")
+                    logAction("control_media", rawAction, riskCode, "REJECTED", err.data.toString())
+                    return err
+                }
+            }
+            Log.i(TAG, "control_media action=$action success")
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("action", action)
+                    .put("message", msg)
+            )
+            logAction("control_media", action, riskCode, "ALLOWED", res.data.toString())
+            res
+        } catch (e: Exception) {
+            Log.e(TAG, "control_media failed action=$action: ${e.message}", e)
+            val err = errorResult("Lỗi điều khiển media: ${e.message}")
+            logAction("control_media", action, riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private fun dispatchMediaKey(audioManager: AudioManager, keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
+    private suspend fun executeOpenApp(args: JSONObject, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để mở ứng dụng.")
+            logAction("open_app", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val appNameRaw = args.optString("app_name", args.optString("name", "")).trim()
+        val query = args.optString("query", "").trim()
+        val hasCoords = args.has("lat") && args.has("lng")
+
+        if (appNameRaw.isBlank() && query.isBlank() && !hasCoords) {
+            val err = errorResult("Thiếu tên ứng dụng (app_name).")
+            logAction("open_app", args.toString(), riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+
+        val normalized = appNameRaw.lowercase()
+        return try {
+            // Compound redirect: if caller passed both app_name and query, use open_and_search deep links first
+            if (query.isNotBlank() && !hasCoords) {
+                return executeOpenAndSearch(args, riskCode)
+            }
+
+            // Maps navigation branch
+            if ((normalized == "maps" || normalized == "google maps" || normalized == "bản đồ") && (query.isNotBlank() || hasCoords)) {
+                val uri = if (hasCoords) {
+                    val lat = args.optDouble("lat")
+                    val lng = args.optDouble("lng")
+                    Uri.parse("google.navigation:q=$lat,$lng")
+                } else {
+                    Uri.parse("google.navigation:q=${Uri.encode(query)}")
+                }
+                val navIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    setPackage("com.google.android.apps.maps")
+                }
+                val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val chosen = if (navIntent.resolveActivity(ctx.packageManager) != null) navIntent else fallbackIntent
+                ctx.startActivity(chosen)
+                Log.i(TAG, "open_app maps navigation uri=$uri")
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("app_name", appNameRaw)
+                        .put("navigation_uri", uri.toString())
+                        .put("message", "Đang mở chỉ đường tới ${if (query.isNotBlank()) query else "tọa độ đã chọn"}.")
+                )
+                logAction("open_app", "$appNameRaw:$uri", riskCode, "ALLOWED", res.data.toString())
+                return res
+            }
+
+            val knownPackages = mapOf(
+                "youtube" to "com.google.android.youtube",
+                "yt" to "com.google.android.youtube",
+                "google" to "com.google.android.googlequicksearchbox",
+                "play store" to "com.android.vending",
+                "ch play" to "com.android.vending",
+                "maps" to "com.google.android.apps.maps",
+                "google maps" to "com.google.android.apps.maps",
+                "bản đồ" to "com.google.android.apps.maps",
+                "zalo" to "com.zing.zalo",
+                "facebook" to "com.facebook.katana",
+                "fb" to "com.facebook.katana",
+                "face" to "com.facebook.katana",
+                "messenger" to "com.facebook.orca",
+                "mess" to "com.facebook.orca",
+                "mss" to "com.facebook.orca",
+                "telegram" to "org.telegram.messenger",
+                "whatsapp" to "com.whatsapp",
+                "chrome" to "com.android.chrome",
+                "gmail" to "com.google.android.gm",
+                "spotify" to "com.spotify.music",
+                "settings" to "com.android.settings",
+                "cài đặt" to "com.android.settings"
+            )
+
+            val pm = ctx.packageManager
+            var resolvedPkg = knownPackages[normalized]
+            var resolveMethod = "alias"
+            var resolvedLabel = appNameRaw
+
+            if (resolvedPkg == null) {
+                val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+                val candidates = pm.queryIntentActivities(mainIntent, 0)
+
+                // Priority 1: Exact label match
+                var match = candidates.firstOrNull { info ->
+                    info.loadLabel(pm).toString().trim().lowercase() == normalized
+                }
+                if (match != null) {
+                    resolveMethod = "exact_label"
+                } else {
+                    // Priority 2: StartsWith label match
+                    match = candidates.firstOrNull { info ->
+                        info.loadLabel(pm).toString().trim().lowercase().startsWith(normalized)
+                    }
+                    if (match != null) {
+                        resolveMethod = "startswith_label"
+                    } else {
+                        // Priority 3: Contains fallback
+                        match = candidates.firstOrNull { info ->
+                            val label = info.loadLabel(pm).toString().trim().lowercase()
+                            label.contains(normalized) || info.activityInfo.packageName.lowercase().contains(normalized)
+                        }
+                        if (match != null) resolveMethod = "contains_fallback"
+                    }
+                }
+
+                if (match != null) {
+                    resolvedPkg = match.activityInfo.packageName
+                    resolvedLabel = match.loadLabel(pm).toString()
+                }
+            } else {
+                val appInfo = runCatching { pm.getApplicationInfo(resolvedPkg, 0) }.getOrNull()
+                if (appInfo != null) {
+                    resolvedLabel = pm.getApplicationLabel(appInfo).toString()
+                }
+            }
+
+            // Shizuku shell fallback for package resolution if PackageManager cannot see it
+            val shizukuAvailable = ShizukuManager.hasPermission()
+            if (resolvedPkg == null && shizukuAvailable) {
+                val listRes = ShizukuManager.execShell("pm list packages")
+                if (listRes.isSuccess) {
+                    val matchedLine = listRes.output.lineSequence()
+                        .map { it.removePrefix("package:").trim() }
+                        .firstOrNull { it.isNotBlank() && it.lowercase().contains(normalized) }
+                    if (matchedLine != null) {
+                        resolvedPkg = matchedLine
+                        resolveMethod = "shizuku_pm_list"
+                    }
+                }
+            }
+
+            var launchIntent = resolvedPkg?.let { pm.getLaunchIntentForPackage(it) }
+            var resolvedComponent: String? = null
+            if (launchIntent == null && resolvedPkg != null && shizukuAvailable) {
+                val resolveRes = ShizukuManager.execShell("cmd package resolve-activity --brief $resolvedPkg")
+                if (resolveRes.isSuccess) {
+                    resolvedComponent = resolveRes.output.lineSequence()
+                        .map { it.trim() }
+                        .lastOrNull { it.contains("/") && !it.startsWith("priority=") }
+                }
+            }
+
+            if (resolvedPkg == null || (launchIntent == null && !shizukuAvailable)) {
+                val msg = "Tôi không tìm thấy ứng dụng $appNameRaw trên thiết bị."
+                val err = errorResult(msg)
+                Log.w(TAG, "OPEN_APP input='$appNameRaw' resolvedPkg=${resolvedPkg ?: "null"} method=none result=not_found")
+                logAction("open_app", appNameRaw, riskCode, "ERROR", err.data.toString())
+                return err
+            }
+
+            val targetPackage = resolvedPkg
+
+            // Bank pre-check: disable accessibility before opening bank app
+            if (AutomationSecurity.isPackageDenied(targetPackage)) {
+                val hasSecureWrite = JarvisAccessibilityService.hasWriteSecureSettings(ctx)
+                Log.w(TAG, "BANK enter pkg=$targetPackage pausedForBank=true secureWrite=$hasSecureWrite")
+                if (hasSecureWrite) {
+                    JarvisAccessibilityService.disableAccessibilityService(ctx)
+                } else {
+                    Log.w(TAG, "BANK: WRITE_SECURE_SETTINGS not granted")
+                }
+            }
+
+            var launched = false
+            var launchMethod = "none"
+            var launchError = ""
+
+            if (launchIntent != null) {
+                try {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(launchIntent)
+                    launched = true
+                    launchMethod = "intent"
+                } catch (e: Exception) {
+                    launchError = e.message.orEmpty()
+                    Log.w(TAG, "OPEN_APP intent launch failed for '$targetPackage': ${e.message}")
+                }
+            }
+
+            if (!launched && shizukuAvailable) {
+                val cmd = if (!resolvedComponent.isNullOrBlank()) {
+                    "am start -n $resolvedComponent"
+                } else {
+                    "monkey -p $targetPackage -c android.intent.category.LAUNCHER 1"
+                }
+                val shellRes = ShizukuManager.execShell(cmd)
+                if (shellRes.isSuccess) {
+                    launched = true
+                    launchMethod = "shizuku"
+                } else {
+                    // Fallback to monkey if am start failed
+                    val monkeyRes = if (!resolvedComponent.isNullOrBlank()) {
+                        ShizukuManager.execShell("monkey -p $targetPackage -c android.intent.category.LAUNCHER 1")
+                    } else {
+                        shellRes
+                    }
+                    if (monkeyRes.isSuccess) {
+                        launched = true
+                        launchMethod = "shizuku"
+                    } else {
+                        launchError = monkeyRes.error.ifBlank { monkeyRes.output }
+                    }
+                }
+            }
+
+            if (!launched) {
+                val msg = "Tôi không tìm thấy ứng dụng $appNameRaw trên thiết bị."
+                val err = errorResult(msg)
+                Log.w(TAG, "OPEN_APP input='$appNameRaw' resolvedPkg=$targetPackage method=$launchMethod result=failed($launchError)")
+                logAction("open_app", appNameRaw, riskCode, "ERROR", err.data.toString())
+                return err
+            }
+
+            Log.i(TAG, "OPEN_APP input='$appNameRaw' resolvedPkg=$targetPackage method=$launchMethod result=ok (resolve=$resolveMethod, label=$resolvedLabel)")
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("app_name", resolvedLabel)
+                    .put("package", targetPackage)
+                    .put("method", launchMethod)
+                    .put("message", "Đã mở ứng dụng $resolvedLabel.")
+            )
+            logAction("open_app", resolvedLabel, riskCode, "ALLOWED", res.data.toString())
+            res
+        } catch (e: Exception) {
+            Log.e(TAG, "OPEN_APP input='$appNameRaw' resolvedPkg=null method=none result=error(${e.message})", e)
+            val err = errorResult("Tôi không tìm thấy ứng dụng $appNameRaw trên thiết bị.")
+            logAction("open_app", appNameRaw, riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private suspend fun executeOpenAndSearch(args: JSONObject, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để mở và tìm kiếm.")
+            logAction("open_and_search", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val appNameRaw = args.optString("app_name", args.optString("app", "google")).trim()
+        val query = args.optString("query", args.optString("q", "")).trim()
+        if (query.isBlank()) {
+            return executeOpenApp(JSONObject().put("app_name", appNameRaw), riskCode)
+        }
+
+        val normalized = appNameRaw.lowercase()
+        val encoded = Uri.encode(query)
+
+        fun tryStartIntent(intent: Intent): Boolean {
+            return try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "OPEN_AND_SEARCH intent failed for app='$appNameRaw': ${e.message}")
+                false
+            }
+        }
+
+        val deepLinkIntents: List<Intent> = when {
+            normalized in setOf("google", "chrome", "trình duyệt", "web", "browser") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded")).apply {
+                    if (normalized == "chrome") setPackage("com.android.chrome")
+                },
+                Intent(Intent.ACTION_WEB_SEARCH).apply {
+                    putExtra(android.app.SearchManager.QUERY, query)
+                },
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
+            )
+            normalized in setOf("youtube", "yt") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+                    setPackage("com.google.android.youtube")
+                },
+                Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube://results?search_query=$encoded")),
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded"))
+            )
+            normalized in setOf("maps", "google maps", "bản đồ") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).apply {
+                    setPackage("com.google.android.apps.maps")
+                },
+                Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded"))
+            )
+            normalized in setOf("play store", "ch play", "playstore", "store") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$encoded")),
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/search?q=$encoded"))
+            )
+            normalized in setOf("facebook", "fb", "face") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("fb://search/?query=$encoded")),
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/search/top?q=$encoded"))
+            )
+            else -> emptyList()
+        }
+
+        for (intent in deepLinkIntents) {
+            if (tryStartIntent(intent)) {
+                Log.i(TAG, "OPEN_AND_SEARCH app=$appNameRaw query='$query' method=intent result=ok")
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("app_name", appNameRaw)
+                        .put("query", query)
+                        .put("method", "intent")
+                        .put("message", "Đã mở $appNameRaw và tìm kiếm $query.")
+                )
+                logAction("open_and_search", "$appNameRaw:$query", riskCode, "ALLOWED", res.data.toString())
+                return res
+            }
+        }
+
+        // Shizuku shell ACTION_VIEW fallback for deep link URLs
+        if (ShizukuManager.hasPermission() && deepLinkIntents.isNotEmpty()) {
+            val uriStr = deepLinkIntents.first().dataString
+            if (!uriStr.isNullOrBlank()) {
+                val safeUri = uriStr.replace("\"", "\\\"")
+                val shellRes = ShizukuManager.execShell("am start -a android.intent.action.VIEW -d \"$safeUri\"")
+                if (shellRes.isSuccess) {
+                    Log.i(TAG, "OPEN_AND_SEARCH app=$appNameRaw query='$query' method=shizuku result=ok")
+                    val res = ToolResult(
+                        JSONObject()
+                            .put("success", true)
+                            .put("app_name", appNameRaw)
+                            .put("query", query)
+                            .put("method", "shizuku")
+                            .put("message", "Đã mở $appNameRaw và tìm kiếm $query.")
+                    )
+                    logAction("open_and_search", "$appNameRaw:$query", riskCode, "ALLOWED", res.data.toString())
+                    return res
+                }
+            }
+        }
+
+        // Automation UI fallback for apps without deep link (e.g., Zalo, Messenger)
+        if (ShizukuManager.hasPermission() || JarvisAccessibilityService.activeInstance != null) {
+            Log.i(TAG, "OPEN_AND_SEARCH app=$appNameRaw query='$query' method=automation result=starting")
+            return executeRunAutomation(
+                JSONObject().put("command", "Mở $appNameRaw và tìm kiếm $query"),
+                riskCode
+            )
+        }
+
+        // Clear guidance instead of generic "blocked"
+        val msg = "Ứng dụng $appNameRaw chưa hỗ trợ tìm kiếm trực tiếp; ngài vui lòng bật Shizuku để tôi thao tác tìm '$query'."
+        Log.w(TAG, "OPEN_AND_SEARCH app=$appNameRaw query='$query' method=none result=need_shizuku")
+        val err = errorResult(msg)
+        logAction("open_and_search", "$appNameRaw:$query", riskCode, "ERROR", err.data.toString())
+        return err
+    }
+
+    private suspend fun executeRunAutomation(args: JSONObject, riskCode: Int): ToolResult {
+        val command = args.optString("command").ifBlank { args.optString("prompt") }
+        if (command.isBlank()) {
+            val err = errorResult("Thiếu câu lệnh tự động hóa (command).")
+            logAction("run_automation", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val ctx = context ?: return errorResult("Context không khả dụng.")
+
+        val shizukuReady = ShizukuManager.hasPermission()
+        val accessibilityReady = JarvisAccessibilityService.activeInstance != null
+        val lowerCmd = command.lowercase()
+        val isShareOrPost = listOf("đăng bài", "đăng", "post", "chia sẻ", "share").any { lowerCmd.contains(it) }
+
+        // 5G fallback: when Shizuku & Accessibility are unavailable, use ACTION_SEND for post/share commands
+        if (!shizukuReady && !accessibilityReady && isShareOrPost) {
+            return executeShareFallback(ctx, command, riskCode)
+        }
+
+        val appContainer = (ctx.applicationContext as? JarvisApplication)?.container
+        val modelRouter = appContainer?.modelRouter
+            ?: return errorResult("ModelRouter không khả dụng cho tự động hóa.")
+
+        val settingsRepo = appContainer.settingsRepository
+        val confirmationEnabled = settingsRepo.isAutomationConfirmationEnabled()
+        val maxSteps = settingsRepo.getAutomationMaxSteps()
+
+        val planner = AutomationPlanner(modelRouter, ctx, maxStepsLimit = maxSteps)
+        val resultMessage = planner.runAutomationLoop(
+            userCommand = command,
+            confirmationEnabled = confirmationEnabled,
+            maxSteps = maxSteps,
+            onConfirmationRequired = { actionText ->
+                val service = JarvisService.activeInstance
+                if (service != null) {
+                    service.requestAutomationVoiceConfirmation(actionText)
+                } else {
+                    true
+                }
+            }
+        )
+
+        val success = !resultMessage.contains("Lỗi") && !resultMessage.contains("không hoàn thành")
+        val res = ToolResult(
+            JSONObject()
+                .put("success", success)
+                .put("message", resultMessage)
+        )
+        logAction("run_automation", command, riskCode, if (success) "ALLOWED" else "ERROR", res.data.toString())
+        return res
+    }
+
+    private suspend fun executeShareFallback(ctx: Context, command: String, riskCode: Int): ToolResult {
+        val lower = command.lowercase()
+        val targetPkg: String? = when {
+            lower.contains("facebook") || Regex("""\bfb\b|\bface\b""").containsMatchIn(lower) -> "com.facebook.katana"
+            lower.contains("zalo") -> "com.zing.zalo"
+            lower.contains("messenger") || Regex("""\bmess\b|\bmss\b""").containsMatchIn(lower) -> "com.facebook.orca"
+            else -> null
+        }
+
+        val cleanedText = command
+            .replace(Regex("""^(hãy\s+|giúp tôi\s+)?(mở\s+(facebook|fb|face|zalo|messenger|mess|mss)\s*(và|rồi)?\s*)?""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^(đăng bài|đăng status|đăng|post|chia sẻ|share)\s*(lên\s+(facebook|fb|face|zalo|messenger|mess|mss)\s*)?""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*(lên|vào|trên|qua)\s+(facebook|fb|face|zalo|messenger|mess|mss)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^["'“”]+|["'“”]+$"""), "")
+            .trim()
+
+        val shareContent = cleanedText.ifBlank { command.trim() }
+
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, shareContent)
+            if (targetPkg != null) {
+                setPackage(targetPkg)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        var usedTarget = targetPkg ?: "chooser"
+        var launched = try {
+            ctx.startActivity(sendIntent)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "SHARE_FALLBACK direct package=$targetPkg failed: ${e.message}")
+            false
+        }
+
+        if (!launched) {
+            usedTarget = "chooser"
+            val chooserIntent = Intent.createChooser(
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareContent)
+                },
+                "Chia sẻ nội dung"
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            launched = try {
+                ctx.startActivity(chooserIntent)
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "SHARE_FALLBACK chooser failed: ${e.message}", e)
+                false
+            }
+        }
+
+        val resultTag = if (launched) "ok" else "failed"
+        Log.i(TAG, "SHARE_FALLBACK app=$usedTarget textLen=${shareContent.length} result=$resultTag")
+
+        return if (launched) {
+            val msg = "Tôi đã soạn sẵn nội dung, ngài chỉ cần bấm Đăng ạ."
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("app", usedTarget)
+                    .put("text_length", shareContent.length)
+                    .put("method", "action_send")
+                    .put("message", msg)
+            )
+            logAction("run_automation", "share_fallback:$usedTarget", riskCode, "ALLOWED", res.data.toString())
+            res
+        } else {
+            val err = errorResult("Không thể mở màn hình chia sẻ cho nội dung này.")
+            logAction("run_automation", "share_fallback:$usedTarget", riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private suspend fun executeSendEmail(args: JSONObject, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để mở ứng dụng email.")
+            logAction("send_email", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val to = args.optString("to", "").trim()
+        val subject = args.optString("subject", "").trim()
+        val body = args.optString("body", "").trim()
+
+        if (to.isBlank()) {
+            val err = errorResult("Thiếu địa chỉ email người nhận (to).")
+            logAction("send_email", args.toString(), riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+
+        return try {
+            val intent = Intent(Intent.ACTION_SENDTO).apply {
+                data = Uri.parse("mailto:${Uri.encode(to)}")
+                putExtra(Intent.EXTRA_EMAIL, arrayOf(to))
+                if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(ctx.packageManager) == null) {
+                val err = errorResult("Không tìm thấy ứng dụng email trên thiết bị.")
+                logAction("send_email", to, riskCode, "ERROR", err.data.toString())
+                return err
+            }
+            ctx.startActivity(intent)
+            Log.i(TAG, "send_email intent launched to=$to subject='$subject'")
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("to", to)
+                    .put("subject", subject)
+                    .put("message", "Đã mở ứng dụng email để soạn thư gửi tới $to.")
+            )
+            logAction("send_email", "$to | $subject", riskCode, "ALLOWED", res.data.toString())
+            res
+        } catch (e: Exception) {
+            Log.e(TAG, "send_email failed: ${e.message}", e)
+            val err = errorResult("Không thể mở ứng dụng email: ${e.message}")
+            logAction("send_email", to, riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private fun handleFlashlightToggle(enable: Boolean): ToolResult {
+        val ctx = context ?: return errorResult("Context không khả dụng để bật đèn pin.")
+        val cameraManager = ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        val cameraId = cameraManager?.cameraIdList?.firstOrNull()
+        if (cameraManager == null || cameraId == null) {
+            return errorResult("Thiết bị không hỗ trợ đèn flash.")
+        }
+        return try {
+            cameraManager.setTorchMode(cameraId, enable)
+            Log.i(TAG, "Flashlight-Dedup: handleFlashlightToggle enable=$enable success")
+            ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("setting", "flashlight")
+                    .put("value", if (enable) "on" else "off")
+                    .put("flashlight_enabled", enable)
+                    .put("message", if (enable) "Đã bật đèn flash thành công." else "Đã tắt đèn flash.")
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Flashlight-Dedup: handleFlashlightToggle failed: ${e.message}", e)
+            errorResult("Lỗi điều khiển đèn flash: ${e.message}")
+        }
+    }
+
+    private suspend fun executeToggleSetting(args: JSONObject, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để thay đổi cài đặt hệ thống.")
+            logAction("toggle_setting", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val setting = args.optString("setting", "").trim().lowercase()
+        val valueRaw = args.optString("value", "").trim().lowercase()
+
+        if (setting.isBlank()) {
+            val err = errorResult("Thiếu tên cài đặt (setting). Hỗ trợ: wifi, bt, flashlight, dnd, brightness, volume.")
+            logAction("toggle_setting", args.toString(), riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+
+        return try {
+            val res = when (setting) {
+                "flashlight", "flash", "đèn pin" -> {
+                    val enable = when (valueRaw) {
+                        "off", "disable", "tắt", "false", "0" -> false
+                        else -> true
+                    }
+                    handleFlashlightToggle(enable)
+                }
+                "wifi" -> {
+                    val panelIntent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    ctx.startActivity(panelIntent)
+                    ToolResult(
+                        JSONObject()
+                            .put("success", true)
+                            .put("setting", "wifi")
+                            .put("opened_settings", true)
+                            .put("message", "Android 10+ không cho ứng dụng bật/tắt Wi-Fi trực tiếp; đã mở cài đặt Wi-Fi.")
+                    )
+                }
+                "bt", "bluetooth" -> {
+                    val intent = if (valueRaw == "on" || valueRaw == "enable" || valueRaw == "bật") {
+                        Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                    } else {
+                        Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                    }.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    ctx.startActivity(intent)
+                    ToolResult(
+                        JSONObject()
+                            .put("success", true)
+                            .put("setting", "bluetooth")
+                            .put("opened_settings", true)
+                            .put("message", "Đã mở cài đặt Bluetooth.")
+                    )
+                }
+                "dnd", "do_not_disturb", "không làm phiền" -> {
+                    val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    if (nm == null) {
+                        errorResult("Không thể truy cập NotificationManager.")
+                    } else if (!nm.isNotificationPolicyAccessGranted) {
+                        errorResult("Chưa được cấp quyền Không làm phiền (Notification Policy Access). Vui lòng cấp quyền trong Cài đặt.")
+                    } else {
+                        val enable = valueRaw != "off" && valueRaw != "disable" && valueRaw != "tắt" && valueRaw != "false" && valueRaw != "0"
+                        val filter = if (enable) {
+                            NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                        } else {
+                            NotificationManager.INTERRUPTION_FILTER_ALL
+                        }
+                        nm.setInterruptionFilter(filter)
+                        ToolResult(
+                            JSONObject()
+                                .put("success", true)
+                                .put("setting", "dnd")
+                                .put("value", if (enable) "on" else "off")
+                                .put("message", if (enable) "Đã bật chế độ Không làm phiền." else "Đã tắt chế độ Không làm phiền.")
+                        )
+                    }
+                }
+                "brightness", "độ sáng" -> {
+                    if (!Settings.System.canWrite(ctx)) {
+                        errorResult("Chưa được cấp quyền thay đổi cài đặt hệ thống (WRITE_SETTINGS). Vui lòng cấp quyền trong Cài đặt.")
+                    } else {
+                        val parsed = valueRaw.toIntOrNull()
+                        val targetBrightness = when {
+                            parsed != null -> ((parsed.coerceIn(0, 100) * 255) / 100)
+                            valueRaw == "max" || valueRaw == "high" -> 255
+                            valueRaw == "min" || valueRaw == "low" -> 25
+                            else -> 128
+                        }
+                        Settings.System.putInt(
+                            ctx.contentResolver,
+                            Settings.System.SCREEN_BRIGHTNESS,
+                            targetBrightness
+                        )
+                        ToolResult(
+                            JSONObject()
+                                .put("success", true)
+                                .put("setting", "brightness")
+                                .put("brightness_value", targetBrightness)
+                                .put("message", "Đã đặt độ sáng màn hình (${(targetBrightness * 100) / 255}%).")
+                        )
+                    }
+                }
+                "volume", "âm lượng" -> {
+                    val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    if (audioManager == null) {
+                        errorResult("Không thể truy cập AudioManager.")
+                    } else {
+                        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                        val parsed = valueRaw.toIntOrNull()
+                        val targetVol = when {
+                            parsed != null -> ((parsed.coerceIn(0, 100) * maxVol) / 100)
+                            valueRaw == "off" || valueRaw == "mute" || valueRaw == "tắt" -> 0
+                            valueRaw == "max" || valueRaw == "high" -> maxVol
+                            valueRaw == "on" || valueRaw == "medium" -> (maxVol / 2).coerceAtLeast(1)
+                            else -> audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        }
+                        audioManager.setStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            targetVol.coerceIn(0, maxVol),
+                            AudioManager.FLAG_SHOW_UI
+                        )
+                        ToolResult(
+                            JSONObject()
+                                .put("success", true)
+                                .put("setting", "volume")
+                                .put("volume_index", targetVol)
+                                .put("max_volume", maxVol)
+                                .put("message", "Đã điều chỉnh âm lượng media ($targetVol/$maxVol).")
+                        )
+                    }
+                }
+                else -> {
+                    errorResult("Cài đặt không hợp lệ: '$setting'. Hỗ trợ: wifi, bt, flashlight, dnd, brightness, volume.")
+                }
+            }
+            val ok = res.data.optBoolean("success", false)
+            Log.i(TAG, "toggle_setting setting=$setting value=$valueRaw success=$ok")
+            logAction("toggle_setting", "$setting=$valueRaw", riskCode, if (ok) "ALLOWED" else "ERROR", res.data.toString())
+            res
+        } catch (e: SecurityException) {
+            Log.w(TAG, "toggle_setting permission error for $setting: ${e.message}")
+            val err = errorResult("Thiếu quyền để thay đổi cài đặt '$setting': ${e.message}")
+            logAction("toggle_setting", "$setting=$valueRaw", riskCode, "ERROR", err.data.toString())
+            err
+        } catch (e: Exception) {
+            Log.e(TAG, "toggle_setting failed for $setting: ${e.message}", e)
+            val err = errorResult("Lỗi khi thay đổi cài đặt '$setting': ${e.message}")
+            logAction("toggle_setting", "$setting=$valueRaw", riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private suspend fun executeSetTimer(args: JSONObject, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để đặt hẹn giờ.")
+            logAction("set_timer", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val label = args.optString("label", "").trim()
+        val durationSeconds = if (args.has("duration_seconds") && args.optInt("duration_seconds", 0) > 0) {
+            args.optInt("duration_seconds", 0)
+        } else {
+            parseDurationSeconds(args.optString("duration_str", args.optString("duration", "")))
+        }
+
+        if (durationSeconds <= 0) {
+            val err = errorResult("Thời lượng hẹn giờ không hợp lệ. Vui lòng cung cấp duration_seconds hoặc duration_str (ví dụ: '5 phút', '1 giờ 30 phút').")
+            logAction("set_timer", args.toString(), riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+
+        val alarmManager = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        if (alarmManager == null) {
+            val err = errorResult("Không thể truy cập AlarmManager.")
+            logAction("set_timer", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        return try {
+            val triggerAtMs = clock.millis() + durationSeconds * 1000L
+            val requestCode = (triggerAtMs % Int.MAX_VALUE).toInt()
+            val intent = Intent(ctx, TimerReceiver::class.java).apply {
+                putExtra(TimerReceiver.EXTRA_LABEL, label)
+                putExtra(TimerReceiver.EXTRA_DURATION_SECONDS, durationSeconds)
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                ctx,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                alarmManager.canScheduleExactAlarms()
+            } else {
+                true
+            }
+            if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+            }
+
+            val humanDuration = formatDurationVi(durationSeconds)
+            val msg = if (label.isNotBlank()) {
+                "Đã đặt hẹn giờ '$label' trong $humanDuration."
+            } else {
+                "Đã đặt hẹn giờ $humanDuration."
+            }
+            Log.i(TAG, "set_timer duration=${durationSeconds}s label='$label' exact=$canExact")
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("duration_seconds", durationSeconds)
+                    .put("label", label)
+                    .put("trigger_at_ms", triggerAtMs)
+                    .put("exact", canExact)
+                    .put("message", msg)
+            )
+            logAction("set_timer", "${durationSeconds}s label=$label", riskCode, "ALLOWED", res.data.toString())
+            res
+        } catch (e: Exception) {
+            Log.e(TAG, "set_timer failed: ${e.message}", e)
+            val err = errorResult("Không thể đặt hẹn giờ: ${e.message}")
+            logAction("set_timer", args.toString(), riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private fun parseDurationSeconds(raw: String): Int {
+        val text = raw.trim().lowercase()
+        if (text.isBlank()) return 0
+        text.toIntOrNull()?.let { return it }
+
+        var total = 0
+        val hourRegex = Regex("""(\d+)\s*(giờ|h|hour|hours)""")
+        val minRegex = Regex("""(\d+)\s*(phút|p|m|min|minute|minutes)""")
+        val secRegex = Regex("""(\d+)\s*(giây|s|sec|second|seconds)""")
+
+        hourRegex.findAll(text).forEach { total += it.groupValues[1].toInt() * 3600 }
+        minRegex.findAll(text).forEach { total += it.groupValues[1].toInt() * 60 }
+        secRegex.findAll(text).forEach { total += it.groupValues[1].toInt() }
+        return total
+    }
+
+    private fun formatDurationVi(seconds: Int): String {
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val s = seconds % 60
+        val parts = mutableListOf<String>()
+        if (h > 0) parts.add("$h giờ")
+        if (m > 0) parts.add("$m phút")
+        if (s > 0) parts.add("$s giây")
+        return parts.joinToString(" ").ifBlank { "$seconds giây" }
+    }
+
+    private suspend fun executeDeleteNote(args: JSONObject, riskCode: Int): ToolResult {
+        val database = db
+        if (database == null) {
+            val err = errorResult("Database không khả dụng để xóa ghi chú.")
+            logAction("delete_note", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+        val noteId = args.optLong("note_id", args.optLong("id", -1L))
+        val title = args.optString("title", "").trim()
+        if (noteId <= 0L && title.isBlank()) {
+            val err = errorResult("Cần cung cấp note_id hoặc title để xóa ghi chú.")
+            logAction("delete_note", args.toString(), riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+
+        val deletedCount = withContext(ioDispatcher) {
+            if (noteId > 0L) database.noteDao().deleteById(noteId)
+            else database.noteDao().deleteByTitle(title)
+        }
+
+        return if (deletedCount > 0) {
+            Log.i(TAG, "delete_note deleted=$deletedCount id=$noteId title='$title'")
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("deleted_count", deletedCount)
+                    .put("message", "Đã xóa $deletedCount ghi chú.")
+            )
+            logAction("delete_note", "id=$noteId title=$title", riskCode, "ALLOWED", res.data.toString())
+            res
+        } else {
+            val err = errorResult("Không tìm thấy ghi chú phù hợp để xóa.")
+            logAction("delete_note", "id=$noteId title=$title", riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
+    private suspend fun executeUpdateNote(args: JSONObject, riskCode: Int): ToolResult {
+        val database = db
+        if (database == null) {
+            val err = errorResult("Database không khả dụng để cập nhật ghi chú.")
+            logAction("update_note", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+        val noteId = args.optLong("note_id", args.optLong("id", -1L))
+        if (noteId <= 0L) {
+            val err = errorResult("Thiếu note_id hợp lệ để cập nhật ghi chú.")
+            logAction("update_note", args.toString(), riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+        val existing = withContext(ioDispatcher) { database.noteDao().getById(noteId) }
+        if (existing == null) {
+            val err = errorResult("Không tìm thấy ghi chú với ID $noteId.")
+            logAction("update_note", "id=$noteId", riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val newTitle = if (args.has("new_title")) args.optString("new_title").trim() else existing.title
+        val newContent = if (args.has("new_content")) args.optString("new_content").trim() else existing.content
+        if (SensitiveDataFilter.isSensitiveData(newTitle) || SensitiveDataFilter.isSensitiveData(newContent)) {
+            val err = errorResult("Không thể cập nhật ghi chú chứa thông tin nhạy cảm (mật khẩu/thẻ/mã OTP).")
+            logAction("update_note", "[REDACTED_SENSITIVE]", riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+
+        val updated = withContext(ioDispatcher) {
+            database.noteDao().updateById(noteId, newTitle, newContent)
+        }
+        Log.i(TAG, "update_note id=$noteId updated=$updated")
+        val res = ToolResult(
+            JSONObject()
+                .put("success", updated > 0)
+                .put("note_id", noteId)
+                .put("title", newTitle)
+                .put("content", newContent)
+                .put("message", if (updated > 0) "Đã cập nhật ghi chú #$noteId." else "Không có thay đổi.")
+        )
+        logAction("update_note", "id=$noteId title=$newTitle", riskCode, "ALLOWED", res.data.toString())
+        return res
+    }
+
+    private suspend fun executeUpdateEvent(args: JSONObject, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để cập nhật sự kiện lịch.")
+            logAction("update_event", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+        val eventId = args.optLong("event_id", args.optLong("id", -1L))
+        if (eventId <= 0L) {
+            val err = errorResult("Thiếu event_id hợp lệ để cập nhật sự kiện lịch.")
+            logAction("update_event", args.toString(), riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+        val hasRead = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        val hasWrite = ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        if (!hasRead || !hasWrite) {
+            val err = errorResult("Chưa được cấp quyền đọc/ghi Lịch (READ_CALENDAR, WRITE_CALENDAR).")
+            logAction("update_event", "id=$eventId", riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val values = ContentValues()
+        if (args.has("new_title")) {
+            val newTitle = args.optString("new_title").trim()
+            if (newTitle.isNotBlank()) values.put(CalendarContract.Events.TITLE, newTitle)
+        }
+        if (args.has("new_location")) {
+            values.put(CalendarContract.Events.EVENT_LOCATION, args.optString("new_location").trim())
+        }
+        if (args.has("new_time")) {
+            val rawTime = args.optString("new_time").trim()
+            val newStartMs = rawTime.toLongOrNull()
+                ?: runCatching { ZonedDateTime.parse(rawTime).toInstant().toEpochMilli() }.getOrNull()
+                ?: ReminderScheduler(ctx, clock).parseTargetTime(rawTime)
+            if (newStartMs != null && newStartMs > 0L) {
+                values.put(CalendarContract.Events.DTSTART, newStartMs)
+                values.put(CalendarContract.Events.DTEND, newStartMs + 3600_000L)
+            }
+        }
+        if (values.size() == 0) {
+            val err = errorResult("Không có trường nào để cập nhật (new_title, new_time, new_location).")
+            logAction("update_event", "id=$eventId", riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+
+        return try {
+            val rows = withContext(ioDispatcher) {
+                val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+                ctx.contentResolver.update(uri, values, null, null)
+            }
+            if (rows > 0) {
+                Log.i(TAG, "update_event id=$eventId rows=$rows")
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("event_id", eventId)
+                        .put("updated_rows", rows)
+                        .put("message", "Đã cập nhật sự kiện lịch #$eventId.")
+                )
+                logAction("update_event", "id=$eventId", riskCode, "ALLOWED", res.data.toString())
+                res
+            } else {
+                val err = errorResult("Không tìm thấy sự kiện lịch với ID $eventId.")
+                logAction("update_event", "id=$eventId", riskCode, "ERROR", err.data.toString())
+                err
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "update_event failed id=$eventId: ${e.message}", e)
+            val err = errorResult("Lỗi khi cập nhật sự kiện lịch: ${e.message}")
+            logAction("update_event", "id=$eventId", riskCode, "ERROR", err.data.toString())
+            err
+        }
+    }
+
     private suspend fun executeGetSystemHealth(): ToolResult = withContext(ioDispatcher) {
         val database = db ?: return@withContext errorResult("CSDL không khả dụng.")
         val ctx = context ?: return@withContext errorResult("Context không khả dụng.")
@@ -3156,11 +4409,10 @@ class ToolExecutor(
         val database = db ?: return@withContext errorResult("CSDL không khả dụng.")
         val capabilityName = when {
             suggestedToolName.isNotBlank() && suggestedToolName != "missing_tool" && suggestedToolName != "missing_feature" -> suggestedToolName
-            description.contains("nhạc", ignoreCase = true) || description.contains("bài hát", ignoreCase = true) -> "play_music"
-            description.contains("email", ignoreCase = true) || description.contains("thư", ignoreCase = true) -> "send_email"
             description.contains("ảnh", ignoreCase = true) || description.contains("chụp", ignoreCase = true) -> "take_photo"
             else -> "missing_feature"
         }
+        Log.d("ToolExecutor", "Prompt-Update: report_missing_capability mapped to '$capabilityName'")
         val desc = if (description.isNotBlank()) description.take(200) else "Yêu cầu tính năng chưa hỗ trợ '$capabilityName'"
 
         val dao = database.capabilityGapDao()

@@ -26,6 +26,7 @@ import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.ApiUsageEntity
 import com.jarvis.mobile.data.local.entity.DocumentEntity
 import com.jarvis.mobile.data.local.entity.NoteEntity
+import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.local.entity.ProposalHistoryEntity
 import com.jarvis.mobile.data.local.entity.ReminderEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
@@ -48,6 +49,7 @@ import com.jarvis.mobile.domain.health.ProposalGenerator
 import com.jarvis.mobile.domain.health.ProposalManager
 import com.jarvis.mobile.domain.model.ApprovalItem
 import com.jarvis.mobile.domain.model.DeviceHealthStatus
+import com.jarvis.mobile.domain.model.OwnerUiModel
 import com.jarvis.mobile.domain.model.GeminiUsage
 import com.jarvis.mobile.domain.model.HomeActions
 import com.jarvis.mobile.domain.model.HomeUiState
@@ -65,7 +67,9 @@ import com.jarvis.mobile.engine.ProactiveEventEngine
 import com.jarvis.mobile.tools.ToolExecutor
 import android.media.AudioAttributes
 import android.media.AudioManager
+import com.jarvis.mobile.domain.model.SttEngineType
 import com.jarvis.mobile.voice.VoiceManager
+import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.model.VoiceState
 import com.jarvis.mobile.voice.model.VoiceStatus
@@ -181,6 +185,8 @@ class HomeViewModel @JvmOverloads constructor(
     val enrollmentState: StateFlow<EnrollmentUiState> = _enrollmentState.asStateFlow()
     private val _isOwnerVoiceEnrolled = MutableStateFlow(false)
     val isOwnerVoiceEnrolled: StateFlow<Boolean> = _isOwnerVoiceEnrolled.asStateFlow()
+    private val _ownerList = MutableStateFlow<List<OwnerUiModel>>(emptyList())
+    val ownerList: StateFlow<List<OwnerUiModel>> = _ownerList.asStateFlow()
     private val _todos = MutableStateFlow<List<TodoEntity>>(emptyList())
     val todos: StateFlow<List<TodoEntity>> = _todos.asStateFlow()
     private val _notes = MutableStateFlow<List<NoteEntity>>(emptyList())
@@ -285,14 +291,7 @@ class HomeViewModel @JvmOverloads constructor(
         loadInitialData()
         observeTasks()
         if (bindServiceToViewModel) bindJarvisService()
-        viewModelScope.launch(Dispatchers.IO) {
-            _isOwnerVoiceEnrolled.value = try {
-                SpeakersDatabase.getInstance(getApplication()).speakerDao().getOwnerSpeaker() != null
-            } catch (e: Exception) {
-                Log.e(TAG, "Unable to read owner voice enrollment status", e)
-                false
-            }
-        }
+        loadOwnerList()
         viewModelScope.launch {
             while (isActive) {
                 _isOwner.value = isOwnerSessionAuthenticated()
@@ -365,6 +364,11 @@ class HomeViewModel @JvmOverloads constructor(
                     refreshHealthConnectStatus()
                 }
             }
+            viewModelScope.launch {
+                repo.sttEngineFlow.collect { stt ->
+                    _ui.value = _ui.value.copy(sttEngine = stt)
+                }
+            }
         }
     }
 
@@ -408,6 +412,8 @@ class HomeViewModel @JvmOverloads constructor(
             val quietHours = settingsRepo?.getQuietHours() ?: Pair(22, 7)
             refreshHealthConnectStatus()
             val isCalendarTriggersEnabled = settingsRepo?.isCalendarTriggersEnabled() ?: true
+            val isAutomationConfirmationEnabled = settingsRepo?.isAutomationConfirmationEnabled() ?: true
+            val automationMaxSteps = settingsRepo?.getAutomationMaxSteps() ?: 20
             val proactiveLogs = ProactiveEventEngine.getInstance(getApplication()).getProactiveAuditLog(10)
 
             withContext(mainDispatcher) {
@@ -426,6 +432,8 @@ class HomeViewModel @JvmOverloads constructor(
                     documents = documents,
                     quietHours = quietHours,
                     isCalendarTriggersEnabled = isCalendarTriggersEnabled,
+                    isAutomationConfirmationEnabled = isAutomationConfirmationEnabled,
+                    automationMaxSteps = automationMaxSteps,
                     proactiveAuditLogs = proactiveLogs
                 )
             }
@@ -885,7 +893,7 @@ class HomeViewModel @JvmOverloads constructor(
                     reply.requiresConfirmation -> JarvisState.WaitingApproval(reply.pendingActionName.orEmpty(), replyText)
                     reply.isError && (replyText.contains("kết nối") || replyText.contains("Offline") || replyText.contains("mạng")) -> JarvisState.Offline
                     reply.isError -> JarvisState.Error(replyText)
-                    replyText.contains("bộ não dự phòng") || replyText.contains("Local LLM") -> JarvisState.LocalOnly(replyText)
+                    reply.isLocalOnly || replyText.contains("Local LLM") -> JarvisState.LocalOnly(replyText)
                     else -> JarvisState.Speaking(replyText)
                 }
 
@@ -938,10 +946,16 @@ class HomeViewModel @JvmOverloads constructor(
         }
     }
 
+    override fun onToggleGuestMode(enabled: Boolean) {
+        val updated = _ui.value.wake.copy(guestModeEnabled = enabled)
+        onWakeChange(updated)
+    }
+
     override fun onWakeChange(settings: WakeSettings) {
         _ui.value = _ui.value.copy(wake = settings)
         viewModelScope.launch {
             settingsRepo?.saveWakeSettings(settings)
+            settingsRepo?.saveUserMuted(!settings.enabled)
             val hasMic = ContextCompat.checkSelfPermission(getApplication(), Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (!hasMic && settings.enabled) {
                 Log.w(TAG, "RECORD_AUDIO not granted. Cannot start JarvisService in onWakeChange.")
@@ -973,6 +987,13 @@ class HomeViewModel @JvmOverloads constructor(
 
     override fun onVoiceProfileSelected(profileId: String) {
         applyVoiceProfile(profileId)
+    }
+
+    override fun onSttEngineChange(engine: SttEngineType) {
+        _ui.value = _ui.value.copy(sttEngine = engine)
+        viewModelScope.launch {
+            settingsRepo?.saveSttEngine(engine)
+        }
     }
 
     fun applyVoiceProfile(profileId: String) {
@@ -1010,6 +1031,20 @@ class HomeViewModel @JvmOverloads constructor(
     override fun onToggleCalendarTriggers(enabled: Boolean) {
         viewModelScope.launch(ioDispatcher) {
             settingsRepo?.saveCalendarTriggersEnabled(enabled)
+            loadInitialData()
+        }
+    }
+
+    override fun onToggleAutomationConfirmation(enabled: Boolean) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepo?.saveAutomationConfirmationEnabled(enabled)
+            loadInitialData()
+        }
+    }
+
+    override fun onUpdateAutomationMaxSteps(maxSteps: Int) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepo?.saveAutomationMaxSteps(maxSteps)
             loadInitialData()
         }
     }
@@ -1153,8 +1188,57 @@ class HomeViewModel @JvmOverloads constructor(
         }
     }
 
+    fun loadOwnerList() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = getApplication<Application>()
+            try {
+                val db = SpeakersDatabase.getInstance(context)
+                var templates = db.ownerTemplateDao().getAllTemplates()
+                if (templates.isEmpty()) {
+                    val legacy = db.speakerDao().getOwnerSpeaker()
+                    if (legacy != null) {
+                        val migrated = OwnerTemplateEntity(id = 1, name = legacy.name, embedding = legacy.embeddingBlob, createdAt = legacy.createdAt)
+                        db.ownerTemplateDao().insertTemplate(migrated)
+                        templates = listOf(migrated)
+                    }
+                }
+                val list = mutableListOf<OwnerUiModel>()
+                val t1 = templates.find { it.id == 1 }
+                val isT1Valid = t1 != null && t1.backend == "ECAPA" && t1.dimension == 192
+                val t1DefaultName = VoicePersona.resolveOwnerTitle(1, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                list.add(OwnerUiModel(id = 1, name = t1?.name?.ifBlank { null } ?: t1DefaultName, isEnrolled = isT1Valid, threshold = t1?.thresholdOverride))
+
+                val t2 = templates.find { it.id == 2 }
+                val isT2Valid = t2 != null && t2.backend == "ECAPA" && t2.dimension == 192
+                val t2DefaultName = VoicePersona.resolveOwnerTitle(2, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                if (t2 != null || list.any { it.isEnrolled }) {
+                    list.add(OwnerUiModel(id = 2, name = t2?.name?.ifBlank { null } ?: t2DefaultName, isEnrolled = isT2Valid, threshold = t2?.thresholdOverride))
+                }
+
+                _ownerList.value = list
+                _ui.value = _ui.value.copy(ownerList = list)
+                _isOwnerVoiceEnrolled.value = isT1Valid || isT2Valid
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to read owner templates list", e)
+            }
+        }
+    }
+
     override fun onEnrollOwnerVoice(onResult: (String) -> Unit) {
+        onEnrollOwnerVoice(ownerId = 1, ownerName = "Chủ nhân 1", onResult = onResult)
+    }
+
+    override fun onEnrollOwnerVoice(ownerId: Int, ownerName: String, onResult: (String) -> Unit) {
         if (ownerEnrollmentJob?.isActive == true) return
+
+        val currentEnrolled = _ownerList.value.filter { it.isEnrolled }
+        if (currentEnrolled.isNotEmpty() && !isOwnerSessionAuthenticated()) {
+            val msg = "Cần xác minh giọng chủ nhân hiện tại trước khi thêm/thay đổi mẫu giọng!"
+            _enrollmentState.value = EnrollmentUiState.Error(msg)
+            onResult(msg)
+            return
+        }
+
         ownerEnrollmentJob = viewModelScope.launch(Dispatchers.Main) {
             val service = boundService
             if (service == null) {
@@ -1184,14 +1268,15 @@ class HomeViewModel @JvmOverloads constructor(
                     context = context,
                     speakersDb = speakersDb,
                     phrasesPcmList = phrases,
-                    speakerName = "Chủ nhân"
+                    speakerName = ownerName.ifBlank { "Chủ nhân $ownerId" },
+                    ownerId = ownerId
                 )
 
                 if (enrolled) {
-                    val message = "Đã đăng ký mẫu giọng chủ nhân"
-                    Log.i("EnrollmentManager", "Owner speaker profile saved")
-                    _isOwnerVoiceEnrolled.value = true
+                    val message = "Đã đăng ký mẫu giọng cho $ownerName"
+                    Log.i("EnrollmentManager", "Owner $ownerId speaker profile saved")
                     _enrollmentState.value = EnrollmentUiState.Success(message)
+                    loadOwnerList()
                     onResult(message)
                 } else {
                     val message = "Đăng ký thất bại, vui lòng thử lại"
@@ -1206,6 +1291,31 @@ class HomeViewModel @JvmOverloads constructor(
                 Log.e(TAG, "Owner voice enrollment failed: $message", e)
                 _enrollmentState.value = EnrollmentUiState.Error(message)
                 onResult(message)
+            }
+        }
+    }
+
+    override fun onDeleteOwnerVoice(ownerId: Int, onResult: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentEnrolled = _ownerList.value.filter { it.isEnrolled }
+            if (currentEnrolled.isNotEmpty() && !isOwnerSessionAuthenticated()) {
+                val msg = "Cần xác minh giọng chủ nhân hiện tại trước khi xóa mẫu giọng!"
+                withContext(Dispatchers.Main) { onResult(msg) }
+                return@launch
+            }
+
+            try {
+                val context = getApplication<Application>()
+                val db = SpeakersDatabase.getInstance(context)
+                db.ownerTemplateDao().deleteTemplateById(ownerId)
+                if (ownerId == 1) {
+                    db.speakerDao().deleteOwnerSpeaker()
+                }
+                loadOwnerList()
+                withContext(Dispatchers.Main) { onResult("Đã xóa mẫu giọng Owner $ownerId") }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error deleting owner template: ${e.message}", e)
+                withContext(Dispatchers.Main) { onResult("Lỗi xóa mẫu giọng: ${e.message}") }
             }
         }
     }
@@ -1428,16 +1538,7 @@ class HomeViewModel @JvmOverloads constructor(
     }
 
     override fun onDeleteVoicePrint() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val context = getApplication<Application>()
-                val speakersDb = SpeakersDatabase.getInstance(context)
-                speakersDb.speakerDao().deleteOwnerSpeaker()
-                Log.i(TAG, "Owner voice print deleted")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error deleting voice print: ${e.message}", e)
-            }
-        }
+        onDeleteOwnerVoice(1) {}
     }
 
     override fun onCompleteTodo(id: Long) {

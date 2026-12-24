@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.jarvis.mobile.automation.ShizukuManager
 import com.jarvis.mobile.core.di.AppContainer
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.work.CalendarTriggerWorker
@@ -24,6 +25,7 @@ class JarvisApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ShizukuManager.init(this)
         PDFBoxResourceLoader.init(applicationContext)
         container = AppContainer(this)
         try {

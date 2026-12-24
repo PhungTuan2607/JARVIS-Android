@@ -44,6 +44,8 @@ import androidx.core.content.ContextCompat
 import androidx.media.session.MediaButtonReceiver
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.MainActivity
+import com.jarvis.mobile.overlay.WakeOverlayManager
+import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.core.navigation.LauncherIntentFactory
 import com.jarvis.mobile.brain.LocalBrain
 import com.jarvis.mobile.domain.search.ResearchOrchestrator
@@ -69,6 +71,7 @@ import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.audio.AudioPipeline
 import com.jarvis.mobile.voice.audio.AudioRouteManager
 import com.jarvis.mobile.voice.audio.AudioRouteState
+import com.jarvis.mobile.voice.audio.AudioUtils
 import com.jarvis.mobile.voice.audio.SilentAudioKeeper
 import com.jarvis.mobile.voice.live.GeminiLiveEngine
 import org.json.JSONObject
@@ -81,6 +84,7 @@ import com.jarvis.mobile.voice.verifier.SpeakerVerifier
 import com.jarvis.mobile.voice.wakeword.ClapDetector
 import com.jarvis.mobile.voice.wakeword.WakeWordDetector
 import com.jarvis.mobile.voice.wakeword.WakeWordDetectorFactory
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -94,12 +98,34 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.TimeoutCancellationException
+
+enum class WakeSource {
+    WAKE_WORD,
+    CLAP,
+    MEDIA_BUTTON,
+    UI_MIC,
+    UNKNOWN;
+
+    fun allowsSpeakerVerification(): Boolean = this == WAKE_WORD || this == UI_MIC
+
+    companion object {
+        fun fromString(raw: String): WakeSource = when (raw.uppercase(Locale.US)) {
+            "WAKE_WORD" -> WAKE_WORD
+            "CLAP" -> CLAP
+            "MEDIA_BUTTON", "HEADSET" -> MEDIA_BUTTON
+            "UI_MIC" -> UI_MIC
+            else -> UNKNOWN
+        }
+    }
+}
 
 /**
  * Centralized Android Foreground Service for J.A.R.V.I.S.
@@ -248,12 +274,41 @@ class JarvisService : Service() {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
         }
 
-        private const val TIMEOUT_LISTENING_NO_SPEECH_MS = 30000L
+        private const val TIMEOUT_LISTENING_NO_SPEECH_MS = 15000L
         private const val TIMEOUT_THINKING_MS = 90000L
         private const val TTS_AUDIO_TAIL_DELAY_MS = 300L
         private const val MAX_HISTORY_MESSAGES = 10
         private const val SESSION_TIMEOUT_MS = 3 * 60 * 1000L
-        private const val OWNER_SESSION_TTL_MS = 15 * 60 * 1000L
+        const val OWNER_SESSION_TTL_MS = 15 * 60 * 1000L
+        private const val NOTIFICATION_REFRESH_INTERVAL_MS = 60_000L
+
+        fun computeOwnerRemainingMinutes(
+            ownerVerifiedAtElapsedMs: Long,
+            nowElapsedMs: Long,
+            ttlMs: Long = OWNER_SESSION_TTL_MS
+        ): Int {
+            if (ownerVerifiedAtElapsedMs <= 0L) return 0
+            val ageMs = nowElapsedMs - ownerVerifiedAtElapsedMs
+            if (ageMs < 0L || ageMs >= ttlMs) return 0
+            val remainingMs = ttlMs - ageMs
+            return kotlin.math.ceil(remainingMs / 60_000.0).toInt().coerceAtLeast(1)
+        }
+
+        fun formatNotificationStatus(
+            state: JarvisState,
+            isVerifying: Boolean,
+            isOwnerActive: Boolean,
+            remainingMinutes: Int,
+            isGuestMode: Boolean = false
+        ): String {
+            return when {
+                isGuestMode -> "Chế độ khách - mic tắt"
+                isVerifying -> "🎤 Đang xác thực..."
+                isOwnerActive -> "🟢 Chủ nhân — phiên còn $remainingMinutes phút"
+                state is JarvisState.Muted -> "⚪ Chế độ công khai (MUTED)"
+                else -> "⚪ Chế độ công khai"
+            }
+        }
 
         fun isSleepCommand(text: String): Boolean {
             val clean = text.lowercase(Locale.getDefault())
@@ -322,11 +377,16 @@ class JarvisService : Service() {
 
     private val binder = LocalBinder()
 
-    /** True only during a short session following successful speaker verification. */
+    /** True only during a short session following successful speaker verification from a speech source. */
     fun isOwnerSessionAuthenticated(): Boolean {
+        if (!WakeSource.fromString(lastSpeakerSource).allowsSpeakerVerification()) return false
         val verifiedAt = ownerVerifiedAtElapsedMs
         val ageMs = SystemClock.elapsedRealtime() - verifiedAt
-        return lastSpeakerIsOwner && verifiedAt > 0L && ageMs in 0..OWNER_SESSION_TTL_MS
+        return lastSpeakerIsOwner && verifiedAt > 0L && ownerVerifiedId != null && ageMs in 0..OWNER_SESSION_TTL_MS
+    }
+
+    fun getVerifiedOwnerId(): Int? {
+        return if (isOwnerSessionAuthenticated()) ownerVerifiedId else null
     }
 
     @Volatile
@@ -427,7 +487,7 @@ class JarvisService : Service() {
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
-    private val _wakeWordOn = MutableStateFlow(true)
+    private val _wakeWordOn = MutableStateFlow(false)
     val wakeWordOn: StateFlow<Boolean> = _wakeWordOn.asStateFlow()
 
     private val _kwsScore = MutableStateFlow<Float?>(null)
@@ -460,6 +520,12 @@ class JarvisService : Service() {
     private var clapDetector: ClapDetector? = null
     private var sttEngine: SttEngine? = null
     private var tts: TextToSpeechEngine? = null
+    private var wakeOverlayManager: WakeOverlayManager? = null
+    private val pendingSentenceQueue = mutableListOf<String>()
+    @Volatile
+    private var isSentenceStreamingActive = false
+    @Volatile
+    private var isReinitializingTts = false
     private var brain: Brain? = null
     private var toolExecutor: ToolExecutor? = null
     private var db: JarvisDatabase? = null
@@ -490,8 +556,31 @@ class JarvisService : Service() {
     private var lastSpeakerIsOwner = false
     @Volatile
     private var ownerVerifiedAtElapsedMs = 0L
+    @Volatile
+    private var ownerVerifiedId: Int? = null
+    @Volatile
+    private var lastSpeakerOwnerId: Int? = null
+    @Volatile
+    private var lastSpeakerName: String? = null
     private var lastSpeakerVerifyScore = 0.0f
-    private var lastSpeakerSource = "WAKE_WORD"
+    private var lastSpeakerSource = WakeSource.UNKNOWN.name
+    @Volatile
+    private var wakeEnabledSetting = false
+    @Volatile
+    private var isGuestModeEnabled = false
+    private var lastGuestRejectTimeMs = 0L
+    @Volatile
+    private var userMutedSetting = false
+    @Volatile
+    private var alwaysOnBackground = false
+    @Volatile
+    private var hapticFeedbackEnabled = true
+    @Volatile
+    private var soundFeedbackEnabled = false
+    @Volatile
+    private var isVerifyingSpeaker = false
+    private var ownerNotificationRefreshRunnable: Runnable? = null
+    private var screenStateReceiver: BroadcastReceiver? = null
     private var geminiLiveEngine: GeminiLiveEngine? = null
     private var isLiveModeEnabled = false
     private var mediaSession: MediaSessionCompat? = null
@@ -545,14 +634,25 @@ class JarvisService : Service() {
                 sttEngine?.resetRecognizer()
             },
             onBluetoothDisconnected = {
-                Log.i(TAG, "BLUETOOTH_DISCONNECTED: restoring STANDBY audio route")
-                audioRouteManager?.applyForState(AudioRouteState.STANDBY)
-                sttEngine?.resetRecognizer()
-                audioFocusManager?.abandonFocus()
+                val wasListening = _state.value is JarvisState.Listening
+                if (wasListening) {
+                    Log.w(TAG, "A1: BT disconnected mid-Listening; canceling setup and transitioning to Standby")
+                    listeningSetupJob?.cancel()
+                    listeningSetupJob = null
+                    runCatching { sttEngine?.stopListening() }
+                    transitionToStandby()
+                    sttEngine?.resetRecognizer()
+                } else {
+                    Log.i(TAG, "A1: BLUETOOTH_DISCONNECTED: restoring STANDBY audio route")
+                    audioRouteManager?.applyForState(AudioRouteState.STANDBY)
+                    sttEngine?.resetRecognizer()
+                    audioFocusManager?.abandonFocus()
+                }
             }
         )
         bluetoothReceiver = btReceiver
         val btFilter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
@@ -661,18 +761,43 @@ class JarvisService : Service() {
 
         val speakersDb = SpeakersDatabase.getInstance(this)
         val cipher = SpeakerCipher()
-        verifier = ONNXSpeakerVerifier(this, speakersDb, cipher)
+        verifier = ONNXSpeakerVerifier(
+            context = this,
+            speakersDb = speakersDb,
+            cipher = cipher,
+            noiseFloorProvider = { audioPipeline?.getNoiseFloorRms() ?: 0.0 }
+        )
 
         audioPipeline = AudioPipeline()
 
-        val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
-        val currentThreshold = try {
-            prefs.getFloat("kws_threshold", 0.3f)
-        } catch (_: Exception) {
-            0.3f
+        val initialWake = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.wakeSettingsFlow.first() }
         }
+        val initialMuted = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.isUserMuted() }
+        } ?: false
+        val currentThreshold = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.getKwsThreshold(0.3f) }
+        } ?: 0.3f
+        val clapEnabled = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.isClapEnabled(true) }
+        } ?: true
+        hapticFeedbackEnabled = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.isHapticFeedbackEnabled() }
+        } ?: true
+        soundFeedbackEnabled = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1000L) { repo.isSoundFeedbackEnabled() }
+        } ?: false
 
-        _wakeWordOn.value = prefs.getBoolean("wake_enabled", true)
+        wakeEnabledSetting = initialWake?.enabled ?: false
+        alwaysOnBackground = initialWake?.alwaysOnBackground ?: false
+        userMutedSetting = initialMuted
+        _wakeWordOn.value = wakeEnabledSetting && !userMutedSetting
+
+        wakeOverlayManager = WakeOverlayManager(this)
+        if (wakeEnabledSetting) {
+            wakeOverlayManager?.checkAndRequestPermission()
+        }
 
         val accessKey = try {
             val field = BuildConfig::class.java.getField("PORCUPINE_ACCESS_KEY")
@@ -694,15 +819,10 @@ class JarvisService : Service() {
         }
 
         // Initialize 2-Clap Detector
-        val clapEnabled = prefs.getBoolean("clap_enabled", true)
-        val clapThreshold = try {
-            prefs.getFloat("clap_threshold", 2800f).toDouble()
-        } catch (_: Exception) {
-            2800.0
-        }
-        val clapMinInterval = prefs.getLong("clap_min_interval", 200L)
-        val clapMaxInterval = prefs.getLong("clap_max_interval", 600L)
-        val clapPostSilence = prefs.getLong("clap_post_silence", 500L)
+        val clapThreshold = 2800.0
+        val clapMinInterval = 200L
+        val clapMaxInterval = 600L
+        val clapPostSilence = 500L
 
         if (clapEnabled) {
             clapDetector = ClapDetector(
@@ -717,8 +837,83 @@ class JarvisService : Service() {
             Log.i(TAG, "ClapDetector initialized with threshold=$clapThreshold")
         }
 
-        sttEngine = ServiceSttEngine(this)
+        val screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        if (!alwaysOnBackground) {
+                            Log.i(TAG, "Screen OFF and alwaysOnBackground=false -> muting & releasing AudioRecord")
+                            transitionToMuted(fromUserAction = false)
+                        } else {
+                            Log.i(TAG, "Screen OFF and alwaysOnBackground=true -> keeping mic active")
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        if (wakeEnabledSetting && !userMutedSetting && !isLiveModeEnabled) {
+                            Log.i(TAG, "Screen ON/UNLOCKED and wake_enabled=true -> re-arming Standby")
+                            _wakeWordOn.value = true
+                            transitionToStandby()
+                        }
+                    }
+                }
+            }
+        }
+        screenStateReceiver = screenReceiver
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, screenFilter, RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenReceiver, screenFilter)
+            }
+            Log.i(TAG, "Registered screenStateReceiver dynamically in JarvisService")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register screenStateReceiver: ${e.message}")
+        }
 
+        scope.launch {
+            repo.wakeSettingsFlow.collect { wakeSettings ->
+                wakeEnabledSetting = wakeSettings.enabled
+                alwaysOnBackground = wakeSettings.alwaysOnBackground
+            }
+        }
+        scope.launch {
+            repo.isUserMutedFlow.collect { muted ->
+                userMutedSetting = muted
+            }
+        }
+        scope.launch {
+            repo.hapticFeedbackEnabledFlow.collect { enabled ->
+                hapticFeedbackEnabled = enabled
+            }
+        }
+        scope.launch {
+            repo.soundFeedbackEnabledFlow.collect { enabled ->
+                soundFeedbackEnabled = enabled
+            }
+        }
+        scope.launch {
+            repo.guestModeEnabledFlow.collect { enabled ->
+                isGuestModeEnabled = enabled
+                updateNotificationContent(_state.value)
+            }
+        }
+        sttEngine = ServiceSttEngine(this)
+        scope.launch {
+            repo.sttEngineFlow.collect { type ->
+                sttEngine?.destroy()
+                sttEngine = ServiceSttEngine(this@JarvisService, sttEngineType = type)
+                Log.i(TAG, "Updated STT Engine type: $type")
+            }
+        }
+        initTtsEngine()
+    }
+
+    private fun initTtsEngine() {
         tts = AndroidTextToSpeech(this)
         tts?.initialize(object : TextToSpeechEngine.Listener {
             override fun onInitialized(success: Boolean) {
@@ -731,15 +926,30 @@ class JarvisService : Service() {
                 }
             }
 
+            override fun onSentenceStarted(sentence: String) {
+                if (!activeErrorSpeech && sentence.isNotBlank()) {
+                    updateState(JarvisState.Speaking(text = sentence))
+                }
+            }
+
             override fun onSpeechCompleted() {
                 Log.d(TAG, "TTS speech completed. Tail delay ($TTS_AUDIO_TAIL_DELAY_MS ms)")
                 Log.i(TAG, "TTS done: scoActive=${audioRouteManager?.isScoActive()}, route=${audioRouteManager?.currentState()}")
+                isSentenceStreamingActive = false
+                pendingSentenceQueue.clear()
                 activeErrorSpeech = false
                 _audioLevel.value = 0f
                 if (awaitingConfirmation) {
+                    restoreMutedAfterSpeech = false
                     isListeningForConfirmation = true
                     mainHandler.postDelayed({
                         transitionToListening(System.currentTimeMillis())
+                    }, TTS_AUDIO_TAIL_DELAY_MS)
+                } else if (restoreMutedAfterSpeech) {
+                    restoreMutedAfterSpeech = false
+                    Log.i(TAG, "Mute-Fix: Restoring Muted state after proactive TTS completed")
+                    mainHandler.postDelayed({
+                        transitionToMuted()
                     }, TTS_AUDIO_TAIL_DELAY_MS)
                 } else {
                     mainHandler.postDelayed({
@@ -750,11 +960,30 @@ class JarvisService : Service() {
 
             override fun onError(message: String) {
                 Log.e(TAG, "TTS error: $message")
+                isSentenceStreamingActive = false
+                pendingSentenceQueue.clear()
                 activeErrorSpeech = false
                 awaitingConfirmation = false
                 isListeningForConfirmation = false
                 _audioLevel.value = 0f
-                transitionToStandby()
+
+                if (!isReinitializingTts && (message.contains("khôi phục") || message.contains("Lỗi") || message.contains("connection"))) {
+                    isReinitializingTts = true
+                    Log.i(TAG, "TTS re-initialized due to connection loss")
+                    try {
+                        tts?.shutdown()
+                    } catch (_: Exception) {}
+                    initTtsEngine()
+                    isReinitializingTts = false
+                }
+
+                if (restoreMutedAfterSpeech) {
+                    restoreMutedAfterSpeech = false
+                    Log.i(TAG, "Mute-Fix: Restoring Muted state after proactive TTS error")
+                    transitionToMuted()
+                } else {
+                    transitionToStandby()
+                }
             }
         })
 
@@ -774,12 +1003,17 @@ class JarvisService : Service() {
             Log.e("PROACTIVE_DEBUG", "4. Chuẩn bị phát âm. Trạng thái Service hiện tại: $currentState")
             if (currentState is JarvisState.Speaking ||
                 currentState is JarvisState.Listening ||
-                currentState is JarvisState.Thinking ||
-                currentState is JarvisState.Muted
+                currentState is JarvisState.Thinking
             ) {
-                Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Service đang bận (Listening/Speaking/Thinking/Muted)")
+                Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Service đang bận (Listening/Speaking/Thinking)")
                 Log.i(TAG, "Proactive message skipped: JARVIS is currently busy in state $currentState")
                 return@post
+            }
+            if (currentState is JarvisState.Muted) {
+                restoreMutedAfterSpeech = true
+                Log.i(TAG, "Mute-Fix: Allowing proactive TTS while Muted; will restore Muted after speech.")
+            } else {
+                restoreMutedAfterSpeech = false
             }
             Log.i(TAG, "Speaking proactive message: $text")
             transitionToSpeaking(text, isProactive = true)
@@ -787,12 +1021,17 @@ class JarvisService : Service() {
     }
 
     fun setWakeWordEnabled(on: Boolean) {
-        val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
-        prefs.edit().putBoolean("wake_enabled", on).putBoolean("is_user_muted", !on).apply()
+        wakeEnabledSetting = on
+        userMutedSetting = !on
+        scope.launch(Dispatchers.IO) {
+            settingsRepository?.saveWakeEnabled(on)
+            settingsRepository?.saveUserMuted(!on)
+        }
         _wakeWordOn.value = on
         Log.i(TAG, "setWakeWordEnabled: on=$on")
 
         if (on) {
+            wakeOverlayManager?.checkAndRequestPermission()
             if (isLiveModeEnabled) {
                 stopLiveSession()
             }
@@ -807,16 +1046,15 @@ class JarvisService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
-        val isUserMuted = prefs.getBoolean("is_user_muted", false)
+        val isUserMuted = userMutedSetting
+        val isWakeEnabled = wakeEnabledSetting
 
         when (intent?.action) {
             ACTION_START -> {
                 startForegroundNotification()
-                if (isUserMuted) {
-                    transitionToMuted()
+                if (isUserMuted || !isWakeEnabled) {
+                    transitionToMuted(fromUserAction = false)
                 } else {
-                    prefs.edit().putBoolean("is_user_muted", false).apply()
                     transitionToStandby()
                 }
             }
@@ -840,7 +1078,10 @@ class JarvisService : Service() {
             ACTION_TOGGLE_MUTE -> {
                 startForegroundNotification()
                 if (_state.value is JarvisState.Muted) {
-                    prefs.edit().putBoolean("is_user_muted", false).apply()
+                    userMutedSetting = false
+                    scope.launch(Dispatchers.IO) {
+                        settingsRepository?.saveUserMuted(false)
+                    }
                     setWakeWordEnabled(true)
                 } else {
                     transitionToMuted(fromUserAction = true)
@@ -867,14 +1108,14 @@ class JarvisService : Service() {
             }
             else -> {
                 startForegroundNotification()
-                if (isUserMuted) {
-                    transitionToMuted()
+                if (isUserMuted || !isWakeEnabled) {
+                    transitionToMuted(fromUserAction = false)
                 } else {
                     transitionToStandby()
                 }
             }
         }
-        return START_STICKY
+        return if (wakeEnabledSetting) START_STICKY else START_NOT_STICKY
     }
 
     private fun startLiveSession() {
@@ -970,6 +1211,11 @@ class JarvisService : Service() {
     private fun updateState(newState: JarvisState) {
         _state.value = newState
         updateNotificationContent(newState)
+        wakeOverlayManager?.updateState(
+            state = newState,
+            isVerifying = isVerifyingSpeaker,
+            isOwnerActive = isOwnerSessionAuthenticated()
+        )
     }
 
     /**
@@ -979,10 +1225,14 @@ class JarvisService : Service() {
      * giữ nguyên cờ Voice Mode (_isVoiceMode = true) để tránh UI tự động bật Popup.
      */
     private fun transitionToStandby() {
+        val wasListening = _state.value is JarvisState.Listening
         if (!awaitingConfirmation && !isListeningForConfirmation) {
             _isInteractingViaVoice.value = false
             _isVoiceMode.value = false
             _isWaitingForVoiceConfirm.value = false
+        }
+        if (wasListening) {
+            triggerHapticFeedback(HapticPattern.TICK)
         }
         bargeInJob?.cancel()
         bargeInJob = null
@@ -1020,9 +1270,27 @@ class JarvisService : Service() {
                 }
                 updateState(JarvisState.Standby)
 
-                if (_wakeWordOn.value) {
+                if (_wakeWordOn.value && !isGuestModeEnabled) {
                     detector?.startListening(pipeline, object : WakeWordDetector.Listener {
                         override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
+                            if (isGuestModeEnabled) return
+
+                            // Speech/Energy Gate check
+                            val startTimeMs = keywordStartTimestampMs.coerceAtLeast(detectedTimestampMs - 1200L)
+                            val preRollChunks = audioPipeline?.readPcmSince(startTimeMs).orEmpty()
+                            val noiseFloor = audioPipeline?.getNoiseFloorRms() ?: 50.0
+                            val speechCheck = AudioUtils.hasSpeechEnergy(
+                                chunks = preRollChunks,
+                                noiseFloorRms = noiseFloor,
+                                minRmsThreshold = 300.0,
+                                minSpeechFrames = 3
+                            )
+
+                            if (!speechCheck.hasSpeech) {
+                                Log.w(TAG, "WAKE rejected: low speech energy rms=${speechCheck.maxRms} speechFrames=${speechCheck.speechFrameCount} noiseFloor=${speechCheck.noiseFloorRms}")
+                                return
+                            }
+
                             val score = _kwsScore.value ?: 0f
                             Log.i(TAG, "WAKE source=WAKE_WORD score=$score at timestamp=$detectedTimestampMs (start=$keywordStartTimestampMs)")
                             transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "WAKE_WORD", score = score)
@@ -1035,6 +1303,7 @@ class JarvisService : Service() {
 
                     clapDetector?.startListening(pipeline, object : WakeWordDetector.Listener {
                         override fun onWakeWordDetected(detectedTimestampMs: Long, keywordStartTimestampMs: Long) {
+                            if (isGuestModeEnabled) return
                             Log.i(TAG, "WAKE source=CLAP score=1.0 at timestamp=$detectedTimestampMs")
                             transitionToHandoff(detectedTimestampMs, keywordStartTimestampMs, source = "CLAP", score = 1.0f)
                         }
@@ -1103,11 +1372,25 @@ class JarvisService : Service() {
     fun transitionToHandoff(
         detectedMs: Long,
         keywordStartMs: Long,
-        source: String = "WAKE_WORD",
+        source: String = WakeSource.WAKE_WORD.name,
+        score: Float = 0f
+    ) {
+        transitionToHandoff(
+            detectedMs = detectedMs,
+            keywordStartMs = keywordStartMs,
+            wakeSource = WakeSource.fromString(source),
+            score = score
+        )
+    }
+
+    fun transitionToHandoff(
+        detectedMs: Long,
+        keywordStartMs: Long,
+        wakeSource: WakeSource,
         score: Float = 0f
     ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { transitionToHandoff(detectedMs, keywordStartMs, source, score) }
+            mainHandler.post { transitionToHandoff(detectedMs, keywordStartMs, wakeSource, score) }
             return
         }
 
@@ -1123,25 +1406,64 @@ class JarvisService : Service() {
         } catch (e: Exception) {}
 
         updateState(JarvisState.Handoff)
-        triggerHapticFeedback()
+        triggerHapticFeedback(HapticPattern.TICK)
 
         scope.launch {
-            val startTime = System.currentTimeMillis()
-            val preRollChunks = audioPipeline?.readPcmSince(keywordStartMs).orEmpty()
-            val result = verifier?.verifySpeaker(preRollChunks, detectedMs)
-            val verifyTimeMs = System.currentTimeMillis() - startTime
+            lastSpeakerSource = wakeSource.name
+            if (!wakeSource.allowsSpeakerVerification()) {
+                // Non-speech triggers (CLAP / MEDIA_BUTTON / UNKNOWN) NEVER call verifySpeaker()
+                // and NEVER grant or extend an owner session.
+                isVerifyingSpeaker = false
+                lastSpeakerVerifyScore = 0f
+                lastSpeakerIsOwner = false
+                lastSpeakerOwnerId = null
+                lastSpeakerName = null
+                cancelOwnerNotificationRefresh()
+                updateNotificationContent(_state.value)
+                Log.i(TAG, "VERIFY skipped source=${wakeSource.name} decision=PUBLIC_ONLY")
+            } else {
+                isVerifyingSpeaker = true
+                wakeOverlayManager?.updateState(_state.value, isVerifying = true, isOwnerActive = isOwnerSessionAuthenticated())
+                updateNotificationContent(JarvisState.Handoff)
+                val startTime = System.currentTimeMillis()
+                val preRollChunks = audioPipeline?.readPcmSince(keywordStartMs).orEmpty()
+                val result = verifier?.verifySpeaker(preRollChunks, detectedMs)
+                val verifyTimeMs = System.currentTimeMillis() - startTime
+                isVerifyingSpeaker = false
+                wakeOverlayManager?.updateState(_state.value, isVerifying = false, isOwnerActive = isOwnerSessionAuthenticated())
 
-            lastSpeakerSource = source
-            val verifyScore = result?.similarityScore ?: 0f
-            val isOwner = result?.isOwner ?: false // Fail-closed
+                val verifyScore = result?.similarityScore ?: 0f
+                val threshold = result?.appliedThreshold ?: ONNXSpeakerVerifier.DEFAULT_OWNER_THRESHOLD
+                val noiseFloor = result?.noiseFloorRms ?: 0.0
+                val isOwner = result?.isOwner ?: false // Fail-closed
+                val ownerId = result?.ownerId
+                val ownerName = result?.speakerName ?: (if (isOwner && ownerId != null) "Chủ nhân (id=$ownerId)" else "Người lạ")
 
-            lastSpeakerVerifyScore = verifyScore
-            lastSpeakerIsOwner = isOwner
-            ownerVerifiedAtElapsedMs = if (isOwner) SystemClock.elapsedRealtime() else 0L
+                lastSpeakerVerifyScore = verifyScore
+                lastSpeakerIsOwner = isOwner
+                lastSpeakerOwnerId = ownerId
+                lastSpeakerName = ownerName
 
-            Log.i(TAG, "VERIFY score=$verifyScore time=${verifyTimeMs}ms decision=${if (isOwner) "ALLOW" else "PUBLIC_ONLY"}")
+                if (isOwner && ownerId != null) {
+                    ownerVerifiedAtElapsedMs = SystemClock.elapsedRealtime()
+                    ownerVerifiedId = ownerId
+                    triggerHapticFeedback(HapticPattern.TICK)
+                    playVerifyTone(passed = true)
+                    scheduleOwnerNotificationRefresh()
+                } else {
+                    ownerVerifiedAtElapsedMs = 0L
+                    ownerVerifiedId = null
+                    triggerHapticFeedback(HapticPattern.DOUBLE_PULSE)
+                    playVerifyTone(passed = false)
+                    cancelOwnerNotificationRefresh()
+                }
+                updateNotificationContent(_state.value)
 
-            // Session Lock: Nếu là người lạ, vẫn cho nghe nhưng sẽ bị chặn ở transitionToThinking
+                val ownerLogInfo = if (isOwner && ownerId != null) "owner=$ownerName (id=$ownerId)" else "owner=Người lạ"
+                Log.i(TAG, "VERIFY source=${wakeSource.name} score=$verifyScore threshold=$threshold noiseFloor=$noiseFloor time=${verifyTimeMs}ms decision=${if (isOwner) "ALLOW" else "PUBLIC_ONLY"} $ownerLogInfo")
+            }
+
+            // Session Lock: Nếu là người lạ hoặc non-speech wake, vẫn cho nghe nhưng chỉ PUBLIC_ONLY ở transitionToThinking
             mainHandler.postDelayed({
                 transitionToListening(detectedMs)
             }, 100L)
@@ -1155,6 +1477,17 @@ class JarvisService : Service() {
      * 3. Bật SttEngine (SpeechRecognizer) lắng nghe câu lệnh nói hoặc câu trả lời "Đồng ý" / "Hủy".
      */
     private fun transitionToListening(startTimestampMs: Long) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w(TAG, "A6: RECORD_AUDIO not granted; aborting transitionToListening")
+            handleVoiceError(
+                hudMessage = "Chưa được cấp quyền microphone",
+                speakText = "Chưa được cấp quyền microphone."
+            )
+            return
+        }
+
         cancelTimeouts()
         listeningSetupJob?.cancel()
 
@@ -1184,9 +1517,10 @@ class JarvisService : Service() {
             if (isListeningForConfirmation) {
                 onConfirmationTimeout()
             } else {
+                val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
                 handleVoiceError(
-                    hudMessage = "Không nghe thấy câu lệnh (${timeoutMs / 1000}s timeout)",
-                    speakText = "Tôi không nghe thấy câu lệnh, vui lòng thử lại."
+                    hudMessage = "Môi trường ồn hoặc không nghe rõ (${timeoutMs / 1000}s)",
+                    speakText = "Thưa ${title}, môi trường xung quanh khá ồn nên tôi chưa nghe rõ câu lệnh. Ngài vui lòng thử lại nhé."
                 )
             }
         }
@@ -1207,7 +1541,8 @@ class JarvisService : Service() {
             }
 
             if (!scoReady && routeState == AudioRouteState.LISTENING_BT) {
-                Log.w(TAG, "SCO not ready in 1200ms. Proceeding with PhoneMic (graceful degradation).")
+                Log.w(TAG, "A7: SCO not ready in 1200ms. Falling back to LISTENING_PHONE (clear SCO intent).")
+                routeManager.applyForState(AudioRouteState.LISTENING_PHONE)
             }
 
             if (_state.value is JarvisState.Listening) {
@@ -1227,14 +1562,47 @@ class JarvisService : Service() {
                         Log.i(TAG, "STT ready")
                     }
 
+                    override fun onBeginningOfSpeech() {
+                        Log.i(TAG, "STT onBeginningOfSpeech: speech started by user. Resetting initial timeout timer.")
+                        cancelListeningTimeout()
+                        listeningTimeoutRunnable = Runnable {
+                            Log.w(TAG, "STT error: Post-speech silence timeout (8s silence after speech started)")
+                            _audioLevel.value = 0f
+                            if (isListeningForConfirmation) {
+                                onConfirmationTimeout()
+                            } else {
+                                val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
+                                handleVoiceError(
+                                    hudMessage = "Không nghe rõ câu lệnh",
+                                    speakText = "Thưa ${title}, tôi không nghe rõ câu lệnh, vui lòng thử lại."
+                                )
+                            }
+                        }
+                        mainHandler.postDelayed(listeningTimeoutRunnable!!, 8000L)
+                    }
+
                     override fun onLevel(level: Float) {
                         _audioLevel.value = level
                     }
 
                     override fun onPartialResult(text: String) {
-                        Log.d(TAG, "STT partial result received (chars=${text.length})")
+                        Log.d(TAG, "STT partial result received (chars=${text.length}): '$text'")
                         if (_state.value is JarvisState.Listening) {
                             updateState(JarvisState.Listening(partialText = text))
+                        }
+                        // Reset post-partial silence timeout timer (7s silence) so listening is not cut short while speaking
+                        cancelListeningTimeout()
+                        if (text.isNotBlank()) {
+                            listeningTimeoutRunnable = Runnable {
+                                Log.i(TAG, "STT post-partial 7s silence elapsed -> auto-finalizing partial text: '$text'")
+                                _audioLevel.value = 0f
+                                if (isListeningForConfirmation) {
+                                    onConfirmationResult(text)
+                                } else {
+                                    transitionToThinking(text)
+                                }
+                            }
+                            mainHandler.postDelayed(listeningTimeoutRunnable!!, 7000L)
                         }
                     }
 
@@ -1254,9 +1622,10 @@ class JarvisService : Service() {
                             if (isListeningForConfirmation) {
                                 onConfirmationTimeout()
                             } else {
+                                val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
                                 handleVoiceError(
                                     hudMessage = "Không nhận diện được nội dung",
-                                    speakText = "Tôi không nghe rõ câu lệnh."
+                                    speakText = "Thưa ${title}, tôi không nghe thấy câu lệnh."
                                 )
                             }
                             return
@@ -1359,20 +1728,31 @@ class JarvisService : Service() {
         val isOwner = isOwnerSessionAuthenticated()
         Log.i(TAG, "Brain.ask request received (chars=${prompt.length}, isOwner=$isOwner)")
 
-        // THÊM LOGIC KIỂM TRA NGƯỜI LẠ (Mục 6.1)
+        // THÊM LOGIC KIỂM TRA NGƯỜI LẠ / KHÁCH (Mục 6.1)
         if (!isOwner) {
             val lowerPrompt = prompt.lowercase(Locale.getDefault())
             val isPublicQuery = lowerPrompt.contains("giờ") || lowerPrompt.contains("thời tiết") ||
                     lowerPrompt.contains("ngày mấy") || lowerPrompt.contains("thứ mấy") ||
-                    lowerPrompt.contains("giá vàng") || lowerPrompt.contains("tin tức") ||
-                    lowerPrompt.contains("hôm nay")
+                    lowerPrompt.contains("ngày") || lowerPrompt.contains("thứ") ||
+                    lowerPrompt.contains("pin") || lowerPrompt.contains("giá vàng") ||
+                    lowerPrompt.contains("tin tức") || lowerPrompt.contains("hôm nay") ||
+                    lowerPrompt.contains("mấy") || lowerPrompt.contains("cộng") ||
+                    lowerPrompt.contains("trừ") || lowerPrompt.contains("nhân") ||
+                    lowerPrompt.contains("chia") || lowerPrompt.contains("bằng bao nhiêu")
 
             if (!isPublicQuery) {
                 Log.w(TAG, "Blocked guest command (chars=${prompt.length})")
-                handleVoiceError(
-                    hudMessage = "Từ chối: Chưa xác minh giọng chủ nhân",
-                    speakText = "Xin lỗi, tôi chỉ thực hiện lệnh này khi có chủ nhân."
-                )
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastGuestRejectTimeMs > 10_000L) {
+                    lastGuestRejectTimeMs = now
+                    handleVoiceError(
+                        hudMessage = "Từ chối: Cần xác minh giọng chủ nhân",
+                        speakText = "Xin lỗi quý khách, tính năng này cần xác thực chủ nhân."
+                    )
+                } else {
+                    cancelTimeouts()
+                    transitionToStandby()
+                }
                 return // Chặn không cho gọi Brain
             }
         }
@@ -1405,6 +1785,14 @@ class JarvisService : Service() {
                     }
                 }
 
+                (currentBrain as? LocalBrain)?.onSentenceChunk = { sentence ->
+                    if (currentThinkingRequestId == requestId) {
+                        mainHandler.post {
+                            enqueueTtsSentence(sentence)
+                        }
+                    }
+                }
+
                 val reply = if (currentBrain != null) {
                     withTimeout(90_000L) {
                         withContext(Dispatchers.IO) {
@@ -1415,6 +1803,7 @@ class JarvisService : Service() {
                                     history = currentHistory,
                                     speakerScore = lastSpeakerVerifyScore,
                                     isOwner = isOwnerSessionAuthenticated(),
+                                    ownerId = getVerifiedOwnerId(),
                                     source = lastSpeakerSource,
                                     channel = "voice"
                                 )
@@ -1564,7 +1953,8 @@ class JarvisService : Service() {
                                 speakerScore = lastSpeakerVerifyScore,
                                 isOwner = isOwnerSessionAuthenticated(),
                                 isSessionApproved = true,
-                                isVoiceInput = true
+                                isVoiceInput = true,
+                                ownerVerifiedAtElapsedMs = ownerVerifiedAtElapsedMs
                             )
                         }
                         _conversationVersion.value += 1
@@ -1642,14 +2032,69 @@ class JarvisService : Service() {
         }
     }
 
-    private var speakingStartedAt = 0L
-    private var isSpeakingProactive = false
+    suspend fun requestAutomationVoiceConfirmation(actionDescription: String): Boolean {
+        val prompt = "Ngài có chắc muốn $actionDescription không? Nói 'xác nhận' để tiếp tục."
+        transitionToSpeaking(prompt)
+        delay(2500L)
 
-    /**
-     * SPEAKING: Trạng thái phát âm phản hồi (Speaking)
-     * Đọc câu trả lời hoặc câu hỏi xin phép phê duyệt bằng tổng hợp giọng nói TTS.
-     */
-    private fun transitionToSpeaking(text: String, isProactive: Boolean = false) {
+        val deferred = CompletableDeferred<Boolean>()
+        val listener = object : SttEngine.Listener {
+            override fun onReady() {}
+            override fun onPartialResult(text: String) {
+                if (isUserConfirming(text)) {
+                    if (!deferred.isCompleted) deferred.complete(true)
+                } else if (isUserRejecting(text)) {
+                    if (!deferred.isCompleted) deferred.complete(false)
+                }
+            }
+            override fun onFinalResult(text: String) {
+                if (isUserConfirming(text)) {
+                    if (!deferred.isCompleted) deferred.complete(true)
+                } else {
+                    if (!deferred.isCompleted) deferred.complete(false)
+                }
+            }
+            override fun onError(message: String) {
+                if (!deferred.isCompleted) deferred.complete(false)
+            }
+        }
+
+        val engine = sttEngine
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (engine != null && hasMic) {
+            runCatching { engine.startListening(listener) }
+            val confirmed = withTimeoutOrNull(5000L) {
+                deferred.await()
+            } ?: false
+            runCatching { engine.stopListening() }
+            if (!confirmed) {
+                transitionToSpeaking("Đã hủy thao tác.")
+            }
+            return confirmed
+        }
+        return true
+    }
+
+    private fun enqueueTtsSentence(sentence: String) {
+        if (sentence.isBlank()) return
+        val clean = AndroidTextToSpeech.stripMarkdown(sentence)
+        if (clean.isBlank()) return
+
+        if (!isSentenceStreamingActive) {
+            pendingSentenceQueue.add(clean)
+            startSentenceStreaming()
+        } else {
+            Log.i(TAG, "TTS streaming active, appending chunk: '$clean'")
+            tts?.speakStreaming(listOf(clean), flush = false)
+        }
+    }
+
+    private fun startSentenceStreaming() {
+        if (pendingSentenceQueue.isEmpty()) return
+        isSentenceStreamingActive = true
+        val sentencesToSpeak = pendingSentenceQueue.toList()
+        pendingSentenceQueue.clear()
+
         _isInteractingViaVoice.value = true
         cancelTimeouts()
         listeningSetupJob?.cancel()
@@ -1657,6 +2102,38 @@ class JarvisService : Service() {
         bargeInJob = null
         _audioLevel.value = 0f
         speakingStartedAt = System.currentTimeMillis()
+
+        audioFocusManager?.requestFocus()
+        audioRouteManager?.applyForState(AudioRouteState.SPEAKING)
+
+        val firstSentence = sentencesToSpeak.firstOrNull().orEmpty()
+        updateState(JarvisState.Speaking(text = firstSentence))
+
+        tts?.speakStreaming(sentencesToSpeak, flush = true)
+    }
+
+    private var speakingStartedAt = 0L
+    private var isSpeakingProactive = false
+    @Volatile
+    private var restoreMutedAfterSpeech = false
+
+    /**
+     * SPEAKING: Trạng thái phát âm phản hồi (Speaking)
+     * Đọc câu trả lời hoặc câu hỏi xin phép phê duyệt bằng tổng hợp giọng nói TTS.
+     */
+    private fun transitionToSpeaking(text: String, isProactive: Boolean = false) {
+        if (isSentenceStreamingActive) {
+            Log.i(TAG, "Sentence streaming TTS active, skipping duplicate full speak")
+            return
+        }
+        _isInteractingViaVoice.value = true
+        cancelTimeouts()
+        listeningSetupJob?.cancel()
+        bargeInJob?.cancel()
+        bargeInJob = null
+        _audioLevel.value = 0f
+        speakingStartedAt = System.currentTimeMillis()
+        isSpeakingProactive = isProactive
         isSpeakingProactive = isProactive
 
         audioFocusManager?.requestFocus()
@@ -1703,23 +2180,92 @@ class JarvisService : Service() {
         tts?.speak(speakText)
     }
 
+    enum class HapticPattern {
+        TICK,
+        DOUBLE_PULSE
+    }
+
+    private var lastHapticTimeMs = 0L
+
     @SuppressLint("MissingPermission")
-    private fun triggerHapticFeedback() {
+    private fun triggerHapticFeedback(pattern: HapticPattern = HapticPattern.TICK) {
+        if (!hapticFeedbackEnabled) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastHapticTimeMs < 2000L) {
+            return
+        }
+        lastHapticTimeMs = now
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vibratorManager = getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vibratorManager?.defaultVibrator?.vibrate(
-                    VibrationEffect.createOneShot(120L, VibrationEffect.DEFAULT_AMPLITUDE)
-                )
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
             } else {
                 @Suppress("DEPRECATION")
-                val vibrator = getSystemService(VIBRATOR_SERVICE) as? Vibrator
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(120L)
+                getSystemService(VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
+
+            when (pattern) {
+                HapticPattern.TICK -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(VibrationEffect.createOneShot(50L, VibrationEffect.DEFAULT_AMPLITUDE))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(50L)
+                    }
+                }
+                HapticPattern.DOUBLE_PULSE -> {
+                    val timings = longArrayOf(0L, 60L, 80L, 60L)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(timings, -1)
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to trigger haptic feedback: ${e.message}")
         }
+    }
+
+    private fun playVerifyTone(passed: Boolean) {
+        if (!soundFeedbackEnabled) return
+        try {
+            val toneType = if (passed) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_NACK
+            val toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60)
+            toneGenerator.startTone(toneType, 100)
+            mainHandler.postDelayed({
+                try {
+                    toneGenerator.release()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to release ToneGenerator: ${e.message}")
+                }
+            }, 180L)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to play verify tone: ${e.message}")
+        }
+    }
+
+    private fun scheduleOwnerNotificationRefresh() {
+        cancelOwnerNotificationRefresh()
+        val runnable = object : Runnable {
+            override fun run() {
+                updateNotificationContent(_state.value)
+                if (isOwnerSessionAuthenticated()) {
+                    mainHandler.postDelayed(this, NOTIFICATION_REFRESH_INTERVAL_MS)
+                } else {
+                    ownerNotificationRefreshRunnable = null
+                }
+            }
+        }
+        ownerNotificationRefreshRunnable = runnable
+        mainHandler.postDelayed(runnable, NOTIFICATION_REFRESH_INTERVAL_MS)
+    }
+
+    private fun cancelOwnerNotificationRefresh() {
+        ownerNotificationRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        ownerNotificationRefreshRunnable = null
     }
 
     private fun playThinkingCue() {
@@ -1745,8 +2291,10 @@ class JarvisService : Service() {
         _isInteractingViaVoice.value = false
         _isVoiceMode.value = false
         if (fromUserAction) {
-            val prefs = getSharedPreferences("jarvis_debug_prefs", MODE_PRIVATE)
-            prefs.edit().putBoolean("is_user_muted", true).apply()
+            userMutedSetting = true
+            scope.launch(Dispatchers.IO) {
+                settingsRepository?.saveUserMuted(true)
+            }
         }
         bargeInJob?.cancel()
         bargeInJob = null
@@ -1821,7 +2369,8 @@ class JarvisService : Service() {
         // Mã 1: Đúng câu lệnh mute (isSleepCommand)
         // Mã 2: Đúng giọng chủ nhân (lastSpeakerIsOwner)
         if (lastSpeakerIsOwner) {
-            val speakText = "Tôi đi ngủ đây, thưa anh."
+            val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
+            val speakText = "Tôi tạm nghỉ đây, thưa ${title}."
             Log.i(TAG, "Voice sleep command accepted. Muting microphone.")
 
             scope.launch(Dispatchers.IO) {
@@ -1847,7 +2396,8 @@ class JarvisService : Service() {
                 transitionToMuted()
             }, 2000L)
         } else {
-            val speakText = "Tôi chưa xác nhận được giọng anh, anh dùng nút hoặc điện thoại nhé."
+            val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
+            val speakText = "Tôi chưa xác nhận được giọng ${title}, ngài vui lòng dùng nút bấm hoặc điện thoại nhé."
             Log.w(TAG, "Voice sleep command rejected: speaker verification failed.")
             handleVoiceError(
                 hudMessage = "Từ chối lệnh ngắt mic (Chưa xác minh giọng)",
@@ -1883,24 +2433,19 @@ class JarvisService : Service() {
             return
         }
         val notification = buildNotification(JarvisState.Standby)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 )
-            } catch (e: Exception) {
-                Log.e(TAG, "startForeground MICROPHONE failed: ${e.message}", e)
-                stopSelf()
-            }
-        } else {
-            try {
+            } else {
                 startForeground(NOTIFICATION_ID, notification)
-            } catch (e: Exception) {
-                Log.e(TAG, "startForeground failed: ${e.message}", e)
-                stopSelf()
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground MICROPHONE failed (Android 14/15 FGS restriction): ${e.message}", e)
+            postProactiveNotification(this, "J.A.R.V.I.S đang chạy ngầm ở chế độ chờ.")
         }
     }
 
@@ -1929,18 +2474,18 @@ class JarvisService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val statusText = when (state) {
-            is JarvisState.Standby -> "Lắng nghe từ khóa \"Jarvis\"..."
-            is JarvisState.Handoff -> "Đã phát hiện \"Jarvis\"!"
-            is JarvisState.Listening -> "Đang nghe câu lệnh..."
-            is JarvisState.Thinking -> if (state.prompt.isNotBlank()) state.prompt else "Đang xử lý..."
-            is JarvisState.Speaking -> "Đang trả lời..."
-            is JarvisState.Muted -> "Tạm dừng thu âm (MUTED)"
-            is JarvisState.Error -> "Lỗi: ${state.message}"
-            is JarvisState.Offline -> "Mất kết nối mạng (OFFLINE)"
-            is JarvisState.LocalOnly -> "Đang dùng Local LLM"
-            is JarvisState.WaitingApproval -> "Đang chờ duyệt lệnh"
+        val isOwnerActive = isOwnerSessionAuthenticated()
+        val remainingMinutes = if (isOwnerActive) {
+            computeOwnerRemainingMinutes(ownerVerifiedAtElapsedMs, SystemClock.elapsedRealtime())
+        } else {
+            0
         }
+        val statusText = formatNotificationStatus(
+            state = state,
+            isVerifying = isVerifyingSpeaker,
+            isOwnerActive = isOwnerActive,
+            remainingMinutes = remainingMinutes
+        )
 
         val muteActionTitle = if (state is JarvisState.Muted) "Bật lại / Unmute" else "Tắt / Mute"
 
@@ -2005,7 +2550,7 @@ class JarvisService : Service() {
                             transitionToHandoff(
                                 detectedMs = System.currentTimeMillis(),
                                 keywordStartMs = System.currentTimeMillis() - 1000L,
-                                source = "HEADSET",
+                                wakeSource = WakeSource.MEDIA_BUTTON,
                                 score = 1.0f
                             )
                             return true
@@ -2021,11 +2566,32 @@ class JarvisService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!alwaysOnBackground) {
+            Log.i(TAG, "onTaskRemoved with alwaysOnBackground=false -> muting and stopping service")
+            transitionToMuted(fromUserAction = false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        } else {
+            Log.i(TAG, "onTaskRemoved with alwaysOnBackground=true -> keeping service alive")
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (activeInstance == this) {
             activeInstance = null
         }
+        screenStateReceiver?.let { receiver ->
+            try {
+                unregisterReceiver(receiver)
+                Log.i(TAG, "Unregistered screenStateReceiver")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to unregister screenStateReceiver: ${e.message}")
+            }
+        }
+        screenStateReceiver = null
         networkCallback?.let { cb ->
             try {
                 connectivityManager?.unregisterNetworkCallback(cb)
@@ -2068,6 +2634,9 @@ class JarvisService : Service() {
             Log.w(TAG, "Failed to unregister powerConnectionReceiver: ${e.message}")
         }
         Log.d(TAG, "JarvisService onDestroy")
+        wakeOverlayManager?.destroy()
+        wakeOverlayManager = null
+        cancelOwnerNotificationRefresh()
         listeningSetupJob?.cancel()
         audioRouteManager?.applyForState(AudioRouteState.MUTED)
         silentKeeper?.stop()

@@ -1,5 +1,61 @@
 package com.jarvis.mobile.voice.audio
 
+/**
+ * AudioRouteManager — single source of truth for audio routing.
+ *
+ * ─────────────────────────────────────────────────────────────────────
+ * RULES (do not violate):
+ *   1. SCO / communicationDevice / restoreNormalRouting ONLY in
+ *      BluetoothAudioRouter. All callers go through applyForState(state).
+ *   2. AudioFocus request/abandon: ONLY JarvisService (main flow) +
+ *      AlarmReceiver/WorkflowReceiver/HomeViewModel (independent flows).
+ *      Do NOT add focus calls to AndroidTextToSpeech — it delegates to
+ *      JarvisService.
+ *   3. STT audioSource: read getAudioSourceForRecording(). Do NOT check
+ *      isBluetoothScoOn / communicationDevice.type in STT.
+ *   4. If a new audio bug appears, audit first: state machine wrong, or
+ *      caller bypassing AudioRouteManager? Fix at the right layer.
+ *
+ * ─────────────────────────────────────────────────────────────────────
+ * KNOWN ISSUES (accepted for V1.5, not bugs):
+ *
+ *   [A4] Incoming call mid-Listening / Speaking
+ *        No TelephonyCallback or OnAudioFocusChangeListener wired to
+ *        JarvisService. When an incoming call arrives during Listening,
+ *        Jarvis stays in Listening until timeout, then speaks
+ *        "Tôi không nghe thấy câu lệnh..." over the call.
+ *        Workaround: user says "Hey Jarvis" again after call ends.
+ *        Fix (deferred): add OnAudioFocusChangeListener (AUDIOFOCUS_LOSS
+ *        / LOSS_TRANSIENT) → transitionToStandby() if Listening/Speaking.
+ *
+ *   [A10] AudioFocusManager singleton owner race
+ *        HomeViewModel and JarvisService share one AudioFocusManager
+ *        singleton. If both request focus (HomeViewModel foreground TTS
+ *        + Service Speaking), the second request overwrites the first;
+ *        HomeViewModel.release() may call abandonFocus() on a focus owned
+ *        by Service. Rare (HomeViewModel TTS and Service Speaking rarely
+ *        overlap). Fix (deferred): add owner tracking (focusOwner: Any?).
+ *
+ *   [FGS] startForeground(MICROPHONE) fails if RECORD_AUDIO revoked
+ *        On Android 14+, if RECORD_AUDIO is revoked before
+ *        startForeground(microphone) runs, the call throws
+ *        SecurityException → service onDestroy immediately.
+ *        A6 permission check in transitionToListening() is not reached
+ *        (service dies before that). Workaround: user must re-grant
+ *        RECORD_AUDIO and restart app. Fix (deferred): catch
+ *        SecurityException in startForeground() and show notification
+ *        "Cần quyền micro" instead of silent death.
+ *
+ * ─────────────────────────────────────────────────────────────────────
+ * Tested:
+ *   - 9/9 manual test cases (basic + edge) PASS on real device w/ BT
+ *   - Batch 1 hardening: A1 (BT disconnect mid-Listening), A8 (BT toggle
+ *     off Quick Settings) PASS via logcat verification.
+ *   - A7 (SCO timeout) verified via code review only (hard to trigger
+ *     manually).
+ *   - A6 (permission check) verified via code review + FGS finding above.
+ */
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent

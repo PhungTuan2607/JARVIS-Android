@@ -4,12 +4,14 @@ import android.content.Context
 import android.util.Log
 import com.jarvis.mobile.core.di.AppContainer
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.LogEntity
 import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.domain.notification.NotificationCategory
 import com.jarvis.mobile.domain.repository.SettingsRepository
+import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.voice.service.JarvisService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -83,6 +85,16 @@ class ProactiveEventEngine(
                 Log.e("PROACTIVE_DEBUG", "2. Engine nhận sự kiện $eventType ($value). Kiểm tra Cooldown...")
                 Log.d("ProactiveDebug", "Đã nhận sự kiện $eventType ($value), đang xử lý...")
                 val now = System.currentTimeMillis()
+
+                if (eventType == "BLUETOOTH_DISCONNECTED") {
+                    val lastConnectTime = lastEventTimes["BLUETOOTH_CONNECTED"] ?: 0L
+                    if (!isTestMode && now - lastConnectTime < 2000L) {
+                        Log.i(TAG, "BLUETOOTH_DISCONNECTED skipped: received within 2s of BLUETOOTH_CONNECTED (bounce)")
+                        logAudit(eventType, "SKIPPED", "skipped: bluetooth connect/disconnect bounce (<2s)")
+                        return@launch
+                    }
+                }
+
                 val lastTime = lastEventTimes[eventType] ?: 0L
 
                 if (!isTestMode && now - lastTime < DEFAULT_COOLDOWN_MS) {
@@ -167,18 +179,20 @@ class ProactiveEventEngine(
                     channel = "background"
                 )
 
+                val owner1Name = getOwnerName(1)
+                val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
                 val fallbackText = when (eventType) {
-                    "BATTERY_LOW" -> "Thưa ngài, dung lượng pin đang ở mức $value%, ngài nên cắm sạc."
-                    "BATTERY_CRITICAL" -> "Thưa ngài, dung lượng pin sắp cạn chỉ còn $value%, ngài cần cắm sạc ngay lập tức."
-                    "NETWORK_LOST" -> "Thưa ngài, thiết bị đã mất kết nối mạng."
-                    "THERMAL_HIGH" -> "Thưa ngài, thiết bị đang quá nhiệt, tôi khuyên ngài nên tạm nghỉ sử dụng."
-                    "THERMAL_CRITICAL" -> "Thưa ngài, thiết bị đang ở nhiệt độ rất cao, ngài cần để máy nghỉ ngay."
-                    "POWER_CONNECTED" -> "Thưa ngài, thiết bị đã được cắm sạc."
-                    "POWER_DISCONNECTED" -> "Thưa ngài, thiết bị đã ngắt sạc."
-                    "BLUETOOTH_CONNECTED" -> if (value == "bluetooth") "Thưa ngài, đã kết nối với thiết bị Bluetooth." else "Thưa ngài, đã kết nối với tai nghe $value."
-                    "BLUETOOTH_DISCONNECTED" -> "Thưa ngài, thiết bị Bluetooth đã mất kết nối."
-                    "CALENDAR_UPCOMING" -> "Thưa ngài, $value."
-                    else -> "Thưa ngài, hệ thống vừa ghi nhận sự kiện $eventType."
+                    "BATTERY_LOW" -> "$addr, dung lượng pin đang ở mức $value%, xin ngài lưu ý cắm sạc."
+                    "BATTERY_CRITICAL" -> "$addr, dung lượng pin sắp cạn chỉ còn $value%, ngài cần cắm sạc ngay lập tức."
+                    "NETWORK_LOST" -> "$addr, thiết bị vừa mất kết nối mạng."
+                    "THERMAL_HIGH" -> "$addr, thiết bị đang quá nhiệt, tôi khuyên ngài nên tạm nghỉ sử dụng."
+                    "THERMAL_CRITICAL" -> "$addr, thiết bị đang ở nhiệt độ rất cao, ngài cần để máy nghỉ ngay."
+                    "POWER_CONNECTED" -> "$addr, thiết bị đã được cắm sạc."
+                    "POWER_DISCONNECTED" -> "$addr, thiết bị đã ngắt sạc."
+                    "BLUETOOTH_CONNECTED" -> if (value == "bluetooth") "$addr, đã kết nối thành công với thiết bị Bluetooth." else "$addr, đã kết nối thành công với tai nghe $value."
+                    "BLUETOOTH_DISCONNECTED" -> "$addr, thiết bị Bluetooth đã ngắt kết nối."
+                    "CALENDAR_UPCOMING" -> "$addr, $value."
+                    else -> "$addr, hệ thống vừa ghi nhận sự kiện $eventType."
                 }
 
                 Log.e("PROACTIVE_DEBUG", "3.1. Chuẩn bị gọi Brain.ask()...")
@@ -190,8 +204,9 @@ class ProactiveEventEngine(
                 }
                 Log.e("PROACTIVE_DEBUG", "3.2. Brain.ask() đã trả về kết quả: ${reply?.text}")
 
-                val finalSpeakText = if (reply != null && !reply.isError && reply.text.isNotBlank() && !reply.text.contains("Không thể kết nối")) {
-                    reply.text
+                val replyText = reply?.text.orEmpty()
+                val finalSpeakText = if (reply != null && !reply.isError && replyText.isNotBlank() && !replyText.contains("gián đoạn") && !replyText.contains("kết nối")) {
+                    replyText
                 } else {
                     Log.w("PROACTIVE_DEBUG", "Local LLM rỗng/lỗi, sử dụng câu thông báo tĩnh fallback: '$fallbackText'")
                     fallbackText
@@ -332,11 +347,31 @@ class ProactiveEventEngine(
                     else -> packageName
                 }
 
+                val owner1Name = getOwnerName(1)
+                val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
                 val speakText = when (category) {
-                    NotificationCategory.TRANSACTION_IN -> "Thưa ngài, tài khoản vừa nhận được một khoản tiền."
-                    NotificationCategory.TRANSACTION_OUT -> "Thưa ngài, tài khoản vừa bị trừ tiền."
-                    NotificationCategory.REAL_MESSAGE -> "Thưa ngài, có tin nhắn mới từ $appName."
-                    else -> "Thưa ngài, ngài có thông báo mới từ $appName."
+                    NotificationCategory.TRANSACTION_IN, NotificationCategory.TRANSACTION_OUT -> {
+                        val detail = if (text.isNotBlank()) text else title
+                        "$addr, $appName thông báo: $detail"
+                    }
+                    NotificationCategory.REAL_MESSAGE -> {
+                        val sender = if (title.isNotBlank()) title else appName
+                        if (title.isNotBlank() && text.isNotBlank()) {
+                            "$addr, có tin nhắn mới từ $title trên $appName: $text"
+                        } else if (text.isNotBlank()) {
+                            "$addr, có tin nhắn mới từ $appName: $text"
+                        } else {
+                            "$addr, có tin nhắn mới từ $sender."
+                        }
+                    }
+                    else -> {
+                        val content = if (title.isNotBlank() && text.isNotBlank()) "$title: $text" else title.ifBlank { text }
+                        if (content.isNotBlank()) {
+                            "$addr, thông báo từ $appName: $content"
+                        } else {
+                            "$addr, ngài có thông báo mới từ $appName."
+                        }
+                    }
                 }
 
                 Log.i(TAG, "Notification Category $category -> speaking: '$speakText'")
@@ -374,5 +409,11 @@ class ProactiveEventEngine(
         } else {
             false
         }
+    }
+
+    private suspend fun getOwnerName(ownerId: Int = 1): String? = withContext(ioDispatcher) {
+        runCatching {
+            SpeakersDatabase.getInstance(context).ownerTemplateDao().getTemplateById(ownerId)?.name
+        }.getOrNull()
     }
 }

@@ -131,11 +131,20 @@ class AlarmReceiver : BroadcastReceiver() {
         val audioFocusManager = AudioFocusManager.getInstance(context)
         val audioRouteManager = AudioRouteManager.getInstance(context)
         var tts: TextToSpeech? = null
+        var routeChanged = false
+        var prevRoute: AudioRouteState? = null
 
         val finishSpeech = {
             if (finished.compareAndSet(false, true)) {
                 handler.removeCallbacksAndMessages(null)
-                audioRouteManager.applyForState(AudioRouteState.STANDBY)
+                if (routeChanged) {
+                    routeChanged = false
+                    val restoreTarget = prevRoute
+                    if (restoreTarget != null && restoreTarget != audioRouteManager.currentState()) {
+                        android.util.Log.i("AlarmReceiver", "Route-Restore: Restoring route to $restoreTarget")
+                        audioRouteManager.applyForState(restoreTarget)
+                    }
+                }
                 audioFocusManager.abandonFocus()
                 tts?.stop()
                 tts?.shutdown()
@@ -175,7 +184,9 @@ class AlarmReceiver : BroadcastReceiver() {
                     usage = AudioAttributes.USAGE_ALARM,
                     focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
                 )
+                prevRoute = audioRouteManager.currentState()
                 audioRouteManager.applyForState(AudioRouteState.SPEAKING)
+                routeChanged = true
 
                 val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 val maxVolumeIndex = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)

@@ -262,7 +262,9 @@ class WorkflowTest {
                 isOwner = org.mockito.kotlin.any(),
                 isSessionApproved = org.mockito.kotlin.any(),
                 isVoiceInput = any(),
-                isBiometricVerified = any()
+                isBiometricVerified = any(),
+                ownerVerifiedAtElapsedMs = any(),
+                currentElapsedMs = any()
             )
         ).thenReturn(
             ToolExecutor.ToolResult(
@@ -277,7 +279,9 @@ class WorkflowTest {
                 isOwner = org.mockito.kotlin.any(),
                 isSessionApproved = org.mockito.kotlin.any(),
                 isVoiceInput = any(),
-                isBiometricVerified = any()
+                isBiometricVerified = any(),
+                ownerVerifiedAtElapsedMs = any(),
+                currentElapsedMs = any()
             )
         ).thenReturn(
             ToolExecutor.ToolResult(
@@ -292,7 +296,9 @@ class WorkflowTest {
                 isOwner = org.mockito.kotlin.any(),
                 isSessionApproved = org.mockito.kotlin.any(),
                 isVoiceInput = any(),
-                isBiometricVerified = any()
+                isBiometricVerified = any(),
+                ownerVerifiedAtElapsedMs = any(),
+                currentElapsedMs = any()
             )
         ).thenReturn(
             ToolExecutor.ToolResult(

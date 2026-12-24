@@ -14,6 +14,14 @@ import com.jarvis.mobile.data.local.entity.WorkflowEntity
 import com.jarvis.mobile.voice.service.JarvisState
 import org.json.JSONObject
 
+/** Mẫu chủ nhân giọng nói (Multi-owner max 2). */
+data class OwnerUiModel(
+    val id: Int,
+    val name: String,
+    val isEnrolled: Boolean,
+    val threshold: Float? = null
+)
+
 /** Một đoạn chat (session) trong Nhật ký. */
 data class SessionSummary(
     val id: Long,
@@ -64,13 +72,15 @@ data class PendingBiometricAction(
 )
 
 data class WakeSettings(
-    val enabled: Boolean = true,
-    val background: Boolean = true,
+    val enabled: Boolean = false,
+    val background: Boolean = false,
     val ownerOnly: Boolean = true,
     val liveMode: Boolean = false,    // Gemini Live Mode (Bidi-Streaming WebSocket API - Mục 3.10)
     val sensitivity: Float = 0.55f,   // 0 = ít nhầm, 1 = dễ gọi
     val clap: Boolean = true,
     val headsetButton: Boolean = false,
+    val alwaysOnBackground: Boolean = false,
+    val guestModeEnabled: Boolean = false
 )
 
 data class VoiceOption(val id: String, val label: String)
@@ -121,6 +131,8 @@ data class HomeUiState(
     val allowedApps: Set<String> = setOf("com.zing.zalo", "com.facebook.orca", "org.telegram.messenger", "com.whatsapp"),
     val quietHours: Pair<Int, Int> = Pair(22, 7),
     val isCalendarTriggersEnabled: Boolean = true,
+    val isAutomationConfirmationEnabled: Boolean = true,
+    val automationMaxSteps: Int = 20,
     val isHealthConnectEnabled: Boolean = false,
     val isHealthConnectAvailable: Boolean = false,
     val isHealthConnectGranted: Boolean = false,
@@ -128,6 +140,8 @@ data class HomeUiState(
     val pendingBiometricAction: PendingBiometricAction? = null,
     val proactiveAuditLogs: List<LogEntity> = emptyList(),
     val healthSnapshot: SystemHealthSnapshot = SystemHealthSnapshot(),
+    val ownerList: List<OwnerUiModel> = emptyList(),
+    val sttEngine: SttEngineType = SttEngineType.AUTO
 )
 
 /** Mọi thao tác người dùng trên màn hình chính. */
@@ -137,9 +151,12 @@ interface HomeActions {
     fun onSend(text: String)
     fun onWakeChange(settings: WakeSettings)
     fun onVoiceChange(settings: VoiceSettings)
+    fun onToggleGuestMode(enabled: Boolean) {}
     fun onToggleAllowedApp(packageName: String, isAllowed: Boolean) {}
     fun onUpdateQuietHours(startHour: Int, endHour: Int) {}
     fun onToggleCalendarTriggers(enabled: Boolean) {}
+    fun onToggleAutomationConfirmation(enabled: Boolean) {}
+    fun onUpdateAutomationMaxSteps(maxSteps: Int) {}
     fun onToggleHealthConnect(enabled: Boolean) {}
     fun onRefreshHealthConnectStatus() {}
     fun onBiometricAuthResult(success: Boolean) {}
@@ -147,8 +164,11 @@ interface HomeActions {
     fun onBiometricCancel() {}
     fun onBiometricNotSupported() {}
     fun onVoiceProfileSelected(profileId: String) {}
+    fun onSttEngineChange(engine: SttEngineType) {}
     fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}
+    fun onEnrollOwnerVoice(ownerId: Int, ownerName: String, onResult: (String) -> Unit) {}
+    fun onDeleteOwnerVoice(ownerId: Int, onResult: (String) -> Unit) {}
     fun onCancelOwnerEnrollment() {}
     fun onNewSession()
     fun onSearch(query: String)

@@ -3,17 +3,23 @@ package com.jarvis.mobile.voice.verifier
 import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
+import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.SpeakersDatabase
+import com.jarvis.mobile.data.local.entity.OwnerPreferenceEntity
+import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.security.SpeakerCipher
+import com.jarvis.mobile.voice.audio.AudioUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
 /**
- * Multi-Phrase Voice Enrollment Manager (Section 3.4 of JARVIS_PROJECT.md).
- * Collects 5-10 distinct PCM audio phrases, computes the L2-normalized mean embedding vector,
- * and saves encrypted owner profile to speakers.db for robust speaker verification.
+ * Multi-Phrase Voice Enrollment Manager.
+ * Collects distinct PCM audio phrases (Q&A answers), computes the L2-normalized mean embedding vector,
+ * auto-calibrates the threshold baseline, saves encrypted owner template to speakers.db (max 2 owners),
+ * and persists personalization Q&A preferences to JarvisDatabase.
  */
 class MultiPhraseEnrollmentManager(
     private val verifier: ONNXSpeakerVerifier,
@@ -58,42 +64,117 @@ class MultiPhraseEnrollmentManager(
         context: Context,
         speakersDb: SpeakersDatabase,
         phrasesPcmList: List<List<ByteArray>>,
-        speakerName: String = "Chủ nhân"
+        speakerName: String = "Chủ nhân 1",
+        ownerId: Int = 1,
+        qaAnswers: List<String> = emptyList()
     ): Boolean = withContext(Dispatchers.IO) {
-        if (phrasesPcmList.isEmpty()) return@withContext false
+        if (phrasesPcmList.isEmpty() || ownerId !in 1..2) return@withContext false
 
         val phraseEmbeddings = mutableListOf<FloatArray>()
-        for (phrasePcm in phrasesPcmList) {
-            val emb = verifier.extractEmbedding(phrasePcm)
-            if (emb.all { it == 0f }) {
-                Log.w("EnrollmentManager", "Rejected enrollment phrase: extracted embedding is all zeros")
+        for ((idx, phrasePcm) in phrasesPcmList.withIndex()) {
+            val totalBytes = phrasePcm.sumOf { it.size }
+            val speechCheck = AudioUtils.hasSpeechEnergy(
+                chunks = phrasePcm,
+                minRmsThreshold = 250.0,
+                minSpeechFrames = 3
+            )
+
+            if (totalBytes < 38400 || !speechCheck.hasSpeech || speechCheck.maxRms < 300.0) {
+                Log.w("EnrollmentManager", "Rejected enrollment phrase $idx: audio quality poor (bytes=$totalBytes, maxRms=${speechCheck.maxRms}, speechFrames=${speechCheck.speechFrameCount}, voicedRatio=${speechCheck.voicedRatio})")
                 return@withContext false
             }
-            if (emb.isNotEmpty()) {
-                phraseEmbeddings.add(emb)
+
+            val emb = verifier.extractEmbedding(phrasePcm)
+            if (emb.isEmpty() || emb.all { it == 0f }) {
+                Log.w("EnrollmentManager", "Rejected enrollment phrase $idx: extracted embedding is empty or all zeros")
+                return@withContext false
+            }
+            phraseEmbeddings.add(emb)
+        }
+
+        if (phraseEmbeddings.size < phrasesPcmList.size) return@withContext false
+
+        // Pairwise similarity check among phrase embeddings
+        if (phraseEmbeddings.size > 1) {
+            for (i in 0 until phraseEmbeddings.size) {
+                for (j in i + 1 until phraseEmbeddings.size) {
+                    val sim = verifier.calculateCosineSimilarity(phraseEmbeddings[i], phraseEmbeddings[j])
+                    if (sim < 0.50f) {
+                        Log.w("EnrollmentManager", "Rejected enrollment: pairwise similarity between sample $i and $j too low ($sim < 0.50)")
+                        return@withContext false
+                    }
+                }
             }
         }
 
-        if (phraseEmbeddings.isEmpty()) return@withContext false
-
         val meanEmbedding = computeMeanEmbedding(phraseEmbeddings)
+
+        // Compute score distribution: cosine similarity of each sample against cluster center
+        val sampleScores = phraseEmbeddings.map { emb ->
+            verifier.calculateCosineSimilarity(emb, meanEmbedding)
+        }
+        val minSampleScore = sampleScores.minOrNull() ?: 1.0f
+        val baselineThreshold = (minSampleScore - 0.10f).coerceIn(0.75f, 0.90f)
+
+        Log.i(
+            "EnrollmentManager",
+            "Auto-calibrated threshold for ownerId=$ownerId: sampleScores=$sampleScores, min sample score=$minSampleScore -> baselineThreshold=$baselineThreshold, backend=${verifier.backendName}, dim=${meanEmbedding.size}"
+        )
+
         val embeddingBytes = verifier.floatArrayToBytes(meanEmbedding)
         val encryptedBytes = cipher.encrypt(embeddingBytes)
 
         try {
             speakersDb.withTransaction {
-                speakersDb.speakerDao().deleteOwnerSpeaker()
-                speakersDb.speakerDao().insertSpeaker(
-                    SpeakerEntity(
+                // Save to owner_templates with thresholdOverride, backend, and dimension
+                speakersDb.ownerTemplateDao().insertTemplate(
+                    OwnerTemplateEntity(
+                        id = ownerId,
                         name = speakerName,
-                        embeddingBlob = encryptedBytes,
-                        isOwner = true
+                        embedding = encryptedBytes,
+                        createdAt = System.currentTimeMillis(),
+                        thresholdOverride = baselineThreshold,
+                        backend = verifier.backendName,
+                        dimension = meanEmbedding.size
                     )
                 )
+
+                // Backward-compatibility: if ownerId == 1, update legacy speakers table
+                if (ownerId == 1) {
+                    speakersDb.speakerDao().deleteOwnerSpeaker()
+                    speakersDb.speakerDao().insertSpeaker(
+                        SpeakerEntity(
+                            name = speakerName,
+                            embeddingBlob = encryptedBytes,
+                            isOwner = true
+                        )
+                    )
+                }
+            }
+            Log.i("EnrollmentManager", "Owner template saved for id=$ownerId name=$speakerName threshold=$baselineThreshold")
+
+            // Save Q&A personalization preferences to owner_preferences
+            if (qaAnswers.isNotEmpty()) {
+                try {
+                    val jdb = JarvisDatabase.getInstance(context)
+                    qaAnswers.forEachIndexed { idx, answer ->
+                        if (answer.isNotBlank()) {
+                            jdb.ownerPreferencesDao().insertPreference(
+                                OwnerPreferenceEntity(
+                                    ownerId = ownerId,
+                                    key = "qa_${idx + 1}",
+                                    value = answer.trim()
+                                )
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("EnrollmentManager", "Could not save Q&A preferences: ${e.message}")
+                }
             }
         } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            Log.e("EnrollmentManager", "Failed to replace owner speaker profile", e)
+            if (e is CancellationException) throw e
+            Log.e("EnrollmentManager", "Failed to save owner speaker profile for ownerId=$ownerId", e)
             return@withContext false
         }
 

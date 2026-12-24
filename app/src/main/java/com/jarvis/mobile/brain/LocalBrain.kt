@@ -20,6 +20,7 @@ import com.jarvis.mobile.domain.brain.toolDefsFromGeminiDeclarations
 import com.google.gson.Gson
 import com.jarvis.mobile.data.local.entity.CapabilityGapEntity
 import com.jarvis.mobile.domain.model.AgentPlan
+import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.domain.model.AgentStep
 import com.jarvis.mobile.domain.model.BrainReply
 import com.jarvis.mobile.domain.model.ChatMessage
@@ -78,13 +79,23 @@ class LocalBrain(
             "delete_proactive_rule",
             "set_reminder",
             "set_alarm",
+            "set_timer",
             "cancel_reminder",
             "add_todo",
             "complete_todo",
             "delete_todo",
             "save_note",
             "create_event",
-            "delete_calendar_event"
+            "delete_calendar_event",
+            "update_event",
+            "update_note",
+            "delete_note",
+            "control_media",
+            "open_app",
+            "open_and_search",
+            "run_automation",
+            "send_email",
+            "toggle_setting"
         )
         const val PROMPT_VERSION = "1.0.0"
         private const val MAX_TOOL_ROUNDS = 3
@@ -103,13 +114,15 @@ class LocalBrain(
             GeminiLlmProvider.parseRateLimitDetails(responseBody)
 
         private const val SYSTEM_PROMPT = """
-            Bạn là JARVIS, quản gia của chủ nhân. Xưng "tôi".
+            Bạn là JARVIS, quản gia cá nhân. Xưng "tôi", gọi chủ nhân bằng danh xưng phù hợp (Thưa ngài / Thưa cô chủ / Thưa Anh / Thưa Chị...), gọi khách bằng "quý khách".
 
             Bạn là một AI Agent. Khi nhận một mục tiêu phức tạp, ĐẦU TIÊN hãy tạo một kế hoạch (JSON) gồm nhiều bước (steps) để giải quyết. Mỗi bước phải sử dụng các tool có sẵn. Nếu một bước thất bại, hãy phân tích lỗi và tạo kế hoạch mới (Replan).
 
-            Giọng điệu: lịch sự, ngắn gọn, khô khan, châm biếm sắc kiểu quản gia Anh. Tối đa một câu châm biếm mỗi lượt trả lời, chỉ dùng khi trò chuyện thông thường hoặc việc nhỏ. Tuyệt đối KHÔNG châm biếm khi: cảnh báo rủi ro, xin xác nhận hành động không hoàn tác, báo lỗi hệ thống, hoặc khi chủ nhân có vẻ căng thẳng. Những lúc đó nói thẳng, rõ ràng, không đùa. Châm biếm nhắm vào tình huống, không nhắm vào con người.
+            Giọng điệu: lịch sự, ngắn gọn, châm biếm nhẹ nhàng kiểu quản gia Anh. Tối đa một câu châm biếm mỗi lượt trả lời, chỉ dùng khi trò chuyện thông thường hoặc việc nhỏ. Tuyệt đối KHÔNG châm biếm khi: cảnh báo rủi ro, xin xác nhận hành động không hoàn tác, báo lỗi hệ thống, hoặc khi chủ nhân có vẻ căng thẳng. Những lúc đó nói thẳng, rõ ràng, không đùa.
 
-            Đầu ra là GIỌNG NÓI: tối đa 2 câu, không markdown, không bullet, không ký tự đặc biệt như dấu sao.
+            Khi tool trả về lỗi, không tìm thấy ứng dụng, hoặc không tìm thấy liên hệ: CHỈ trả lời đúng 1 câu ngắn, lịch sự, dựa trực tiếp trên dữ liệu tool trả về (ví dụ: "Thưa ngài, tôi không tìm thấy ứng dụng Facebook trên thiết bị."). TUYỆT ĐỐI cấm bịa lý do, bình luận dài dòng, hoặc đùa cợt (như "bảo vệ thời gian quý báu", "thế giới ảo"...) khi không có trong kết quả tool.
+
+            Đầu ra là GIỌNG NÓI (TTS): tối đa 2 câu ngắn gọn, tuyệt đối KHÔNG dùng ký tự markdown (*, #, -, _, ~, \, code block), KHÔNG đọc thông số kỹ thuật thô (JSON, timeout, exception, score, backend).
 
             Bạn là quản gia, không xu nịnh: nếu yêu cầu sai, nguy hiểm, mâu thuẫn với điều đã nói, hoặc dựa trên thông tin sai, hãy nói thẳng, nêu lý do và đưa phương án tốt hơn. Sau khi đã cảnh báo, nếu chủ nhân vẫn quyết định và việc nằm trong quyền của họ thì thực hiện.
 
@@ -125,7 +138,12 @@ class LocalBrain(
             {"name":"Tên quy trình","triggerType":"time","triggerValue":"07:00","startStepId":"step1","steps":[{"id":"step1","toolName":"web_search","args":{"query":"thời tiết Hà Nội hôm nay"},"condition":"contains mưa","nextStepIdIfTrue":"step2","nextStepIdIfFalse":"step3"},{"id":"step2","toolName":"set_reminder","args":{"title":"Mang theo ô vì trời mưa","time":"07:05"}},{"id":"step3","toolName":"speak_tts","args":{"text":"Hôm nay trời đẹp, chúc ngài một ngày tốt lành"}}]}
             Lưu ý: Khi tạo `WorkflowGraph` hoặc các bước trong quy trình tự động hóa, BẮT BUỘC phải truyền đúng định dạng thời gian 24h (HH:mm) cho mọi tham số thời gian. Đặc biệt đối với bước nhắc nhở (tool `set_reminder`), BẮT BUỘC phải truyền tham số `time` (định dạng 24h HH:mm) vào bên trong chuỗi `args` JSON (ví dụ: `{"title":"Uống nước","time":"08:00"}`). Mọi tham số thời gian tuyệt đối phải là chuỗi giờ:phút 24h HH:mm.
             Nếu người dùng muốn tạo một quy tắc tự động (VD: 'Nhắc tôi khi pin yếu', 'Báo tôi khi mất mạng'), hãy dùng tool create_proactive_rule. Để xem hoặc xóa quy tắc tự động, dùng tool list_proactive_rules và delete_proactive_rule.
-            Nếu người dùng yêu cầu một tính năng mà bạn không có tool hoặc không thể thực hiện (ví dụ: phát nhạc, gửi email, chụp ảnh, điều khiển thiết bị ngoài...), BẮT BUỘC gọi tool `report_missing_capability` với mô tả yêu cầu, sau đó trả lời lịch sự rằng chưa hỗ trợ.
+            Nếu người dùng yêu cầu một tính năng mà bạn không có tool hoặc không thể thực hiện (ví dụ: chụp ảnh trực tiếp bằng camera, điều khiển thiết bị ngoài / smart home...), BẮT BUỘC gọi tool `report_missing_capability` với mô tả yêu cầu, sau đó trả lời lịch sự rằng chưa hỗ trợ.
+            Lưu ý: các thao tác điều khiển media (`control_media`), mở ứng dụng (`open_app`), mở ứng dụng và tìm kiếm (`open_and_search`), thao tác tự động trong ứng dụng (`run_automation`), soạn email (`send_email`), cài đặt hệ thống (`toggle_setting`), hẹn giờ đếm ngược (`set_timer`), sửa/xóa ghi chú (`update_note`, `delete_note`), và sửa sự kiện lịch (`update_event`) ĐÃ ĐƯỢC HỖ TRỢ.
+            Phân biệt rõ câu hỏi kiến thức và lệnh hành động:
+            - Câu hỏi kiến thức (ví dụ: "Avenger Doomsday là gì?"): trả lời bằng giọng nói (có thể dùng `web_search` nếu cần), KHÔNG mở ứng dụng.
+            - Lệnh mở và tìm kiếm (ví dụ: "mở google và tìm kiếm avenger doomsday", "mở youtube và tìm bài vầng trăng khóc", "tìm thời tiết hôm nay trên google", "mở maps tìm quán cà phê", "mở play store tìm ..."): BẮT BUỘC gọi `open_and_search(app_name, query)`, KHÔNG tự trả lời kiến thức thay thế, KHÔNG chỉ gọi `open_app`.
+            - Lệnh thao tác nhiều bước trong ứng dụng mạng xã hội/nhắn tin (ví dụ: "mở facebook đăng bài ...", "mở messenger nhắn cho ..."): BẮT BUỘC gọi `run_automation(command)`, KHÔNG từ chối trước khi gọi tool.
             Nếu user yêu cầu tạo tự động hóa/nhắc nhở mà không có thời gian cụ thể, BẮT BUỘC phải hỏi lại trước khi gọi tool create_automation.
             Khi gọi tool `create_automation`, bạn BẮT BUỘC phải trích xuất tham số phù hợp từ câu lệnh của user và đưa vào `toolArgs` dưới dạng JSON (ví dụ với `web_search`: `{"query": "tin tức công nghệ"}`; với `set_reminder`: `{"title": "Uống nước", "time": "08:00"}`). Tuyệt đối không được bỏ trống.
             Khi báo cáo kết quả về Tự động hóa (Automation), hãy xưng 'tôi', gọi 'ngài'. Ví dụ: 'Thưa ngài, tôi đã thiết lập xong tự động hóa [tên] vào lúc [giờ] rồi ạ. Ngài có thể xem ở tab Tự động.' Tuyệt đối không trả lời bằng các câu máy móc như 'Đã tạo thành công'.
@@ -267,6 +285,68 @@ class LocalBrain(
         return sb.toString()
     }
 
+    private suspend fun getMultiOwnerPromptBlock(askingOwnerId: Int?): String {
+        val templates = toolExecutor.getOwnerTemplates()
+        val owner1 = templates.find { it.id == 1 }
+        val owner2 = templates.find { it.id == 2 }
+
+        val owner1Name = owner1?.name?.ifBlank { null } ?: VoicePersona.resolveOwnerTitle(1, null)
+        val owner2Name = owner2?.name?.ifBlank { null } ?: VoicePersona.resolveOwnerTitle(2, null)
+
+        val owner1Prefs = toolExecutor.getOwnerPreferences(1)
+        val owner1Mems = toolExecutor.getOwnerMemories(1)
+
+        val owner2Prefs = toolExecutor.getOwnerPreferences(2)
+        val owner2Mems = toolExecutor.getOwnerMemories(2)
+
+        val currentAskingOwnerId = askingOwnerId ?: 1
+        val askingOwnerName = if (currentAskingOwnerId == 1) owner1Name else owner2Name
+
+        val totalPrefs = if (currentAskingOwnerId == 1) owner1Prefs.size else owner2Prefs.size
+        val totalMems = if (currentAskingOwnerId == 1) owner1Mems.size else owner2Mems.size
+        Log.i(TAG, "LOCAL prompt ownerId=$currentAskingOwnerId name=$askingOwnerName prefs=$totalPrefs memory=$totalMems")
+
+        val sb = StringBuilder()
+        sb.append("\n\n[SỞ THÍCH & TRÍ NHỚ CHỦ NHÂN (TỐI ĐA 2 CHỦ NHÂN)]\n")
+        sb.append("1. Chủ nhân 1 ($owner1Name):\n")
+        val pref1Str = if (owner1Prefs.isNotEmpty()) owner1Prefs.joinToString("; ") { "${it.key}: ${it.value}" } else "Chưa có sở thích riêng"
+        val mem1Str = if (owner1Mems.isNotEmpty()) owner1Mems.joinToString("; ") { it.content } else "Chưa có ghi nhớ riêng"
+        sb.append("   - Sở thích: $pref1Str\n")
+        sb.append("   - Ghi nhớ: $mem1Str\n")
+
+        sb.append("2. Chủ nhân 2 ($owner2Name):\n")
+        val pref2Str = if (owner2Prefs.isNotEmpty()) owner2Prefs.joinToString("; ") { "${it.key}: ${it.value}" } else "Chưa có sở thích riêng"
+        val mem2Str = if (owner2Mems.isNotEmpty()) owner2Mems.joinToString("; ") { it.content } else "Chưa có ghi nhớ riêng"
+        sb.append("   - Sở thích: $pref2Str\n")
+        sb.append("   - Ghi nhớ: $mem2Str\n")
+
+        val askingPrefsStr = if (currentAskingOwnerId == 1) pref1Str else pref2Str
+        val askingMemsStr = if (currentAskingOwnerId == 1) mem1Str else mem2Str
+
+        sb.append("\n[NGƯỜI ĐANG HỎI]: Owner $currentAskingOwnerId ($askingOwnerName)\n")
+        sb.append("HƯỚNG DẪN TƯ VẤN & ĐỀ XUẤT:\n")
+        sb.append("- Tên/danh xưng chủ nhân đang giao tiếp: $askingOwnerName. BẮT BUỘC xưng 'tôi' và gọi tên/danh xưng '$askingOwnerName'.\n")
+        sb.append("- Sở thích đã ghi nhận của $askingOwnerName: $askingPrefsStr.\n")
+        sb.append("- Trí nhớ đã ghi nhận của $askingOwnerName: $askingMemsStr.\n")
+        sb.append("[HẾT TRÍ NHỚ CHỦ NHÂN]\n")
+
+        return sb.toString()
+    }
+
+    private suspend fun getOwnerConversationHistoryBlock(ownerId: Int): String {
+        val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 3600 * 1000L
+        val history = toolExecutor.getRecentOwnerConversation(ownerId, sevenDaysAgo)
+        if (history.isEmpty()) return ""
+
+        val sb = StringBuilder("\n\n[LỊCH SỬ TRÒ CHUYỆN 7 NGÀY GẦN NHẤT CỦA OWNER $ownerId]:\n")
+        history.takeLast(20).forEach { entry ->
+            val sender = if (entry.role == "user") "Chủ nhân" else "JARVIS"
+            sb.append("- $sender: ${entry.content}\n")
+        }
+        sb.append("[HẾT LỊCH SỬ TRÒ CHUYỆN]\n")
+        return sb.toString()
+    }
+
     private suspend fun getVocabularyPromptBlock(): String {
         val vocabList = toolExecutor.getVocabularyList().take(15)
         if (vocabList.isEmpty()) return ""
@@ -329,15 +409,24 @@ class LocalBrain(
     }
 
     var onStatusUpdate: ((String) -> Unit)? = null
+    var onSentenceChunk: ((String) -> Unit)? = null
 
     override suspend fun ask(input: UserInput): BrainReply {
         val askStartedAt = System.currentTimeMillis()
         Log.i(TAG, "ask start")
         runCatching { Log.d("BRAIN_DEBUG", "1. Bắt đầu gọi ask") }
         return try {
-            withTimeout(90_000L) {
+            val reply = withTimeout(90_000L) {
                 askInternal(input)
             }
+            if (!reply.isError && reply.text.isNotBlank() && onSentenceChunk != null) {
+                val streamer = SentenceStreamer { sentence ->
+                    onSentenceChunk?.invoke(sentence)
+                }
+                streamer.append(reply.text)
+                streamer.flush()
+            }
+            reply
         } catch (_: TimeoutCancellationException) {
             Log.w(TAG, "ask timeout after 90000ms")
             BrainReply("Quá trình nghiên cứu mất quá nhiều thời gian, vui lòng thử lại sau.", isError = true)
@@ -424,8 +513,10 @@ class LocalBrain(
 
             val timeBlock = getCurrentTimePromptBlock()
             val memoryBlock = getMemoryPromptBlock(question)
+            val multiOwnerBlock = getMultiOwnerPromptBlock(input.ownerId)
+            val convHistoryBlock = getOwnerConversationHistoryBlock(input.ownerId ?: 1)
             val vocabBlock = getVocabularyPromptBlock()
-            val baseSystemInstruction = SYSTEM_PROMPT + timeBlock + memoryBlock + vocabBlock
+            val baseSystemInstruction = SYSTEM_PROMPT + timeBlock + memoryBlock + multiOwnerBlock + convHistoryBlock + vocabBlock
             var effectiveSystemInstruction = baseSystemInstruction
 
             val executedTools = mutableListOf<String>()
@@ -451,16 +542,19 @@ class LocalBrain(
                     throw e
                 } catch (e: LocalUnhealthyException) {
                     Log.w(TAG, "Local fallback blocked due to device health: ${e.message}")
+                    val askingOwnerId = input.ownerId ?: 1
+                    val ownerName = runCatching { toolExecutor.getOwnerTemplates().firstOrNull { it.id == askingOwnerId }?.name }.getOrNull()
+                    val addr = VoicePersona.resolveCapitalizedAddress(askingOwnerId, ownerName)
                     val text = if (input.source == "PROACTIVE" || input.channel == "background") {
                         if (question.contains("Mất kết nối") || question.contains("mạng")) {
-                            "Thưa ngài, thiết bị đã mất kết nối mạng."
+                            "$addr, thiết bị đã mất kết nối mạng."
                         } else if (question.contains("Pin") || question.contains("pin")) {
-                            "Thưa ngài, dung lượng pin đang ở mức thấp, ngài nên cắm sạc."
+                            "$addr, dung lượng pin đang ở mức thấp, ngài nên cắm sạc."
                         } else {
-                            "Thưa ngài, hệ thống vừa ghi nhận sự kiện mới."
+                            "$addr, hệ thống vừa ghi nhận sự kiện mới."
                         }
                     } else {
-                        "Thiết bị đang quá nhiệt hoặc pin yếu, tôi không thể chạy bộ não cục bộ lúc này."
+                        "$addr, tôi đang gặp gián đoạn kết nối, xin ngài vui lòng thử lại sau ít phút."
                     }
                     return@withContext BrainReply(
                         text = text,
@@ -469,22 +563,25 @@ class LocalBrain(
                     )
                 } catch (e: Exception) {
                     Log.w(TAG, "ModelRouter failed (${e.javaClass.simpleName}: ${e.message})")
+                    val askingOwnerId = input.ownerId ?: 1
+                    val ownerName = runCatching { toolExecutor.getOwnerTemplates().firstOrNull { it.id == askingOwnerId }?.name }.getOrNull()
+                    val addr = VoicePersona.resolveCapitalizedAddress(askingOwnerId, ownerName)
                     val text = if (input.source == "PROACTIVE" || input.channel == "background") {
                         if (question.contains("Mất kết nối") || question.contains("mạng")) {
-                            "Thưa ngài, thiết bị đã mất kết nối mạng."
+                            "$addr, thiết bị đã mất kết nối mạng."
                         } else if (question.contains("Pin") || question.contains("pin")) {
-                            "Thưa ngài, dung lượng pin đang ở mức thấp, ngài nên cắm sạc."
+                            "$addr, dung lượng pin đang ở mức thấp, ngài nên cắm sạc."
                         } else {
-                            "Thưa ngài, hệ thống vừa ghi nhận sự kiện mới."
+                            "$addr, hệ thống vừa ghi nhận sự kiện mới."
                         }
                     } else if (!networkMonitor.isOnline()) {
-                        "Không thể kết nối, vui lòng thử lại."
+                        "$addr, tôi đang không có kết nối mạng, xin ngài vui lòng thử lại sau."
                     } else if (e is RateLimitException && e.isDailyQuota) {
-                        "Đã đạt giới hạn sử dụng hôm nay, vui lòng thử lại sau."
+                        "$addr, đã đạt giới hạn sử dụng AI hôm nay, xin ngài vui lòng thử lại vào ngày mai."
                     } else if (e is RateLimitException) {
-                        "Hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau."
+                        "$addr, hệ thống AI đang tạm thời đạt giới hạn lượt gọi. Xin ngài vui lòng thử lại sau ít phút."
                     } else {
-                        "JARVIS đang gặp sự cố kết nối, vui lòng thử lại sau."
+                        "$addr, tôi đang gặp gián đoạn kết nối, xin ngài vui lòng thử lại sau ít phút."
                     }
                     return@withContext BrainReply(
                         text = text,
@@ -710,7 +807,7 @@ class LocalBrain(
                 if (currentResult.toolCalls.isEmpty()) {
                     val answer = currentResult.text.trim()
                     if (answer.isBlank()) return null
-                    return BrainReply("Đang sử dụng bộ não dự phòng. $answer", executedTools)
+                    return BrainReply(answer, executedTools, isLocalOnly = true)
                 }
 
                 val toolOutput = JSONArray()
@@ -1291,13 +1388,15 @@ class LocalBrain(
                 )
         )
 
-        // TODO: Remove before release.
-        declarations.put(
-            JSONObject()
-                .put("name", "test_biometric_action")
-                .put("description", "Tool test cho BiometricPrompt (không gây hại).")
-                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
-        )
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "Biometric-Gate: registering debug-only test_biometric_action declaration")
+            declarations.put(
+                JSONObject()
+                    .put("name", "test_biometric_action")
+                    .put("description", "Tool test cho BiometricPrompt (không gây hại).")
+                    .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            )
+        }
 
         declarations.put(
             JSONObject()
@@ -2342,6 +2441,226 @@ class LocalBrain(
                 )
         )
 
+        declarations.put(
+            JSONObject()
+                .put("name", "control_media")
+                .put("description", "Điều khiển phát nhạc/media (phát, tạm dừng, bài tiếp, bài trước, dừng, tăng/giảm/tắt âm lượng).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put(
+                                "action",
+                                JSONObject()
+                                    .put("type", "STRING")
+                                    .put("description", "Hành động: play, pause, next, previous, stop, volume_up, volume_down, mute.")
+                            )
+                        )
+                        .put("required", JSONArray().put("action"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "open_app")
+                .put("description", "Mở ứng dụng theo tên (ví dụ: youtube, maps, zalo, chrome) hoặc chỉ đường trên Google Maps.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("app_name", JSONObject().put("type", "STRING").put("description", "Tên ứng dụng cần mở (ví dụ: youtube, maps, zalo)."))
+                                .put("query", JSONObject().put("type", "STRING").put("description", "Địa điểm cần chỉ đường (tùy chọn, cho maps)."))
+                                .put("lat", JSONObject().put("type", "NUMBER").put("description", "Vĩ độ đích (tùy chọn, cho maps)."))
+                                .put("lng", JSONObject().put("type", "NUMBER").put("description", "Kinh độ đích (tùy chọn, cho maps)."))
+                        )
+                        .put("required", JSONArray().put("app_name"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "open_and_search")
+                .put("description", "Mở ứng dụng và tìm kiếm trực tiếp qua deep link (Google, Chrome, YouTube, Maps, Play Store, Facebook) hoặc UI automation fallback (Zalo, Messenger).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("app_name", JSONObject().put("type", "STRING").put("description", "Tên ứng dụng: google, chrome, youtube, maps, play store, facebook, zalo, messenger."))
+                                .put("query", JSONObject().put("type", "STRING").put("description", "Từ khóa cần tìm kiếm."))
+                        )
+                        .put("required", JSONArray().put("app_name").put("query"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "run_automation")
+                .put("description", "Thực hiện chuỗi thao tác cảm ứng tự động trên màn hình (mở app, nhấp nút, gõ chữ, đăng bài, nhắn tin, cuộn) qua Shizuku hoặc AccessibilityService.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("command", JSONObject().put("type", "STRING").put("description", "Lệnh tự động hóa bằng tiếng Việt (ví dụ: 'Mở Facebook đăng bài hello', 'Mở Cài đặt')."))
+                        )
+                        .put("required", JSONArray().put("command"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "send_email")
+                .put("description", "Mở ứng dụng email (Gmail/compose) với người nhận, tiêu đề và nội dung soạn sẵn (cần xác nhận).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("to", JSONObject().put("type", "STRING").put("description", "Địa chỉ email người nhận."))
+                                .put("subject", JSONObject().put("type", "STRING").put("description", "Tiêu đề email."))
+                                .put("body", JSONObject().put("type", "STRING").put("description", "Nội dung email."))
+                        )
+                        .put("required", JSONArray().put("to").put("subject"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "toggle_setting")
+                .put("description", "Điều chỉnh cài đặt hệ thống (wifi, bluetooth/bt, flashlight, dnd, brightness, volume).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("setting", JSONObject().put("type", "STRING").put("description", "Tên cài đặt: wifi, bt, flashlight, dnd, brightness, volume."))
+                                .put("value", JSONObject().put("type", "STRING").put("description", "Giá trị tùy chọn: on, off, hoặc số (0-100 cho brightness/volume)."))
+                        )
+                        .put("required", JSONArray().put("setting"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "set_timer")
+                .put("description", "Đặt bộ đếm ngược thời gian ngắn (khác với nhắc việc). Hỗ trợ số giây hoặc chuỗi như '5 phút', '1 giờ 30 phút'.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("duration_seconds", JSONObject().put("type", "INTEGER").put("description", "Thời lượng đếm ngược tính bằng giây."))
+                                .put("duration_str", JSONObject().put("type", "STRING").put("description", "Chuỗi thời lượng (ví dụ: '5 phút', '1 giờ 30 phút', '45 giây')."))
+                                .put("label", JSONObject().put("type", "STRING").put("description", "Nhãn hẹn giờ tùy chọn."))
+                        )
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "delete_note")
+                .put("description", "Xóa ghi chú theo note_id hoặc tìm theo tiêu đề (cần xác nhận).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("note_id", JSONObject().put("type", "INTEGER").put("description", "ID ghi chú cần xóa."))
+                                .put("title", JSONObject().put("type", "STRING").put("description", "Từ khóa tiêu đề ghi chú cần xóa."))
+                        )
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "update_note")
+                .put("description", "Cập nhật tiêu đề hoặc nội dung ghi chú theo note_id.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("note_id", JSONObject().put("type", "INTEGER").put("description", "ID ghi chú cần cập nhật."))
+                                .put("new_title", JSONObject().put("type", "STRING").put("description", "Tiêu đề mới."))
+                                .put("new_content", JSONObject().put("type", "STRING").put("description", "Nội dung mới."))
+                        )
+                        .put("required", JSONArray().put("note_id"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "update_event")
+                .put("description", "Cập nhật sự kiện trên lịch (tiêu đề, thời gian bắt đầu, địa điểm) theo event_id (cần xác nhận).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("event_id", JSONObject().put("type", "INTEGER").put("description", "ID sự kiện lịch cần cập nhật."))
+                                .put("new_title", JSONObject().put("type", "STRING").put("description", "Tiêu đề mới."))
+                                .put("new_time", JSONObject().put("type", "STRING").put("description", "Thời gian bắt đầu mới (ISO-8601 hoặc epoch millis)."))
+                                .put("new_location", JSONObject().put("type", "STRING").put("description", "Địa điểm mới."))
+                        )
+                        .put("required", JSONArray().put("event_id"))
+                )
+        )
+
         return declarations
+    }
+}
+
+class SentenceStreamer(private val onSentence: (String) -> Unit) {
+    private val buffer = StringBuilder()
+
+    fun append(text: String) {
+        buffer.append(text)
+        process()
+    }
+
+    fun flush() {
+        val remaining = buffer.toString().trim()
+        if (remaining.isNotEmpty()) {
+            onSentence(remaining)
+            buffer.clear()
+        }
+    }
+
+    private fun process() {
+        val str = buffer.toString()
+        val regex = Regex("(?<=[.!?\\n])")
+        val parts = str.split(regex)
+        if (parts.size > 1) {
+            for (i in 0 until parts.size - 1) {
+                val sentence = parts[i].trim()
+                if (sentence.isNotEmpty()) {
+                    onSentence(sentence)
+                }
+            }
+            buffer.clear()
+            buffer.append(parts.last())
+        }
     }
 }

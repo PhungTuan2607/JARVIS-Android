@@ -3,7 +3,12 @@ package com.jarvis.mobile.voice.verifier
 import android.content.Context
 import android.util.Log
 import com.jarvis.mobile.data.local.SpeakersDatabase
+import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.security.SpeakerCipher
+import com.jarvis.mobile.voice.audio.AudioUtils
+import com.jarvis.mobile.voice.speaker.embedding.EcapaOnnxEmbedding
+import com.jarvis.mobile.voice.speaker.embedding.MfccEmbedding
+import com.jarvis.mobile.voice.speaker.embedding.SpeakerEmbedding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -11,189 +16,66 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.cos
-import kotlin.math.ln
-import kotlin.math.PI
-import kotlin.math.sin
+import java.util.Locale
+import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
  * Neural Speaker Embedding Verifier Implementation.
- * Extracts feature embeddings, calculates Cosine Similarity, and verifies against owner in speakers.db.
- * Supports continuous Session Speaker Locking (Section 3.3 of JARVIS_PROJECT.md).
+ * Extracts feature embeddings via SpeakerEmbedding (ECAPA ONNX or MFCC fallback),
+ * calculates Cosine Similarity, and verifies against owner templates in speakers.db.
  */
 class ONNXSpeakerVerifier(
     private val context: Context? = null,
     private val speakersDb: SpeakersDatabase? = null,
     private val cipher: SpeakerCipher = SpeakerCipher(),
-    private val ownerThresholdScore: Float = 0.75f,
-    private val verificationTimeoutMs: Long = 1800L
+    private val ownerThresholdScore: Float = DEFAULT_OWNER_THRESHOLD,
+    private val verificationTimeoutMs: Long = 1800L,
+    private val noiseFloorProvider: (() -> Double)? = null
 ) : SpeakerVerifier {
 
     companion object {
         private const val TAG = "ONNXSpeakerVerifier"
-        private const val EMBEDDING_TAG = "SpeakerEmbedding"
+        const val DEFAULT_OWNER_THRESHOLD = 0.85f
+        const val MIN_ADAPTIVE_THRESHOLD = 0.70f
+        const val MAX_ADAPTIVE_THRESHOLD = 0.95f
+        const val HIGH_NOISE_FLOOR_RMS = 400.0
+        const val LOW_NOISE_FLOOR_RMS = 120.0
+        const val NOISE_THRESHOLD_DELTA = 0.05f
         private const val MIN_PCM_BYTES_FOR_VERIFY = 32000 // 1 second at 16kHz 16-bit mono PCM
-        private const val SAMPLE_RATE_HZ = 16000
-        private const val FRAME_LENGTH = SAMPLE_RATE_HZ * 25 / 1000
-        private const val HOP_LENGTH = SAMPLE_RATE_HZ * 10 / 1000
-        private const val FFT_SIZE = 512
-        private const val MEL_FILTER_COUNT = 26
-        private const val MFCC_COUNT = 13
-        private const val EMBEDDING_DIMENSION = MFCC_COUNT * 2
-        private const val LOG_EPSILON = 1e-10
 
-        private val DFT_COS = Array(FFT_SIZE / 2 + 1) { bin ->
-            DoubleArray(FRAME_LENGTH) { sample ->
-                cos(2.0 * PI * bin * sample / FFT_SIZE)
+        private fun createEmbeddingEngine(context: Context?): SpeakerEmbedding {
+            if (context != null) {
+                try {
+                    val hasEcapa = runCatching {
+                        context.assets.list("")?.contains("ecapa.onnx") == true
+                    }.getOrDefault(false)
+                    if (hasEcapa) {
+                        Log.i(TAG, "Initializing ECAPA ONNX Speaker Embedding backend")
+                        return EcapaOnnxEmbedding(context)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "ECAPA ONNX initialization failed, falling back to MFCC: ${e.message}")
+                }
             }
-        }
-        private val DFT_SIN = Array(FFT_SIZE / 2 + 1) { bin ->
-            DoubleArray(FRAME_LENGTH) { sample ->
-                sin(2.0 * PI * bin * sample / FFT_SIZE)
-            }
+            Log.i(TAG, "Using MFCC Speaker Embedding fallback backend")
+            return MfccEmbedding()
         }
     }
+
+    private val embeddingEngine: SpeakerEmbedding = createEmbeddingEngine(context)
+    val backendName: String = if (embeddingEngine is EcapaOnnxEmbedding) "ECAPA" else "MFCC"
 
     override suspend fun extractEmbedding(pcmChunks: List<ByteArray>): FloatArray = withContext(Dispatchers.Default) {
-        val zeroEmbedding = FloatArray(EMBEDDING_DIMENSION)
         try {
-            val totalBytes = pcmChunks.sumOf { it.size }
-            if (pcmChunks.isEmpty() || totalBytes < FRAME_LENGTH * 2) {
-                Log.w(EMBEDDING_TAG, "Audio too short for MFCC (bytes=$totalBytes, minimum=${FRAME_LENGTH * 2})")
-                return@withContext zeroEmbedding
-            }
-
-            val sampleCount = pcmChunks.sumOf { it.size / 2 }
-            val samples = ShortArray(sampleCount)
-            var sampleIndex = 0
-            pcmChunks.forEach { chunk ->
-                var byteIndex = 0
-                while (byteIndex + 1 < chunk.size) {
-                    val sample = (chunk[byteIndex].toInt() and 0xFF) or
-                        (chunk[byteIndex + 1].toInt() shl 8)
-                    samples[sampleIndex++] = sample.toShort()
-                    byteIndex += 2
-                }
-            }
-
-            val frameCount = if (sampleCount < FRAME_LENGTH) 0
-            else 1 + (sampleCount - FRAME_LENGTH) / HOP_LENGTH
-            if (frameCount == 0) {
-                Log.w(EMBEDDING_TAG, "No MFCC frames after PCM concatenation (samples=$sampleCount)")
-                return@withContext zeroEmbedding
-            }
-
-            val melFilters = createMelFilterbank()
-            val mfccFrames = ArrayList<DoubleArray>(frameCount)
-            val windowedFrame = DoubleArray(FRAME_LENGTH)
-            val magnitudes = DoubleArray(FFT_SIZE / 2 + 1)
-            val melEnergies = DoubleArray(MEL_FILTER_COUNT)
-
-            for (frameIndex in 0 until frameCount) {
-                val frameStart = frameIndex * HOP_LENGTH
-                for (i in 0 until FRAME_LENGTH) {
-                    val hamming = 0.54 - 0.46 * cos(2.0 * PI * i / (FRAME_LENGTH - 1))
-                    windowedFrame[i] = (samples[frameStart + i].toDouble() / 32768.0) * hamming
-                }
-
-                for (binIndex in magnitudes.indices) {
-                    val bin = binIndex.coerceIn(0, FFT_SIZE / 2)
-                    var real = 0.0
-                    var imaginary = 0.0
-                    for (i in 0 until FRAME_LENGTH) {
-                        real += windowedFrame[i] * DFT_COS[bin][i]
-                        imaginary -= windowedFrame[i] * DFT_SIN[bin][i]
-                    }
-                    magnitudes[bin] = sqrt(real * real + imaginary * imaginary)
-                }
-
-                for (filter in 0 until MEL_FILTER_COUNT) {
-                    var energy = 0.0
-                    for (binIndex in magnitudes.indices) {
-                        val bin = binIndex.coerceIn(0, FFT_SIZE / 2)
-                        energy += magnitudes[bin] * melFilters[filter][bin]
-                    }
-                    melEnergies[filter] = ln(energy + LOG_EPSILON)
-                }
-
-                val mfcc = DoubleArray(MFCC_COUNT)
-                for (coefficient in 0 until MFCC_COUNT) {
-                    var value = 0.0
-                    for (filter in 0 until MEL_FILTER_COUNT) {
-                        value += melEnergies[filter] *
-                            cos(PI * coefficient * (filter + 0.5) / MEL_FILTER_COUNT)
-                    }
-                    mfcc[coefficient] = value
-                }
-                mfccFrames += mfcc
-            }
-
-            val embedding = FloatArray(EMBEDDING_DIMENSION)
-            for (coefficient in 0 until MFCC_COUNT) {
-                var mean = 0.0
-                for (frame in mfccFrames) mean += frame[coefficient]
-                mean /= frameCount
-
-                var variance = 0.0
-                for (frame in mfccFrames) {
-                    val difference = frame[coefficient] - mean
-                    variance += difference * difference
-                }
-                val standardDeviation = sqrt(variance / frameCount)
-                embedding[coefficient] = mean.toFloat()
-                embedding[MFCC_COUNT + coefficient] = standardDeviation.toFloat()
-            }
-
-            val normBefore = l2Norm(embedding)
-            normalizeL2(embedding)
-            val normAfter = l2Norm(embedding)
-            if (normAfter == 0.0) {
-                Log.w(EMBEDDING_TAG, "Embedding norm is zero (dimension=${embedding.size}, frames=$frameCount)")
-                return@withContext zeroEmbedding
-            }
-            Log.i(
-                EMBEDDING_TAG,
-                "dimension=${embedding.size} frames=$frameCount normBefore=$normBefore normAfter=$normAfter"
-            )
-            embedding
-        } catch (cancelled: CancellationException) {
-            throw cancelled
+            embeddingEngine.extract(pcmChunks)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(EMBEDDING_TAG, "MFCC embedding extraction failed; returning zero vector", e)
-            zeroEmbedding
+            Log.e(TAG, "Embedding extraction failed; returning zero vector", e)
+            FloatArray(0)
         }
     }
-
-    private fun createMelFilterbank(): Array<DoubleArray> {
-        val minMel = hzToMel(0.0)
-        val maxMel = hzToMel(SAMPLE_RATE_HZ / 2.0)
-        val melPoints = DoubleArray(MEL_FILTER_COUNT + 2) { index ->
-            melToHz(minMel + (maxMel - minMel) * index / (MEL_FILTER_COUNT + 1))
-        }
-        val filters = Array(MEL_FILTER_COUNT) { DoubleArray(FFT_SIZE / 2 + 1) }
-
-        for (filter in 0 until MEL_FILTER_COUNT) {
-            val left = melPoints[filter]
-            val center = melPoints[filter + 1]
-            val right = melPoints[filter + 2]
-            for (bin in filters[filter].indices) {
-                val clampedBin = bin.coerceIn(0, FFT_SIZE / 2)
-                val frequency = clampedBin * SAMPLE_RATE_HZ.toDouble() / FFT_SIZE
-                val weight = when {
-                    frequency < left || frequency > right -> 0.0
-                    frequency <= center -> (frequency - left) / (center - left)
-                    else -> (right - frequency) / (right - center)
-                }
-                filters[filter][clampedBin] = weight.coerceAtLeast(0.0)
-            }
-        }
-        return filters
-    }
-
-    private fun hzToMel(hz: Double): Double = 2595.0 * ln(1.0 + hz / 700.0)
-
-    private fun melToHz(mel: Double): Double = 700.0 * (kotlin.math.exp(mel / 2595.0) - 1.0)
 
     suspend fun verifySessionChunk(
         pcmChunks: List<ByteArray>,
@@ -204,19 +86,73 @@ class ONNXSpeakerVerifier(
         calculateCosineSimilarity(currentEmbedding, ownerEmbedding)
     }
 
+    fun computeAdaptiveThreshold(noiseFloorRms: Double, baseThreshold: Float = ownerThresholdScore): Float {
+        val adjusted = when {
+            noiseFloorRms >= HIGH_NOISE_FLOOR_RMS -> baseThreshold + NOISE_THRESHOLD_DELTA
+            noiseFloorRms <= LOW_NOISE_FLOOR_RMS -> baseThreshold - NOISE_THRESHOLD_DELTA
+            else -> baseThreshold
+        }
+        return adjusted.coerceIn(MIN_ADAPTIVE_THRESHOLD, MAX_ADAPTIVE_THRESHOLD)
+    }
+
     override suspend fun verifySpeaker(
         pcmChunks: List<ByteArray>,
         eosTimestampMs: Long
     ): VerificationResult = withContext(Dispatchers.IO) {
         val totalBytes = pcmChunks.sumOf { it.size }
+        val noiseFloorRms = noiseFloorProvider?.invoke() ?: 0.0
+        val defaultAdaptiveThreshold = computeAdaptiveThreshold(noiseFloorRms, ownerThresholdScore)
 
         // 1. Audio too short check (< 1s)
         if (totalBytes < MIN_PCM_BYTES_FOR_VERIFY) {
             Log.w(TAG, "Audio too short ($totalBytes bytes < $MIN_PCM_BYTES_FOR_VERIFY). Rejecting verification.")
             return@withContext VerificationResult(
-                isOwner = false,
-                similarityScore = 0f,
+                ownerId = null,
+                name = null,
+                score = 0f,
+                matchedTemplateId = null,
+                appliedThreshold = defaultAdaptiveThreshold,
+                noiseFloorRms = noiseFloorRms,
+                decision = VerificationDecision.PUBLIC_ONLY,
                 isTooShort = true
+            )
+        }
+
+        // 1b. Strict Speech & Wind Gate Check (Voiced/SNR/Speech energy/Wind)
+        val safeNoiseFloor = noiseFloorRms.coerceAtLeast(30.0)
+        val lenMs = (totalBytes * 1000L) / 32000L
+        val speechCheck = AudioUtils.hasSpeechEnergy(
+            chunks = pcmChunks,
+            noiseFloorRms = safeNoiseFloor,
+            minRmsThreshold = 250.0,
+            minSpeechFrames = 3
+        )
+        val hasWindNoise = pcmChunks.any { AudioUtils.isWindOrBlowingNoise(it) }
+        val snrDb = 20.0 * log10(maxOf(speechCheck.maxRms, 1.0) / maxOf(safeNoiseFloor, 1.0))
+
+        val rejectReason = when {
+            hasWindNoise -> "reason=wind"
+            !speechCheck.hasSpeech -> "reason=rms (maxRms=${speechCheck.maxRms} < 250)"
+            speechCheck.voicedRatio < 0.25 -> "reason=voiced (voicedRatio=${speechCheck.voicedRatio} < 0.25)"
+            snrDb < 2.0 -> "reason=snr (snr=${snrDb}dB < 2.0)"
+            else -> null
+        }
+
+        if (rejectReason != null) {
+            Log.w(
+                TAG,
+                "Speech/Wind Gate REJECT $rejectReason (lenMs=${lenMs}ms, maxRms=${speechCheck.maxRms}, noiseFloor=$safeNoiseFloor, snr=${String.format(
+                    Locale.US, "%.1f", snrDb)}dB, voicedRatio=${String.format(Locale.US, "%.2f", speechCheck.voicedRatio)}, avgZcr=${String.format(
+                    Locale.US, "%.2f", speechCheck.avgZcr)}). Decision=PUBLIC_ONLY (no cosine computed)."
+            )
+            return@withContext VerificationResult(
+                ownerId = null,
+                name = null,
+                score = 0f,
+                matchedTemplateId = null,
+                appliedThreshold = defaultAdaptiveThreshold,
+                noiseFloorRms = safeNoiseFloor,
+                decision = VerificationDecision.PUBLIC_ONLY
             )
         }
 
@@ -227,57 +163,124 @@ class ONNXSpeakerVerifier(
         val result = withTimeoutOrNull(remainingTimeoutMs) {
             val currentEmbedding = extractEmbedding(pcmChunks)
 
-            var ownerEntity = speakersDb?.speakerDao()?.getOwnerSpeaker()
-            if (ownerEntity == null) {
-                delay(200)
-                ownerEntity = speakersDb?.speakerDao()?.getOwnerSpeaker()
+            var templates = try {
+                speakersDb?.ownerTemplateDao()?.getAllTemplates().orEmpty()
+            } catch (_: Exception) {
+                emptyList()
             }
 
-            Log.d(
-                TAG,
-                "verifySpeaker: owner=${ownerEntity?.name}, dbReady=${speakersDb != null}"
-            )
+            if (templates.isEmpty()) {
+                delay(200)
+                templates = try {
+                    speakersDb?.ownerTemplateDao()?.getAllTemplates().orEmpty()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
 
-            if (ownerEntity == null) {
+            // Fallback / Auto-migrate legacy owner from speakerDao if owner_templates is empty
+            if (templates.isEmpty() && speakersDb != null) {
+                try {
+                    val legacySpeaker = speakersDb.speakerDao().getOwnerSpeaker()
+                    if (legacySpeaker != null) {
+                        val migrated = OwnerTemplateEntity(
+                            id = 1,
+                            name = legacySpeaker.name,
+                            embedding = legacySpeaker.embeddingBlob,
+                            createdAt = legacySpeaker.createdAt
+                        )
+                        speakersDb.ownerTemplateDao().insertTemplate(migrated)
+                        templates = listOf(migrated)
+                        Log.i(TAG, "Auto-migrated legacy single owner speaker to owner_templates (id=1)")
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error auto-migrating legacy speaker: ${e.message}", e)
+                }
+            }
+
+            if (templates.isEmpty()) {
                 Log.w(
                     TAG,
-                    "No registered Owner speaker found after retry. Rejecting owner verification until enrollment completes."
+                    "VERIFY backend=$backendName score=0.0 threshold=$defaultAdaptiveThreshold base=$ownerThresholdScore noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY (No registered owner templates)"
                 )
                 return@withTimeoutOrNull VerificationResult(
-                    isOwner = false,
-                    similarityScore = 0.0f,
-                    speakerName = "Người lạ (Chưa đăng ký)"
+                    ownerId = null,
+                    name = null,
+                    score = 0.0f,
+                    matchedTemplateId = null,
+                    appliedThreshold = defaultAdaptiveThreshold,
+                    noiseFloorRms = noiseFloorRms,
+                    decision = VerificationDecision.PUBLIC_ONLY
                 )
             }
 
-            try {
-                val decryptedBytes = cipher.decrypt(ownerEntity.embeddingBlob)
-                val ownerEmbedding = bytesToFloatArray(decryptedBytes)
+            var bestScore = 0f
+            var bestTemplate: OwnerTemplateEntity? = null
 
-                val similarity = calculateCosineSimilarity(currentEmbedding, ownerEmbedding)
-                Log.d(TAG, "Speaker Verification similarity score: $similarity (threshold: $ownerThresholdScore)")
+            for (template in templates) {
+                try {
+                    val decryptedBytes = cipher.decrypt(template.embedding)
+                    val templateEmbedding = bytesToFloatArray(decryptedBytes)
 
-                val isMatch = similarity >= ownerThresholdScore
-                VerificationResult(
-                    isOwner = isMatch,
-                    similarityScore = similarity,
-                    speakerName = if (isMatch) ownerEntity.name else "Người lạ"
+                    if (template.backend != backendName || template.dimension != currentEmbedding.size || templateEmbedding.size != currentEmbedding.size) {
+                        Log.w(TAG, "Skipping invalid template id=${template.id}: backend/dimension mismatch (template: ${template.backend}/${template.dimension}, current: $backendName/${currentEmbedding.size})")
+                        continue
+                    }
+
+                    val similarity = calculateCosineSimilarity(currentEmbedding, templateEmbedding)
+                    if (similarity > bestScore) {
+                        bestScore = similarity
+                        bestTemplate = template
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error decrypting/verifying template id=${template.id}: ${e.message}", e)
+                }
+            }
+
+            val baseThreshold = bestTemplate?.thresholdOverride ?: ownerThresholdScore
+            val effectiveThreshold = computeAdaptiveThreshold(noiseFloorRms, baseThreshold)
+            val isMatch = bestScore >= effectiveThreshold && bestTemplate != null
+
+            if (isMatch && bestTemplate != null) {
+                Log.i(
+                    TAG,
+                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=OWNER owner=${bestTemplate.name} (id=${bestTemplate.id})"
                 )
-            } catch (e: Exception) {
-                Log.e(TAG, "Error decrypting/verifying speaker embedding: ${e.message}", e)
                 VerificationResult(
-                    isOwner = false,
-                    similarityScore = 0f,
-                    speakerName = "Người lạ"
+                    ownerId = bestTemplate.id,
+                    name = bestTemplate.name,
+                    score = bestScore,
+                    matchedTemplateId = bestTemplate.id,
+                    appliedThreshold = effectiveThreshold,
+                    noiseFloorRms = noiseFloorRms,
+                    decision = VerificationDecision.OWNER
+                )
+            } else {
+                Log.i(
+                    TAG,
+                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY"
+                )
+                VerificationResult(
+                    ownerId = null,
+                    name = null,
+                    score = bestScore,
+                    matchedTemplateId = null,
+                    appliedThreshold = effectiveThreshold,
+                    noiseFloorRms = noiseFloorRms,
+                    decision = VerificationDecision.PUBLIC_ONLY
                 )
             }
         }
 
         result ?: VerificationResult(
-            isOwner = false,
-            similarityScore = 0f,
-            isTimedOut = true,
-            speakerName = "Người lạ (Timeout)"
+            ownerId = null,
+            name = null,
+            score = 0f,
+            matchedTemplateId = null,
+            appliedThreshold = defaultAdaptiveThreshold,
+            noiseFloorRms = noiseFloorRms,
+            decision = VerificationDecision.PUBLIC_ONLY,
+            isTimedOut = true
         )
     }
 
@@ -296,26 +299,6 @@ class ONNXSpeakerVerifier(
 
         val denominator = (sqrt(normA) * sqrt(normB))
         return if (denominator > 0f) (dotProduct / denominator) else 0f
-    }
-
-    private fun normalizeL2(vector: FloatArray): FloatArray {
-        var sumSq = 0f
-        for (v in vector) {
-            sumSq += v * v
-        }
-        val norm = sqrt(sumSq)
-        if (norm > 0f) {
-            for (i in vector.indices) {
-                vector[i] /= norm
-            }
-        }
-        return vector
-    }
-
-    private fun l2Norm(vector: FloatArray): Double {
-        var sumSq = 0.0
-        for (value in vector) sumSq += value.toDouble() * value
-        return sqrt(sumSq)
     }
 
     private fun bytesToFloatArray(bytes: ByteArray): FloatArray {

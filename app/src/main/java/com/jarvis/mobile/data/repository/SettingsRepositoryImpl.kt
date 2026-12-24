@@ -6,6 +6,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.jarvis.mobile.work.CleanupWorker
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -13,6 +14,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.jarvis.mobile.domain.model.SttEngineType
 import com.jarvis.mobile.domain.model.VoiceSettings
 import com.jarvis.mobile.domain.model.WakeSettings
 import com.jarvis.mobile.domain.repository.SettingsRepository
@@ -20,7 +22,20 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "jarvis_settings")
+private const val LEGACY_DEBUG_PREFS = "jarvis_debug_prefs"
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "jarvis_settings",
+    produceMigrations = { context ->
+        listOf(
+            SharedPreferencesMigration(
+                context = context,
+                sharedPreferencesName = LEGACY_DEBUG_PREFS,
+                keysToMigrate = setOf("wake_enabled", "is_user_muted", "clap_enabled", "kws_threshold")
+            )
+        )
+    }
+)
 
 class SettingsRepositoryImpl(private val context: Context) : SettingsRepository {
 
@@ -32,6 +47,15 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val WAKE_SENSITIVITY = floatPreferencesKey("wake_sensitivity")
         private val WAKE_CLAP = booleanPreferencesKey("wake_clap")
         private val WAKE_HEADSET = booleanPreferencesKey("wake_headset")
+        private val ALWAYS_ON_BACKGROUND = booleanPreferencesKey("always_on_background")
+        private val IS_USER_MUTED = booleanPreferencesKey("is_user_muted")
+        private val GUEST_MODE_ENABLED = booleanPreferencesKey("guest_mode_enabled")
+        private val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
+        private val SOUND_FEEDBACK_ENABLED = booleanPreferencesKey("sound_feedback_enabled")
+        private val APP_LANGUAGE = stringPreferencesKey("app_language")
+        private val STT_ENGINE = stringPreferencesKey("stt_engine")
+        private val KWS_THRESHOLD = floatPreferencesKey("kws_threshold")
+        private val CLAP_ENABLED = booleanPreferencesKey("clap_enabled")
 
         private val VOICE_SPEAK = booleanPreferencesKey("voice_speak")
         private val VOICE_VOLUME = floatPreferencesKey("voice_volume")
@@ -44,34 +68,175 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val QUIET_HOURS_END = intPreferencesKey("quiet_hours_end")
         private val CALENDAR_TRIGGERS_ENABLED = booleanPreferencesKey("calendar_triggers_enabled")
         private val HEALTH_CONNECT_ENABLED = booleanPreferencesKey("health_connect_enabled")
+        private val AUTOMATION_CONFIRMATION_ENABLED = booleanPreferencesKey("automation_confirmation_enabled")
+        private val AUTOMATION_MAX_STEPS = intPreferencesKey("automation_max_steps")
 
         private val DEFAULT_ALLOWED_APPS = setOf(
             "com.zing.zalo",
             "com.facebook.orca",
+            "com.facebook.katana",
             "org.telegram.messenger",
             "com.whatsapp",
             "com.vcb",
             "com.vietcombank",
             "com.mbmobile",
+            "com.mb.mobile",
             "com.techcombank",
+            "vn.com.techcombank",
+            "com.agribank.mobilebanking",
+            "com.msb.psb",
+            "com.vnpay",
+            "com.momo",
+            "com.zalopay",
             "com.google.android.apps.messaging",
             "com.android.mms",
+            "com.samsung.android.messaging",
             "com.google.android.calendar",
-            "com.android.calendar"
+            "com.android.calendar",
+            "com.google.android.gm",
+            "com.android.shell"
         )
     }
 
     override val wakeSettingsFlow: Flow<WakeSettings> = context.dataStore.data.map { prefs ->
         WakeSettings(
-            enabled = prefs[WAKE_ENABLED] ?: true,
-            background = prefs[WAKE_BACKGROUND] ?: true,
+            enabled = prefs[WAKE_ENABLED] ?: false,
+            background = prefs[WAKE_BACKGROUND] ?: false,
             ownerOnly = prefs[WAKE_OWNER_ONLY] ?: true,
             liveMode = prefs[WAKE_LIVE_MODE] ?: false,
             sensitivity = prefs[WAKE_SENSITIVITY] ?: 0.55f,
-            clap = prefs[WAKE_CLAP] ?: true,
-            headsetButton = prefs[WAKE_HEADSET] ?: false
+            clap = prefs[WAKE_CLAP] ?: (prefs[CLAP_ENABLED] ?: true),
+            headsetButton = prefs[WAKE_HEADSET] ?: false,
+            alwaysOnBackground = prefs[ALWAYS_ON_BACKGROUND] ?: false,
+            guestModeEnabled = prefs[GUEST_MODE_ENABLED] ?: false
         )
     }
+
+    override val isUserMutedFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[IS_USER_MUTED] ?: false
+    }
+
+    override val automationConfirmationEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[AUTOMATION_CONFIRMATION_ENABLED] ?: true
+    }
+
+    override suspend fun isAutomationConfirmationEnabled(): Boolean = automationConfirmationEnabledFlow.first()
+
+    override suspend fun saveAutomationConfirmationEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[AUTOMATION_CONFIRMATION_ENABLED] = enabled }
+    }
+
+    override val automationMaxStepsFlow: Flow<Int> = context.dataStore.data.map { prefs ->
+        prefs[AUTOMATION_MAX_STEPS] ?: 20
+    }
+
+    override suspend fun getAutomationMaxSteps(): Int = automationMaxStepsFlow.first()
+
+    override suspend fun saveAutomationMaxSteps(maxSteps: Int) {
+        val clamped = maxSteps.coerceIn(5, 30)
+        context.dataStore.edit { prefs -> prefs[AUTOMATION_MAX_STEPS] = clamped }
+    }
+
+    override val alwaysOnBackgroundFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[ALWAYS_ON_BACKGROUND] ?: false
+    }
+
+    override val hapticFeedbackEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[HAPTIC_FEEDBACK_ENABLED] ?: true
+    }
+
+    override val soundFeedbackEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[SOUND_FEEDBACK_ENABLED] ?: false
+    }
+
+    override val guestModeEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[GUEST_MODE_ENABLED] ?: false
+    }
+
+    override val languageFlow: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[APP_LANGUAGE] ?: "vi"
+    }
+
+    override val sttEngineFlow: Flow<SttEngineType> = context.dataStore.data.map { prefs ->
+        val raw = prefs[STT_ENGINE]
+        if (raw != null) {
+            runCatching { SttEngineType.valueOf(raw) }.getOrDefault(SttEngineType.AUTO)
+        } else {
+            SttEngineType.AUTO
+        }
+    }
+
+    override suspend fun getSttEngine(): SttEngineType = sttEngineFlow.first()
+
+    override suspend fun saveSttEngine(engine: SttEngineType) {
+        context.dataStore.edit { prefs ->
+            prefs[STT_ENGINE] = engine.name
+        }
+    }
+
+    override suspend fun getLanguage(): String = languageFlow.first()
+
+    override suspend fun saveLanguage(lang: String) {
+        context.dataStore.edit { prefs ->
+            prefs[APP_LANGUAGE] = lang
+        }
+    }
+
+    override suspend fun isHapticFeedbackEnabled(): Boolean = hapticFeedbackEnabledFlow.first()
+
+    override suspend fun saveHapticFeedbackEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[HAPTIC_FEEDBACK_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun isSoundFeedbackEnabled(): Boolean = soundFeedbackEnabledFlow.first()
+
+    override suspend fun saveSoundFeedbackEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[SOUND_FEEDBACK_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun isGuestModeEnabled(): Boolean = guestModeEnabledFlow.first()
+
+    override suspend fun saveGuestModeEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[GUEST_MODE_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun isWakeEnabled(): Boolean = wakeSettingsFlow.first().enabled
+
+    override suspend fun saveWakeEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[WAKE_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun isUserMuted(): Boolean = isUserMutedFlow.first()
+
+    override suspend fun saveUserMuted(muted: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[IS_USER_MUTED] = muted
+        }
+    }
+
+    override suspend fun isAlwaysOnBackground(): Boolean = alwaysOnBackgroundFlow.first()
+
+    override suspend fun saveAlwaysOnBackground(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[ALWAYS_ON_BACKGROUND] = enabled
+        }
+    }
+
+    suspend fun getKwsThreshold(defaultValue: Float = 0.3f): Float =
+        context.dataStore.data.first()[KWS_THRESHOLD] ?: defaultValue
+
+    suspend fun isClapEnabled(defaultValue: Boolean = true): Boolean =
+        context.dataStore.data.first()[CLAP_ENABLED]
+            ?: context.dataStore.data.first()[WAKE_CLAP]
+            ?: defaultValue
 
     override val voiceSettingsFlow: Flow<VoiceSettings> = context.dataStore.data.map { prefs ->
         VoiceSettings(
@@ -101,7 +266,10 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
             prefs[WAKE_LIVE_MODE] = settings.liveMode
             prefs[WAKE_SENSITIVITY] = settings.sensitivity
             prefs[WAKE_CLAP] = settings.clap
+            prefs[CLAP_ENABLED] = settings.clap
             prefs[WAKE_HEADSET] = settings.headsetButton
+            prefs[ALWAYS_ON_BACKGROUND] = settings.alwaysOnBackground
+            prefs[GUEST_MODE_ENABLED] = settings.guestModeEnabled
         }
     }
 

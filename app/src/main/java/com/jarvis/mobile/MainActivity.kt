@@ -37,6 +37,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.fragment.app.FragmentActivity
 import com.jarvis.mobile.presentation.HomeViewModel
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
 import com.jarvis.mobile.reminder.ReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -70,8 +71,19 @@ class MainActivity : FragmentActivity() {
             Log.i("MainActivity", "RECORD_AUDIO not granted yet. Skip starting JarvisService.")
             return
         }
-        val intent = Intent(this, JarvisService::class.java).apply { action = JarvisService.ACTION_START }
-        ContextCompat.startForegroundService(this, intent)
+        lifecycleScope.launch(Dispatchers.IO) {
+            val settingsRepo = SettingsRepositoryImpl(applicationContext)
+            val wakeEnabled = settingsRepo.isWakeEnabled()
+            val userMuted = settingsRepo.isUserMuted()
+            if (!wakeEnabled || userMuted) {
+                Log.i("MainActivity", "Skip starting JarvisService (wakeEnabled=$wakeEnabled, userMuted=$userMuted)")
+                return@launch
+            }
+            withContext(Dispatchers.Main) {
+                val intent = Intent(this@MainActivity, JarvisService::class.java).apply { action = JarvisService.ACTION_START }
+                ContextCompat.startForegroundService(this@MainActivity, intent)
+            }
+        }
     }
 
     private val permissionLauncher = registerForActivityResult(
