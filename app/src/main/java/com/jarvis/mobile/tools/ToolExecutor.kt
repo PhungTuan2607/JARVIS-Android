@@ -1014,6 +1014,10 @@ class ToolExecutor(
                 executeOpenApp(args, riskCode)
             }
 
+            "open_and_search", "search_in_app" -> {
+                executeOpenAndSearch(args, riskCode)
+            }
+
             "run_automation", "automate_device" -> {
                 executeRunAutomation(args, riskCode)
             }
@@ -3366,6 +3370,11 @@ class ToolExecutor(
 
         val normalized = appNameRaw.lowercase()
         return try {
+            // Compound redirect: if caller passed both app_name and query, use open_and_search deep links first
+            if (query.isNotBlank() && !hasCoords) {
+                return executeOpenAndSearch(args, riskCode)
+            }
+
             // Maps navigation branch
             if ((normalized == "maps" || normalized == "google maps" || normalized == "bản đồ") && (query.isNotBlank() || hasCoords)) {
                 val uri = if (hasCoords) {
@@ -3399,6 +3408,9 @@ class ToolExecutor(
             val knownPackages = mapOf(
                 "youtube" to "com.google.android.youtube",
                 "yt" to "com.google.android.youtube",
+                "google" to "com.google.android.googlequicksearchbox",
+                "play store" to "com.android.vending",
+                "ch play" to "com.android.vending",
                 "maps" to "com.google.android.apps.maps",
                 "google maps" to "com.google.android.apps.maps",
                 "bản đồ" to "com.google.android.apps.maps",
@@ -3575,6 +3587,123 @@ class ToolExecutor(
             logAction("open_app", appNameRaw, riskCode, "ERROR", err.data.toString())
             err
         }
+    }
+
+    private suspend fun executeOpenAndSearch(args: JSONObject, riskCode: Int): ToolResult {
+        val ctx = context
+        if (ctx == null) {
+            val err = errorResult("Context không khả dụng để mở và tìm kiếm.")
+            logAction("open_and_search", args.toString(), riskCode, "ERROR", err.data.toString())
+            return err
+        }
+
+        val appNameRaw = args.optString("app_name", args.optString("app", "google")).trim()
+        val query = args.optString("query", args.optString("q", "")).trim()
+        if (query.isBlank()) {
+            return executeOpenApp(JSONObject().put("app_name", appNameRaw), riskCode)
+        }
+
+        val normalized = appNameRaw.lowercase()
+        val encoded = Uri.encode(query)
+
+        fun tryStartIntent(intent: Intent): Boolean {
+            return try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "OPEN_AND_SEARCH intent failed for app='$appNameRaw': ${e.message}")
+                false
+            }
+        }
+
+        val deepLinkIntents: List<Intent> = when {
+            normalized in setOf("google", "chrome", "trình duyệt", "web", "browser") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded")).apply {
+                    if (normalized == "chrome") setPackage("com.android.chrome")
+                },
+                Intent(Intent.ACTION_WEB_SEARCH).apply {
+                    putExtra(android.app.SearchManager.QUERY, query)
+                },
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
+            )
+            normalized in setOf("youtube", "yt") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+                    setPackage("com.google.android.youtube")
+                },
+                Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube://results?search_query=$encoded")),
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded"))
+            )
+            normalized in setOf("maps", "google maps", "bản đồ") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).apply {
+                    setPackage("com.google.android.apps.maps")
+                },
+                Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded"))
+            )
+            normalized in setOf("play store", "ch play", "playstore", "store") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$encoded")),
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/search?q=$encoded"))
+            )
+            normalized in setOf("facebook", "fb", "face") -> listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("fb://search/?query=$encoded")),
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/search/top?q=$encoded"))
+            )
+            else -> emptyList()
+        }
+
+        for (intent in deepLinkIntents) {
+            if (tryStartIntent(intent)) {
+                Log.i(TAG, "OPEN_AND_SEARCH app=$appNameRaw query='$query' method=intent result=ok")
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", true)
+                        .put("app_name", appNameRaw)
+                        .put("query", query)
+                        .put("method", "intent")
+                        .put("message", "Đã mở $appNameRaw và tìm kiếm $query.")
+                )
+                logAction("open_and_search", "$appNameRaw:$query", riskCode, "ALLOWED", res.data.toString())
+                return res
+            }
+        }
+
+        // Shizuku shell ACTION_VIEW fallback for deep link URLs
+        if (ShizukuManager.hasPermission() && deepLinkIntents.isNotEmpty()) {
+            val uriStr = deepLinkIntents.first().dataString
+            if (!uriStr.isNullOrBlank()) {
+                val safeUri = uriStr.replace("\"", "\\\"")
+                val shellRes = ShizukuManager.execShell("am start -a android.intent.action.VIEW -d \"$safeUri\"")
+                if (shellRes.isSuccess) {
+                    Log.i(TAG, "OPEN_AND_SEARCH app=$appNameRaw query='$query' method=shizuku result=ok")
+                    val res = ToolResult(
+                        JSONObject()
+                            .put("success", true)
+                            .put("app_name", appNameRaw)
+                            .put("query", query)
+                            .put("method", "shizuku")
+                            .put("message", "Đã mở $appNameRaw và tìm kiếm $query.")
+                    )
+                    logAction("open_and_search", "$appNameRaw:$query", riskCode, "ALLOWED", res.data.toString())
+                    return res
+                }
+            }
+        }
+
+        // Automation UI fallback for apps without deep link (e.g., Zalo, Messenger)
+        if (ShizukuManager.hasPermission() || JarvisAccessibilityService.activeInstance != null) {
+            Log.i(TAG, "OPEN_AND_SEARCH app=$appNameRaw query='$query' method=automation result=starting")
+            return executeRunAutomation(
+                JSONObject().put("command", "Mở $appNameRaw và tìm kiếm $query"),
+                riskCode
+            )
+        }
+
+        // Clear guidance instead of generic "blocked"
+        val msg = "Ứng dụng $appNameRaw chưa hỗ trợ tìm kiếm trực tiếp; ngài vui lòng bật Shizuku để tôi thao tác tìm '$query'."
+        Log.w(TAG, "OPEN_AND_SEARCH app=$appNameRaw query='$query' method=none result=need_shizuku")
+        val err = errorResult(msg)
+        logAction("open_and_search", "$appNameRaw:$query", riskCode, "ERROR", err.data.toString())
+        return err
     }
 
     private suspend fun executeRunAutomation(args: JSONObject, riskCode: Int): ToolResult {

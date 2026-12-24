@@ -92,6 +92,7 @@ class LocalBrain(
             "delete_note",
             "control_media",
             "open_app",
+            "open_and_search",
             "run_automation",
             "send_email",
             "toggle_setting"
@@ -138,7 +139,11 @@ class LocalBrain(
             Lưu ý: Khi tạo `WorkflowGraph` hoặc các bước trong quy trình tự động hóa, BẮT BUỘC phải truyền đúng định dạng thời gian 24h (HH:mm) cho mọi tham số thời gian. Đặc biệt đối với bước nhắc nhở (tool `set_reminder`), BẮT BUỘC phải truyền tham số `time` (định dạng 24h HH:mm) vào bên trong chuỗi `args` JSON (ví dụ: `{"title":"Uống nước","time":"08:00"}`). Mọi tham số thời gian tuyệt đối phải là chuỗi giờ:phút 24h HH:mm.
             Nếu người dùng muốn tạo một quy tắc tự động (VD: 'Nhắc tôi khi pin yếu', 'Báo tôi khi mất mạng'), hãy dùng tool create_proactive_rule. Để xem hoặc xóa quy tắc tự động, dùng tool list_proactive_rules và delete_proactive_rule.
             Nếu người dùng yêu cầu một tính năng mà bạn không có tool hoặc không thể thực hiện (ví dụ: chụp ảnh trực tiếp bằng camera, điều khiển thiết bị ngoài / smart home...), BẮT BUỘC gọi tool `report_missing_capability` với mô tả yêu cầu, sau đó trả lời lịch sự rằng chưa hỗ trợ.
-            Lưu ý: các thao tác điều khiển media (`control_media`), mở ứng dụng/chỉ đường (`open_app`), soạn email (`send_email`), cài đặt hệ thống (`toggle_setting`), hẹn giờ đếm ngược (`set_timer`), sửa/xóa ghi chú (`update_note`, `delete_note`), và sửa sự kiện lịch (`update_event`) ĐÃ ĐƯỢC HỖ TRỢ.
+            Lưu ý: các thao tác điều khiển media (`control_media`), mở ứng dụng (`open_app`), mở ứng dụng và tìm kiếm (`open_and_search`), thao tác tự động trong ứng dụng (`run_automation`), soạn email (`send_email`), cài đặt hệ thống (`toggle_setting`), hẹn giờ đếm ngược (`set_timer`), sửa/xóa ghi chú (`update_note`, `delete_note`), và sửa sự kiện lịch (`update_event`) ĐÃ ĐƯỢC HỖ TRỢ.
+            Phân biệt rõ câu hỏi kiến thức và lệnh hành động:
+            - Câu hỏi kiến thức (ví dụ: "Avenger Doomsday là gì?"): trả lời bằng giọng nói (có thể dùng `web_search` nếu cần), KHÔNG mở ứng dụng.
+            - Lệnh mở và tìm kiếm (ví dụ: "mở google và tìm kiếm avenger doomsday", "mở youtube và tìm bài vầng trăng khóc", "tìm thời tiết hôm nay trên google", "mở maps tìm quán cà phê", "mở play store tìm ..."): BẮT BUỘC gọi `open_and_search(app_name, query)`, KHÔNG tự trả lời kiến thức thay thế, KHÔNG chỉ gọi `open_app`.
+            - Lệnh thao tác nhiều bước trong ứng dụng mạng xã hội/nhắn tin (ví dụ: "mở facebook đăng bài ...", "mở messenger nhắn cho ..."): BẮT BUỘC gọi `run_automation(command)`, KHÔNG từ chối trước khi gọi tool.
             Nếu user yêu cầu tạo tự động hóa/nhắc nhở mà không có thời gian cụ thể, BẮT BUỘC phải hỏi lại trước khi gọi tool create_automation.
             Khi gọi tool `create_automation`, bạn BẮT BUỘC phải trích xuất tham số phù hợp từ câu lệnh của user và đưa vào `toolArgs` dưới dạng JSON (ví dụ với `web_search`: `{"query": "tin tức công nghệ"}`; với `set_reminder`: `{"title": "Uống nước", "time": "08:00"}`). Tuyệt đối không được bỏ trống.
             Khi báo cáo kết quả về Tự động hóa (Automation), hãy xưng 'tôi', gọi 'ngài'. Ví dụ: 'Thưa ngài, tôi đã thiết lập xong tự động hóa [tên] vào lúc [giờ] rồi ạ. Ngài có thể xem ở tab Tự động.' Tuyệt đối không trả lời bằng các câu máy móc như 'Đã tạo thành công'.
@@ -2475,8 +2480,26 @@ class LocalBrain(
 
         declarations.put(
             JSONObject()
+                .put("name", "open_and_search")
+                .put("description", "Mở ứng dụng và tìm kiếm trực tiếp qua deep link (Google, Chrome, YouTube, Maps, Play Store, Facebook) hoặc UI automation fallback (Zalo, Messenger).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("app_name", JSONObject().put("type", "STRING").put("description", "Tên ứng dụng: google, chrome, youtube, maps, play store, facebook, zalo, messenger."))
+                                .put("query", JSONObject().put("type", "STRING").put("description", "Từ khóa cần tìm kiếm."))
+                        )
+                        .put("required", JSONArray().put("app_name").put("query"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
                 .put("name", "run_automation")
-                .put("description", "Thực hiện chuỗi thao tác cảm ứng tự động trên màn hình (mở app, nhấp nút, gõ chữ, cuộn) qua AccessibilityService.")
+                .put("description", "Thực hiện chuỗi thao tác cảm ứng tự động trên màn hình (mở app, nhấp nút, gõ chữ, đăng bài, nhắn tin, cuộn) qua Shizuku hoặc AccessibilityService.")
                 .put(
                     "parameters",
                     JSONObject()

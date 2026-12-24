@@ -28,7 +28,7 @@ object AutomationSecurity {
     )
 
     private val CONFIRMATION_KEYWORDS = listOf(
-        "xóa", "delete", "gửi", "send", "chuyển", "thanh toán", "xóa dữ liệu", "clear data"
+        "xóa", "delete", "gửi", "send", "đăng", "post", "chuyển", "thanh toán", "xóa dữ liệu", "clear data"
     )
 
     fun isPackageDenied(packageName: String): Boolean {
