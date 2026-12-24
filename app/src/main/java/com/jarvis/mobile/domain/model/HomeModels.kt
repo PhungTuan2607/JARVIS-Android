@@ -140,7 +140,8 @@ data class HomeUiState(
     val pendingBiometricAction: PendingBiometricAction? = null,
     val proactiveAuditLogs: List<LogEntity> = emptyList(),
     val healthSnapshot: SystemHealthSnapshot = SystemHealthSnapshot(),
-    val ownerList: List<OwnerUiModel> = emptyList()
+    val ownerList: List<OwnerUiModel> = emptyList(),
+    val sttEngine: SttEngineType = SttEngineType.AUTO
 )
 
 /** Mọi thao tác người dùng trên màn hình chính. */
@@ -163,6 +164,7 @@ interface HomeActions {
     fun onBiometricCancel() {}
     fun onBiometricNotSupported() {}
     fun onVoiceProfileSelected(profileId: String) {}
+    fun onSttEngineChange(engine: SttEngineType) {}
     fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(ownerId: Int, ownerName: String, onResult: (String) -> Unit) {}

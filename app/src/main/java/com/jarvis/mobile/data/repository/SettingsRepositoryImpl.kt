@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.jarvis.mobile.domain.model.SttEngineType
 import com.jarvis.mobile.domain.model.VoiceSettings
 import com.jarvis.mobile.domain.model.WakeSettings
 import com.jarvis.mobile.domain.repository.SettingsRepository
@@ -52,6 +53,7 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
         private val SOUND_FEEDBACK_ENABLED = booleanPreferencesKey("sound_feedback_enabled")
         private val APP_LANGUAGE = stringPreferencesKey("app_language")
+        private val STT_ENGINE = stringPreferencesKey("stt_engine")
         private val KWS_THRESHOLD = floatPreferencesKey("kws_threshold")
         private val CLAP_ENABLED = booleanPreferencesKey("clap_enabled")
 
@@ -142,6 +144,23 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
 
     override val languageFlow: Flow<String> = context.dataStore.data.map { prefs ->
         prefs[APP_LANGUAGE] ?: "vi"
+    }
+
+    override val sttEngineFlow: Flow<SttEngineType> = context.dataStore.data.map { prefs ->
+        val raw = prefs[STT_ENGINE]
+        if (raw != null) {
+            runCatching { SttEngineType.valueOf(raw) }.getOrDefault(SttEngineType.AUTO)
+        } else {
+            SttEngineType.AUTO
+        }
+    }
+
+    override suspend fun getSttEngine(): SttEngineType = sttEngineFlow.first()
+
+    override suspend fun saveSttEngine(engine: SttEngineType) {
+        context.dataStore.edit { prefs ->
+            prefs[STT_ENGINE] = engine.name
+        }
     }
 
     override suspend fun getLanguage(): String = languageFlow.first()

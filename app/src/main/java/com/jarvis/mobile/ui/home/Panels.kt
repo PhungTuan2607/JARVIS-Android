@@ -84,6 +84,7 @@ import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.R
 import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.domain.model.SessionSummary
+import com.jarvis.mobile.domain.model.SttEngineType
 import com.jarvis.mobile.domain.model.VoiceSettings
 import com.jarvis.mobile.domain.model.WakeSettings
 import com.jarvis.mobile.presentation.HomeViewModel
@@ -324,7 +325,9 @@ internal fun WakePanel(s: WakeSettings, onChange: (WakeSettings) -> Unit) {
 @Composable
 internal fun VoicePanel(
     s: VoiceSettings,
+    sttEngine: SttEngineType = SttEngineType.AUTO,
     onChange: (VoiceSettings) -> Unit,
+    onSttEngineChange: (SttEngineType) -> Unit = {},
     onVoiceProfileSelected: (String) -> Unit = {},
     onAddVocabulary: (term: String, spokenForms: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> },
     onEnrollOwnerVoice: (onResult: (String) -> Unit) -> Unit = {},
@@ -351,6 +354,46 @@ internal fun VoicePanel(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 32.dp)) {
         PanelCard {
             SwitchRow("Đọc câu trả lời", "Tắt: JARVIS chỉ trả lời bằng chữ", s.speak) { onChange(s.copy(speak = it)) }
+        }
+        SectionLabel("BỘ NHẬN DẠNG GIỌNG NÓI (STT ENGINE)")
+        PanelCard {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                SttEngineType.values().forEachIndexed { index, engine ->
+                    val isSelected = sttEngine == engine
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSttEngineChange(engine) }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = engine.label,
+                                color = if (isSelected) JC.TextMain else JC.BlueLight,
+                                fontSize = 14.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = engine.description,
+                                color = JC.TextDim,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .background(JC.Blue, CircleShape)
+                            )
+                        }
+                    }
+                    if (index < SttEngineType.values().size - 1) {
+                        RowDivider()
+                    }
+                }
+            }
         }
         SectionLabel("ÂM LƯỢNG", pct(s.volume))
         PanelCard { Spacer(Modifier.height(4.dp)); JarvisSlider(s.volume, { onChange(s.copy(volume = it)) }); Spacer(Modifier.height(6.dp)) }

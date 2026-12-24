@@ -67,6 +67,7 @@ import com.jarvis.mobile.engine.ProactiveEventEngine
 import com.jarvis.mobile.tools.ToolExecutor
 import android.media.AudioAttributes
 import android.media.AudioManager
+import com.jarvis.mobile.domain.model.SttEngineType
 import com.jarvis.mobile.voice.VoiceManager
 import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.voice.audio.AudioFocusManager
@@ -361,6 +362,11 @@ class HomeViewModel @JvmOverloads constructor(
                 repo.healthConnectEnabledFlow.collect { enabled ->
                     _ui.value = _ui.value.copy(isHealthConnectEnabled = enabled)
                     refreshHealthConnectStatus()
+                }
+            }
+            viewModelScope.launch {
+                repo.sttEngineFlow.collect { stt ->
+                    _ui.value = _ui.value.copy(sttEngine = stt)
                 }
             }
         }
@@ -981,6 +987,13 @@ class HomeViewModel @JvmOverloads constructor(
 
     override fun onVoiceProfileSelected(profileId: String) {
         applyVoiceProfile(profileId)
+    }
+
+    override fun onSttEngineChange(engine: SttEngineType) {
+        _ui.value = _ui.value.copy(sttEngine = engine)
+        viewModelScope.launch {
+            settingsRepo?.saveSttEngine(engine)
+        }
     }
 
     fun applyVoiceProfile(profileId: String) {

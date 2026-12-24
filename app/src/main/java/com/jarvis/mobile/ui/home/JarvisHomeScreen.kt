@@ -513,7 +513,9 @@ fun JarvisHomeScreen(
                     HomePanel.Wake -> WakePanel(ui.wake, actions::onWakeChange)
                     HomePanel.Voice -> VoicePanel(
                         s = ui.voice,
+                        sttEngine = ui.sttEngine,
                         onChange = actions::onVoiceChange,
+                        onSttEngineChange = actions::onSttEngineChange,
                         onVoiceProfileSelected = actions::onVoiceProfileSelected,
                         onAddVocabulary = actions::onAddVocabulary,
                         onEnrollOwnerVoice = actions::onEnrollOwnerVoice,

@@ -2,23 +2,23 @@ package com.jarvis.mobile.voice.stt
 
 import android.content.Context
 import android.util.Log
-import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.domain.model.SttEngineType
 import com.jarvis.mobile.voice.audio.AudioPipeline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Service STT Engine Implementation for background JarvisService.
- * Safely releases AudioPipeline microphone hardware before launching SpeechRecognizer session,
- * strips wake word prefix, and runs Custom Vocabulary Correction on recognized text.
+ * Handles Whisper Local STT and Android SpeechToText fallback,
+ * strips wake word prefix, and reports normalized recognition events.
  */
 class ServiceSttEngine(
     private val context: Context,
     private val maxUtteranceDurationMs: Long = 30000L,
+    private val sttEngineType: SttEngineType = SttEngineType.AUTO,
     private val speechToTextFallback: SttEngine = AndroidSpeechToText(context)
 ) : SttEngine {
 
@@ -33,6 +33,12 @@ class ServiceSttEngine(
     private val scope = CoroutineScope(Dispatchers.Main)
     private var sessionStartTimeMs = 0L
 
+    private val whisperStt = WhisperStreamStt(
+        context = context,
+        fallbackStt = speechToTextFallback,
+        sttEngineType = sttEngineType
+    )
+
     override fun startListening(
         audioPipeline: AudioPipeline,
         startTimestampMs: Long,
@@ -42,19 +48,12 @@ class ServiceSttEngine(
         active = true
         sessionStartTimeMs = System.currentTimeMillis()
 
-        Log.d(TAG, "Starting STT listening session from timestamp=$startTimestampMs")
-
-        // 1. Release AudioPipeline to free AudioRecord hardware for SpeechRecognizer
-        try {
-            audioPipeline.release()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error releasing AudioPipeline prior to STT: ${e.message}")
-        }
+        Log.d(TAG, "Starting STT listening session (type=$sttEngineType) from timestamp=$startTimestampMs")
 
         listener.onReady()
 
-        // 2. Delegate recognition session to SpeechRecognizer
-        speechToTextFallback.startListening(object : SttEngine.Listener {
+        // Delegate recognition session to WhisperStreamStt (which auto-falls back to AndroidSpeechToText if needed)
+        whisperStt.startListening(audioPipeline, startTimestampMs, object : SttEngine.Listener {
             override fun onReady() {
                 listener.onReady()
             }
@@ -88,21 +87,21 @@ class ServiceSttEngine(
 
             override fun onError(message: String) {
                 if (active) {
-                    Log.e(TAG, "STT error reported (message redacted)")
+                    Log.e(TAG, "STT error reported: $message")
                     listener.onError(message)
                     stopListening()
                 }
             }
         })
 
-        // 3. Monitor max utterance duration limit (15s)
+        // Monitor max utterance duration limit (30s)
         sttJob = scope.launch {
             while (active) {
                 delay(500)
                 val duration = System.currentTimeMillis() - sessionStartTimeMs
                 if (duration >= maxUtteranceDurationMs) {
                     Log.w(TAG, "Reached max utterance duration limit (${maxUtteranceDurationMs}ms). Completing STT.")
-                    speechToTextFallback.stopListening()
+                    whisperStt.stopListening()
                     listener.onEndOfSpeech()
                     break
                 }
@@ -114,12 +113,12 @@ class ServiceSttEngine(
         active = false
         sttJob?.cancel()
         sttJob = null
-        speechToTextFallback.stopListening()
+        whisperStt.stopListening()
     }
 
     override fun destroy() {
         stopListening()
-        speechToTextFallback.destroy()
+        whisperStt.destroy()
     }
 
     override fun isListening(): Boolean = active

@@ -902,8 +902,14 @@ class JarvisService : Service() {
                 updateNotificationContent(_state.value)
             }
         }
-
         sttEngine = ServiceSttEngine(this)
+        scope.launch {
+            repo.sttEngineFlow.collect { type ->
+                sttEngine?.destroy()
+                sttEngine = ServiceSttEngine(this@JarvisService, sttEngineType = type)
+                Log.i(TAG, "Updated STT Engine type: $type")
+            }
+        }
         initTtsEngine()
     }
 

@@ -1,6 +1,7 @@
 package com.jarvis.mobile.domain.repository
 
 import android.content.Context
+import com.jarvis.mobile.domain.model.SttEngineType
 import com.jarvis.mobile.domain.model.VoiceSettings
 import com.jarvis.mobile.domain.model.WakeSettings
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +22,9 @@ interface SettingsRepository {
     val soundFeedbackEnabledFlow: Flow<Boolean>
     val guestModeEnabledFlow: Flow<Boolean>
     val languageFlow: Flow<String>
+    val sttEngineFlow: Flow<SttEngineType>
+    suspend fun getSttEngine(): SttEngineType
+    suspend fun saveSttEngine(engine: SttEngineType)
     suspend fun getLanguage(): String
     suspend fun saveLanguage(lang: String)
     suspend fun isWakeEnabled(): Boolean
