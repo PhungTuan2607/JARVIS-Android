@@ -31,26 +31,65 @@ object ShizukuActionExecutor {
         }
     }
 
+    private val APP_ALIASES = mapOf(
+        "facebook" to "com.facebook.katana",
+        "fb" to "com.facebook.katana",
+        "face" to "com.facebook.katana",
+        "messenger" to "com.facebook.orca",
+        "mess" to "com.facebook.orca",
+        "mss" to "com.facebook.orca",
+        "settings" to "com.android.settings",
+        "cài đặt" to "com.android.settings"
+    )
+
     private suspend fun executeOpenApp(packageName: String, context: Context): ActionResult {
+        val raw = packageName.trim()
+        val resolvedPkg = APP_ALIASES[raw.lowercase()] ?: raw
         return try {
             val pm = context.packageManager
-            val intent = pm.getLaunchIntentForPackage(packageName)
+            val intent = pm.getLaunchIntentForPackage(resolvedPkg)
             if (intent != null) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(intent)
-                return ActionResult(true, "Đã mở ứng dụng $packageName")
+                Log.i(TAG, "OPEN_APP input='$raw' resolvedPkg=$resolvedPkg method=intent result=ok")
+                return ActionResult(true, "Đã mở ứng dụng $resolvedPkg")
             }
-            // Shell fallback
-            val cmd = "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $packageName"
+
+            // Shizuku shell resolve + launch fallback
+            val resolveRes = ShizukuManager.execShell("cmd package resolve-activity --brief $resolvedPkg")
+            val component = if (resolveRes.isSuccess) {
+                resolveRes.output.lineSequence()
+                    .map { it.trim() }
+                    .lastOrNull { it.contains("/") && !it.startsWith("priority=") }
+            } else {
+                null
+            }
+
+            val cmd = if (!component.isNullOrBlank()) {
+                "am start -n $component"
+            } else {
+                "monkey -p $resolvedPkg -c android.intent.category.LAUNCHER 1"
+            }
             val res = ShizukuManager.execShell(cmd)
             if (res.isSuccess) {
-                ActionResult(true, "Đã mở ứng dụng $packageName via Shizuku shell")
+                Log.i(TAG, "OPEN_APP input='$raw' resolvedPkg=$resolvedPkg method=shizuku result=ok")
+                ActionResult(true, "Đã mở ứng dụng $resolvedPkg via Shizuku shell")
+            } else if (!component.isNullOrBlank()) {
+                val monkeyRes = ShizukuManager.execShell("monkey -p $resolvedPkg -c android.intent.category.LAUNCHER 1")
+                if (monkeyRes.isSuccess) {
+                    Log.i(TAG, "OPEN_APP input='$raw' resolvedPkg=$resolvedPkg method=shizuku result=ok")
+                    ActionResult(true, "Đã mở ứng dụng $resolvedPkg via Shizuku shell")
+                } else {
+                    Log.w(TAG, "OPEN_APP input='$raw' resolvedPkg=$resolvedPkg method=shizuku result=failed(${monkeyRes.error})")
+                    ActionResult(false, "Tôi không tìm thấy ứng dụng $raw trên thiết bị.")
+                }
             } else {
-                ActionResult(false, "Không mở được ứng dụng $packageName: ${res.error}")
+                Log.w(TAG, "OPEN_APP input='$raw' resolvedPkg=$resolvedPkg method=shizuku result=failed(${res.error})")
+                ActionResult(false, "Tôi không tìm thấy ứng dụng $raw trên thiết bị.")
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to open app $packageName", e)
-            ActionResult(false, "Lỗi khi mở ứng dụng: ${e.message}")
+            Log.e(TAG, "OPEN_APP input='$raw' resolvedPkg=$resolvedPkg method=none result=error(${e.message})", e)
+            ActionResult(false, "Tôi không tìm thấy ứng dụng $raw trên thiết bị.")
         }
     }
 

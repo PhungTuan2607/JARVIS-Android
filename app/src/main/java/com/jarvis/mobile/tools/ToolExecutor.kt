@@ -40,6 +40,7 @@ import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.jarvis.mobile.automation.AutomationSecurity
+import com.jarvis.mobile.automation.ShizukuManager
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.OwnerConversationEntity
@@ -3419,33 +3420,33 @@ class ToolExecutor(
 
             val pm = ctx.packageManager
             var resolvedPkg = knownPackages[normalized]
-            var method = "alias"
+            var resolveMethod = "alias"
             var resolvedLabel = appNameRaw
 
             if (resolvedPkg == null) {
                 val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
                 val candidates = pm.queryIntentActivities(mainIntent, 0)
-                
+
                 // Priority 1: Exact label match
                 var match = candidates.firstOrNull { info ->
                     info.loadLabel(pm).toString().trim().lowercase() == normalized
                 }
                 if (match != null) {
-                    method = "exact_label"
+                    resolveMethod = "exact_label"
                 } else {
                     // Priority 2: StartsWith label match
                     match = candidates.firstOrNull { info ->
                         info.loadLabel(pm).toString().trim().lowercase().startsWith(normalized)
                     }
                     if (match != null) {
-                        method = "startswith_label"
+                        resolveMethod = "startswith_label"
                     } else {
                         // Priority 3: Contains fallback
                         match = candidates.firstOrNull { info ->
                             val label = info.loadLabel(pm).toString().trim().lowercase()
                             label.contains(normalized) || info.activityInfo.packageName.lowercase().contains(normalized)
                         }
-                        if (match != null) method = "contains_fallback"
+                        if (match != null) resolveMethod = "contains_fallback"
                     }
                 }
 
@@ -3460,17 +3461,41 @@ class ToolExecutor(
                 }
             }
 
-            var launchIntent = resolvedPkg?.let { pm.getLaunchIntentForPackage(it) }
+            // Shizuku shell fallback for package resolution if PackageManager cannot see it
+            val shizukuAvailable = ShizukuManager.hasPermission()
+            if (resolvedPkg == null && shizukuAvailable) {
+                val listRes = ShizukuManager.execShell("pm list packages")
+                if (listRes.isSuccess) {
+                    val matchedLine = listRes.output.lineSequence()
+                        .map { it.removePrefix("package:").trim() }
+                        .firstOrNull { it.isNotBlank() && it.lowercase().contains(normalized) }
+                    if (matchedLine != null) {
+                        resolvedPkg = matchedLine
+                        resolveMethod = "shizuku_pm_list"
+                    }
+                }
+            }
 
-            if (launchIntent == null) {
-                val err = errorResult("Không tìm thấy hoặc chưa cài đặt ứng dụng '$appNameRaw'.")
-                Log.w(TAG, "open_app not installed: $appNameRaw")
+            var launchIntent = resolvedPkg?.let { pm.getLaunchIntentForPackage(it) }
+            var resolvedComponent: String? = null
+            if (launchIntent == null && resolvedPkg != null && shizukuAvailable) {
+                val resolveRes = ShizukuManager.execShell("cmd package resolve-activity --brief $resolvedPkg")
+                if (resolveRes.isSuccess) {
+                    resolvedComponent = resolveRes.output.lineSequence()
+                        .map { it.trim() }
+                        .lastOrNull { it.contains("/") && !it.startsWith("priority=") }
+                }
+            }
+
+            if (resolvedPkg == null || (launchIntent == null && !shizukuAvailable)) {
+                val msg = "Tôi không tìm thấy ứng dụng $appNameRaw trên thiết bị."
+                val err = errorResult(msg)
+                Log.w(TAG, "OPEN_APP input='$appNameRaw' resolvedPkg=${resolvedPkg ?: "null"} method=none result=not_found")
                 logAction("open_app", appNameRaw, riskCode, "ERROR", err.data.toString())
                 return err
             }
 
-            val targetPackage = resolvedPkg.orEmpty()
-            Log.i(TAG, "OPEN_APP input='$appNameRaw' resolved=$targetPackage label=$resolvedLabel method=$method")
+            val targetPackage = resolvedPkg
 
             // Bank pre-check: disable accessibility before opening bank app
             if (AutomationSecurity.isPackageDenied(targetPackage)) {
@@ -3483,21 +3508,70 @@ class ToolExecutor(
                 }
             }
 
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ctx.startActivity(launchIntent)
-            Log.i(TAG, "open_app launched '$resolvedLabel' ($targetPackage)")
+            var launched = false
+            var launchMethod = "none"
+            var launchError = ""
+
+            if (launchIntent != null) {
+                try {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(launchIntent)
+                    launched = true
+                    launchMethod = "intent"
+                } catch (e: Exception) {
+                    launchError = e.message.orEmpty()
+                    Log.w(TAG, "OPEN_APP intent launch failed for '$targetPackage': ${e.message}")
+                }
+            }
+
+            if (!launched && shizukuAvailable) {
+                val cmd = if (!resolvedComponent.isNullOrBlank()) {
+                    "am start -n $resolvedComponent"
+                } else {
+                    "monkey -p $targetPackage -c android.intent.category.LAUNCHER 1"
+                }
+                val shellRes = ShizukuManager.execShell(cmd)
+                if (shellRes.isSuccess) {
+                    launched = true
+                    launchMethod = "shizuku"
+                } else {
+                    // Fallback to monkey if am start failed
+                    val monkeyRes = if (!resolvedComponent.isNullOrBlank()) {
+                        ShizukuManager.execShell("monkey -p $targetPackage -c android.intent.category.LAUNCHER 1")
+                    } else {
+                        shellRes
+                    }
+                    if (monkeyRes.isSuccess) {
+                        launched = true
+                        launchMethod = "shizuku"
+                    } else {
+                        launchError = monkeyRes.error.ifBlank { monkeyRes.output }
+                    }
+                }
+            }
+
+            if (!launched) {
+                val msg = "Tôi không tìm thấy ứng dụng $appNameRaw trên thiết bị."
+                val err = errorResult(msg)
+                Log.w(TAG, "OPEN_APP input='$appNameRaw' resolvedPkg=$targetPackage method=$launchMethod result=failed($launchError)")
+                logAction("open_app", appNameRaw, riskCode, "ERROR", err.data.toString())
+                return err
+            }
+
+            Log.i(TAG, "OPEN_APP input='$appNameRaw' resolvedPkg=$targetPackage method=$launchMethod result=ok (resolve=$resolveMethod, label=$resolvedLabel)")
             val res = ToolResult(
                 JSONObject()
                     .put("success", true)
                     .put("app_name", resolvedLabel)
-                    .put("package", launchIntent.`package` ?: "")
+                    .put("package", targetPackage)
+                    .put("method", launchMethod)
                     .put("message", "Đã mở ứng dụng $resolvedLabel.")
             )
-            logAction("open_app", "$resolvedLabel", riskCode, "ALLOWED", res.data.toString())
+            logAction("open_app", resolvedLabel, riskCode, "ALLOWED", res.data.toString())
             res
         } catch (e: Exception) {
-            Log.e(TAG, "open_app failed for '$appNameRaw': ${e.message}", e)
-            val err = errorResult("Không thể mở ứng dụng '$appNameRaw': ${e.message}")
+            Log.e(TAG, "OPEN_APP input='$appNameRaw' resolvedPkg=null method=none result=error(${e.message})", e)
+            val err = errorResult("Tôi không tìm thấy ứng dụng $appNameRaw trên thiết bị.")
             logAction("open_app", appNameRaw, riskCode, "ERROR", err.data.toString())
             err
         }

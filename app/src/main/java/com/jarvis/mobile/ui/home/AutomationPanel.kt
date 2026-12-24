@@ -166,7 +166,7 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                     ShizukuStatus.CONNECTED -> Triple(
                         "Shizuku: Đã ủy quyền (qua Shizuku)",
                         JC.Green,
-                        "Dịch vụ Shizuku đang chạy và JARVIS đã được cấp quyền qua hộp thoại Shizuku Manager. Có thể bấm 'Đồng bộ Shizuku Manager' nếu muốn yêu cầu lại quyền."
+                        "Dịch vụ Shizuku đang chạy (uid=2000 shell). Lưu ý: nếu quyền API_V23 được bật trực tiếp trong Settings Android, shizuku_server sẽ auto-grant và không mở dialog nên danh sách 'Quản lí ứng dụng' trong Shizuku Manager có thể trống."
                     )
                     ShizukuStatus.NEED_SYNC -> Triple(
                         "Chưa ủy quyền qua Shizuku Manager",
