@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.jarvis.mobile.engine.ProactiveEventEngine
+import java.util.concurrent.ConcurrentHashMap
 
 class BluetoothReceiver @JvmOverloads constructor(
     private val onBluetoothConnected: (() -> Unit)? = null,
@@ -17,6 +18,8 @@ class BluetoothReceiver @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "BluetoothReceiver"
+        private const val DEBOUNCE_MS = 5000L
+        private val lastEventTimeByDevice = ConcurrentHashMap<String, Long>()
     }
 
     @SuppressLint("MissingPermission")
@@ -36,6 +39,15 @@ class BluetoothReceiver @JvmOverloads constructor(
         } catch (_: SecurityException) {
             "bluetooth"
         }
+
+        val now = System.currentTimeMillis()
+        val eventKey = "$action:$deviceName"
+        val lastTime = lastEventTimeByDevice[eventKey] ?: 0L
+        if (now - lastTime < DEBOUNCE_MS) {
+            Log.d(TAG, "Skipping debounced Bluetooth event: $eventKey (${now - lastTime}ms < 5000ms)")
+            return
+        }
+        lastEventTimeByDevice[eventKey] = now
 
         when (action) {
             BluetoothAdapter.ACTION_STATE_CHANGED -> {

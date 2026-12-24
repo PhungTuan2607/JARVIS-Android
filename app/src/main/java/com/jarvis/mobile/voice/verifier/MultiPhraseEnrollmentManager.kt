@@ -9,6 +9,7 @@ import com.jarvis.mobile.data.local.entity.OwnerPreferenceEntity
 import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.security.SpeakerCipher
+import com.jarvis.mobile.voice.audio.AudioUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,16 +71,41 @@ class MultiPhraseEnrollmentManager(
         if (phrasesPcmList.isEmpty() || ownerId !in 1..2) return@withContext false
 
         val phraseEmbeddings = mutableListOf<FloatArray>()
-        for (phrasePcm in phrasesPcmList) {
+        for ((idx, phrasePcm) in phrasesPcmList.withIndex()) {
+            val totalBytes = phrasePcm.sumOf { it.size }
+            val speechCheck = AudioUtils.hasSpeechEnergy(
+                chunks = phrasePcm,
+                minRmsThreshold = 250.0,
+                minSpeechFrames = 3
+            )
+
+            if (totalBytes < 38400 || !speechCheck.hasSpeech || speechCheck.maxRms < 300.0) {
+                Log.w("EnrollmentManager", "Rejected enrollment phrase $idx: audio quality poor (bytes=$totalBytes, maxRms=${speechCheck.maxRms}, speechFrames=${speechCheck.speechFrameCount}, voicedRatio=${speechCheck.voicedRatio})")
+                return@withContext false
+            }
+
             val emb = verifier.extractEmbedding(phrasePcm)
             if (emb.isEmpty() || emb.all { it == 0f }) {
-                Log.w("EnrollmentManager", "Rejected enrollment phrase: extracted embedding is empty or all zeros")
+                Log.w("EnrollmentManager", "Rejected enrollment phrase $idx: extracted embedding is empty or all zeros")
                 return@withContext false
             }
             phraseEmbeddings.add(emb)
         }
 
-        if (phraseEmbeddings.isEmpty()) return@withContext false
+        if (phraseEmbeddings.size < phrasesPcmList.size) return@withContext false
+
+        // Pairwise similarity check among phrase embeddings
+        if (phraseEmbeddings.size > 1) {
+            for (i in 0 until phraseEmbeddings.size) {
+                for (j in i + 1 until phraseEmbeddings.size) {
+                    val sim = verifier.calculateCosineSimilarity(phraseEmbeddings[i], phraseEmbeddings[j])
+                    if (sim < 0.50f) {
+                        Log.w("EnrollmentManager", "Rejected enrollment: pairwise similarity between sample $i and $j too low ($sim < 0.50)")
+                        return@withContext false
+                    }
+                }
+            }
+        }
 
         val meanEmbedding = computeMeanEmbedding(phraseEmbeddings)
 
@@ -92,7 +118,7 @@ class MultiPhraseEnrollmentManager(
 
         Log.i(
             "EnrollmentManager",
-            "Auto-calibrated threshold for ownerId=$ownerId: min sample score=$minSampleScore -> baselineThreshold=$baselineThreshold"
+            "Auto-calibrated threshold for ownerId=$ownerId: sampleScores=$sampleScores, min sample score=$minSampleScore -> baselineThreshold=$baselineThreshold, backend=${verifier.backendName}, dim=${meanEmbedding.size}"
         )
 
         val embeddingBytes = verifier.floatArrayToBytes(meanEmbedding)
@@ -100,14 +126,16 @@ class MultiPhraseEnrollmentManager(
 
         try {
             speakersDb.withTransaction {
-                // Save to owner_templates with thresholdOverride
+                // Save to owner_templates with thresholdOverride, backend, and dimension
                 speakersDb.ownerTemplateDao().insertTemplate(
                     OwnerTemplateEntity(
                         id = ownerId,
                         name = speakerName,
                         embedding = encryptedBytes,
                         createdAt = System.currentTimeMillis(),
-                        thresholdOverride = baselineThreshold
+                        thresholdOverride = baselineThreshold,
+                        backend = verifier.backendName,
+                        dimension = meanEmbedding.size
                     )
                 )
 

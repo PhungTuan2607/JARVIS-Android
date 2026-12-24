@@ -69,12 +69,14 @@ class EcapaOnnxEmbedding(
         val melFrames = Array(frameCount) { FloatArray(MEL_BINS) }
         val windowedFrame = DoubleArray(FRAME_LEN)
         val magnitudes = DoubleArray(FFT_SIZE / 2 + 1)
+        val hammingWindow = DoubleArray(FRAME_LEN) { i ->
+            (0.54 - 0.46 * cos(2.0 * PI * i / (FRAME_LEN - 1))) / 32768.0
+        }
 
         for (f in 0 until frameCount) {
             val frameStart = f * HOP_LEN
             for (i in 0 until FRAME_LEN) {
-                val hamming = 0.54 - 0.46 * cos(2.0 * PI * i / (FRAME_LEN - 1))
-                windowedFrame[i] = (pcm[frameStart + i].toDouble() / 32768.0) * hamming
+                windowedFrame[i] = pcm[frameStart + i].toDouble() * hammingWindow[i]
             }
 
             for (binIndex in magnitudes.indices) {

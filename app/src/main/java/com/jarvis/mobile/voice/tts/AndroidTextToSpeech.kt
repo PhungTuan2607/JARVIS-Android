@@ -188,7 +188,7 @@ class AndroidTextToSpeech(
         }
 
         val ttsParams = Bundle().apply {
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentVolume)
         }
 
         val queuedUtterances = sentences.map { sentence ->

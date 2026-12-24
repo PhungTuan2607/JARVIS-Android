@@ -12,6 +12,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.voice.audio.AudioPipeline
 import com.jarvis.mobile.voice.audio.AudioRouteManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,15 @@ class AndroidSpeechToText(
 
     private var recognizer: SpeechRecognizer? = null
     private var listener: SttEngine.Listener? = null
+
+    override fun startListening(
+        audioPipeline: AudioPipeline,
+        startTimestampMs: Long,
+        listener: SttEngine.Listener
+    ) {
+        Log.i(TAG, "AndroidSpeechToText startListening(audioPipeline) called -> delegating to Android SpeechRecognizer")
+        startListening(listener)
+    }
 
     override fun startListening(listener: SttEngine.Listener) {
         this.listener = listener

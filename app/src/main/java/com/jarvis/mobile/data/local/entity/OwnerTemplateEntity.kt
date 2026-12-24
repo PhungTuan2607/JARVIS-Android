@@ -13,7 +13,9 @@ data class OwnerTemplateEntity(
     val name: String,
     val embedding: ByteArray, // Encrypted embedding blob
     val createdAt: Long = System.currentTimeMillis(),
-    val thresholdOverride: Float? = null
+    val thresholdOverride: Float? = null,
+    val backend: String = "ECAPA",
+    val dimension: Int = 192
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -26,6 +28,8 @@ data class OwnerTemplateEntity(
         if (!embedding.contentEquals(other.embedding)) return false
         if (createdAt != other.createdAt) return false
         if (thresholdOverride != other.thresholdOverride) return false
+        if (backend != other.backend) return false
+        if (dimension != other.dimension) return false
 
         return true
     }
@@ -36,6 +40,8 @@ data class OwnerTemplateEntity(
         result = 31 * result + embedding.contentHashCode()
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + (thresholdOverride?.hashCode() ?: 0)
+        result = 31 * result + backend.hashCode()
+        result = 31 * result + dimension
         return result
     }
 }

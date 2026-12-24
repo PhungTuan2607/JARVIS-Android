@@ -320,10 +320,14 @@ class LocalBrain(
         sb.append("   - Sở thích: $pref2Str\n")
         sb.append("   - Ghi nhớ: $mem2Str\n")
 
+        val askingPrefsStr = if (currentAskingOwnerId == 1) pref1Str else pref2Str
+        val askingMemsStr = if (currentAskingOwnerId == 1) mem1Str else mem2Str
+
         sb.append("\n[NGƯỜI ĐANG HỎI]: Owner $currentAskingOwnerId ($askingOwnerName)\n")
         sb.append("HƯỚNG DẪN TƯ VẤN & ĐỀ XUẤT:\n")
         sb.append("- Tên/danh xưng chủ nhân đang giao tiếp: $askingOwnerName. BẮT BUỘC xưng 'tôi' và gọi tên/danh xưng '$askingOwnerName'.\n")
-        sb.append("- Sở thích đã ghi nhận: $pref1Str.\n")
+        sb.append("- Sở thích đã ghi nhận của $askingOwnerName: $askingPrefsStr.\n")
+        sb.append("- Trí nhớ đã ghi nhận của $askingOwnerName: $askingMemsStr.\n")
         sb.append("[HẾT TRÍ NHỚ CHỦ NHÂN]\n")
 
         return sb.toString()

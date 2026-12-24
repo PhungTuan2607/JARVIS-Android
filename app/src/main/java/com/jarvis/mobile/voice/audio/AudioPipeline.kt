@@ -101,6 +101,9 @@ class AudioPipeline(
     val isEnvironmentNoisy: Boolean
         get() = ambientNoiseFloorRms > 600.0 || (currentRms > 1000.0 && snrDb < 4.0)
 
+    val isExtremeNoiseFloor: Boolean
+        get() = ambientNoiseFloorRms > 1200.0
+
     @SuppressLint("MissingPermission")
     fun start() {
         if (isRunning) return

@@ -69,10 +69,10 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val (shizukuBtnText, shizukuBtnColor, shizukuBtnIcon) = when (shizukuStatus) {
-                ShizukuStatus.CONNECTED -> Triple("Đồng bộ Shizuku Manager", JC.ChipOn, Icons.Filled.Refresh)
-                ShizukuStatus.NEED_SYNC, ShizukuStatus.PERMISSION_DENIED -> Triple("Cấp quyền Shizuku (Mở hộp thoại)", JC.Blue, Icons.Filled.VpnKey)
-                ShizukuStatus.NOT_RUNNING -> Triple("Mở Shizuku", JC.Blue, Icons.Filled.Terminal)
-                ShizukuStatus.NOT_INSTALLED -> Triple("Cài đặt Shizuku", JC.Blue, Icons.Filled.Terminal)
+                ShizukuStatus.CONNECTED -> Triple("Kết nối trợ lý hệ thống", JC.ChipOn, Icons.Filled.Refresh)
+                ShizukuStatus.NEED_SYNC, ShizukuStatus.PERMISSION_DENIED -> Triple("Cấp quyền tự động hóa", JC.Blue, Icons.Filled.VpnKey)
+                ShizukuStatus.NOT_RUNNING -> Triple("Mở công cụ tự động hóa", JC.Blue, Icons.Filled.Terminal)
+                ShizukuStatus.NOT_INSTALLED -> Triple("Cài đặt công cụ tự động hóa", JC.Blue, Icons.Filled.Terminal)
             }
 
             Button(

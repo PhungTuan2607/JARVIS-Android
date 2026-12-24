@@ -23,6 +23,12 @@ object AutomationSecurity {
         "com.zalopay",
         "vn.gov.vneid",
         "com.vpbank.mpos",
+        "com.vpbank.neo",
+        "com.vpb.neo",
+        "com.tpb.mbanking",
+        "com.acb.mobile",
+        "vn.com.sacombank.mbanking",
+        "com.seabank.mbanking",
         "com.mbv.vn.mbplus",
         "com.agribank.mobilebanking"
     )

@@ -86,7 +86,7 @@ class WhisperStreamStt(
 
         if (!useWhisper || engine == null || !engine.isReady) {
             Log.i(TAG, "STT engine=google, chunkMs=0, latencyMs=0, textLen=0 (Whisper local model missing [>35MB], delegating to AndroidSpeechToText)")
-            fallbackStt.startListening(audioPipeline, startTimestampMs, listener)
+            fallbackStt.startListening(listener)
             return
         }
 

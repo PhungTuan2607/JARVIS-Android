@@ -5,6 +5,7 @@ import android.util.Log
 import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.security.SpeakerCipher
+import com.jarvis.mobile.voice.audio.AudioUtils
 import com.jarvis.mobile.voice.speaker.embedding.EcapaOnnxEmbedding
 import com.jarvis.mobile.voice.speaker.embedding.MfccEmbedding
 import com.jarvis.mobile.voice.speaker.embedding.SpeakerEmbedding
@@ -115,6 +116,26 @@ class ONNXSpeakerVerifier(
             )
         }
 
+        // 1b. Speech Gate Check (Voiced/SNR/Speech energy)
+        val speechCheck = AudioUtils.hasSpeechEnergy(
+            chunks = pcmChunks,
+            noiseFloorRms = noiseFloorRms,
+            minRmsThreshold = 250.0,
+            minSpeechFrames = 3
+        )
+        if (!speechCheck.hasSpeech) {
+            Log.w(TAG, "Speech Gate failed: maxRms=${speechCheck.maxRms} speechFrames=${speechCheck.speechFrameCount} voicedRatio=${speechCheck.voicedRatio} noiseFloor=$noiseFloorRms. Rejecting verification -> PUBLIC_ONLY.")
+            return@withContext VerificationResult(
+                ownerId = null,
+                name = null,
+                score = 0f,
+                matchedTemplateId = null,
+                appliedThreshold = defaultAdaptiveThreshold,
+                noiseFloorRms = noiseFloorRms,
+                decision = VerificationDecision.PUBLIC_ONLY
+            )
+        }
+
         // 2. Timeout check starting from EOS timestamp (1.5 - 2.0s benchmark)
         val elapsedTimeSinceEos = System.currentTimeMillis() - eosTimestampMs
         val remainingTimeoutMs = (verificationTimeoutMs - elapsedTimeSinceEos).coerceAtLeast(100L)
@@ -180,6 +201,12 @@ class ONNXSpeakerVerifier(
                 try {
                     val decryptedBytes = cipher.decrypt(template.embedding)
                     val templateEmbedding = bytesToFloatArray(decryptedBytes)
+
+                    if (template.backend != backendName || template.dimension != currentEmbedding.size || templateEmbedding.size != currentEmbedding.size) {
+                        Log.w(TAG, "Skipping invalid template id=${template.id}: backend/dimension mismatch (template: ${template.backend}/${template.dimension}, current: $backendName/${currentEmbedding.size})")
+                        continue
+                    }
+
                     val similarity = calculateCosineSimilarity(currentEmbedding, templateEmbedding)
                     if (similarity > bestScore) {
                         bestScore = similarity

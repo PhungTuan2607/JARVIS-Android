@@ -1,7 +1,10 @@
 package com.jarvis.mobile.automation
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
+import java.io.ByteArrayOutputStream
 
 /**
  * Shizuku Screenshot Helper for visual UI observation.
@@ -68,8 +71,34 @@ object ShizukuScreenshotHelper {
                 return null
             }
 
-            Log.i(TAG, "Screenshot captured successfully for $currentPackage (${imageBytes.size} bytes)")
-            cleanBase64
+            // Downscale and compress to JPEG quality 65 to reduce RAM & IPC payload
+            val compressedBase64 = try {
+                val originalBitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+                if (originalBitmap != null) {
+                    val scale = if (originalBitmap.width > 1080 || originalBitmap.height > 1080) 0.5f else 1.0f
+                    val targetW = (originalBitmap.width * scale).toInt().coerceAtLeast(1)
+                    val targetH = (originalBitmap.height * scale).toInt().coerceAtLeast(1)
+                    val scaledBitmap = if (scale < 1.0f) {
+                        Bitmap.createScaledBitmap(originalBitmap, targetW, targetH, true)
+                    } else {
+                        originalBitmap
+                    }
+                    val outputStream = ByteArrayOutputStream()
+                    scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 65, outputStream)
+                    if (scaledBitmap != originalBitmap) scaledBitmap.recycle()
+                    originalBitmap.recycle()
+                    val jpegBytes = outputStream.toByteArray()
+                    Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+                } else {
+                    cleanBase64
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not compress screenshot, using original base64: ${e.message}")
+                cleanBase64
+            }
+
+            Log.i(TAG, "Screenshot captured & compressed successfully for $currentPackage (${compressedBase64.length} chars)")
+            compressedBase64
         } catch (e: Exception) {
             Log.e(TAG, "Exception during Shizuku screenshot capture: ${e.message}", e)
             ShizukuManager.execShell("rm -f $TEMP_SCREEN_PATH")

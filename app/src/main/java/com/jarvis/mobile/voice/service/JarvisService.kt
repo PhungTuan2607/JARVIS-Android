@@ -274,7 +274,7 @@ class JarvisService : Service() {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
         }
 
-        private const val TIMEOUT_LISTENING_NO_SPEECH_MS = 30000L
+        private const val TIMEOUT_LISTENING_NO_SPEECH_MS = 15000L
         private const val TIMEOUT_THINKING_MS = 90000L
         private const val TTS_AUDIO_TAIL_DELAY_MS = 300L
         private const val MAX_HISTORY_MESSAGES = 10
@@ -1517,9 +1517,10 @@ class JarvisService : Service() {
             if (isListeningForConfirmation) {
                 onConfirmationTimeout()
             } else {
+                val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
                 handleVoiceError(
-                    hudMessage = "Không nghe thấy câu lệnh (${timeoutMs / 1000}s timeout)",
-                    speakText = "Tôi không nghe thấy câu lệnh, vui lòng thử lại."
+                    hudMessage = "Môi trường ồn hoặc không nghe rõ (${timeoutMs / 1000}s)",
+                    speakText = "Thưa ${title}, môi trường xung quanh khá ồn nên tôi chưa nghe rõ câu lệnh. Ngài vui lòng thử lại nhé."
                 )
             }
         }
@@ -2392,24 +2393,19 @@ class JarvisService : Service() {
             return
         }
         val notification = buildNotification(JarvisState.Standby)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 )
-            } catch (e: Exception) {
-                Log.e(TAG, "startForeground MICROPHONE failed: ${e.message}", e)
-                stopSelf()
-            }
-        } else {
-            try {
+            } else {
                 startForeground(NOTIFICATION_ID, notification)
-            } catch (e: Exception) {
-                Log.e(TAG, "startForeground failed: ${e.message}", e)
-                stopSelf()
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground MICROPHONE failed (Android 14/15 FGS restriction): ${e.message}", e)
+            postProactiveNotification(this, "J.A.R.V.I.S đang chạy ngầm ở chế độ chờ.")
         }
     }
 
