@@ -125,28 +125,40 @@ object AudioUtils {
     fun hasSpeechEnergy(
         chunks: List<ByteArray>,
         noiseFloorRms: Double = 50.0,
-        minRmsThreshold: Double = 300.0,
+        minRmsThreshold: Double = 250.0,
         minSpeechFrames: Int = 3
     ): SpeechEnergyResult {
         if (chunks.isEmpty()) {
             return SpeechEnergyResult(false, 0.0, 0, noiseFloorRms)
         }
 
+        val safeNoiseFloor = noiseFloorRms.coerceAtLeast(30.0)
+        val cutoff = maxOf(minRmsThreshold, safeNoiseFloor * 1.6)
+
         var maxRms = 0.0
         var speechFrameCount = 0
+        var activeFrameCount = 0
         var totalZcr = 0.0
 
         for (chunk in chunks) {
             val rms = computeRms(chunk)
             if (rms > maxRms) maxRms = rms
 
-            if (isVoicedChunk(chunk, noiseFloorRms, minRmsThreshold)) {
-                speechFrameCount++
-                totalZcr += computeZcr(chunk)
+            if (rms >= cutoff) {
+                activeFrameCount++
+                if (isVoicedChunk(chunk, safeNoiseFloor, minRmsThreshold)) {
+                    speechFrameCount++
+                    totalZcr += computeZcr(chunk)
+                }
             }
         }
 
-        val voicedRatio = speechFrameCount.toDouble() / chunks.size
+        // Evaluate voicedRatio against active frames (above RMS threshold) instead of total pre-roll buffer size
+        val voicedRatio = if (activeFrameCount > 0) {
+            speechFrameCount.toDouble() / activeFrameCount
+        } else {
+            0.0
+        }
         val avgZcr = if (speechFrameCount > 0) totalZcr / speechFrameCount else 0.0
         val hasSpeech = maxRms >= minRmsThreshold && speechFrameCount >= minSpeechFrames
 
@@ -154,7 +166,7 @@ object AudioUtils {
             hasSpeech = hasSpeech,
             maxRms = maxRms,
             speechFrameCount = speechFrameCount,
-            noiseFloorRms = noiseFloorRms,
+            noiseFloorRms = safeNoiseFloor,
             voicedRatio = voicedRatio,
             avgZcr = avgZcr
         )

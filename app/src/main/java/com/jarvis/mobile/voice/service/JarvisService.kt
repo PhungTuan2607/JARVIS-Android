@@ -2185,9 +2185,16 @@ class JarvisService : Service() {
         DOUBLE_PULSE
     }
 
+    private var lastHapticTimeMs = 0L
+
     @SuppressLint("MissingPermission")
     private fun triggerHapticFeedback(pattern: HapticPattern = HapticPattern.TICK) {
         if (!hapticFeedbackEnabled) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastHapticTimeMs < 2000L) {
+            return
+        }
+        lastHapticTimeMs = now
         try {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator

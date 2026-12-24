@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
+import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
@@ -117,22 +119,39 @@ class ONNXSpeakerVerifier(
         }
 
         // 1b. Strict Speech & Wind Gate Check (Voiced/SNR/Speech energy/Wind)
+        val safeNoiseFloor = noiseFloorRms.coerceAtLeast(30.0)
+        val lenMs = (totalBytes * 1000L) / 32000L
         val speechCheck = AudioUtils.hasSpeechEnergy(
             chunks = pcmChunks,
-            noiseFloorRms = noiseFloorRms,
-            minRmsThreshold = 300.0,
+            noiseFloorRms = safeNoiseFloor,
+            minRmsThreshold = 250.0,
             minSpeechFrames = 3
         )
         val hasWindNoise = pcmChunks.any { AudioUtils.isWindOrBlowingNoise(it) }
-        if (!speechCheck.hasSpeech || speechCheck.voicedRatio < 0.25 || hasWindNoise) {
-            Log.w(TAG, "Speech/Wind Gate failed: maxRms=${speechCheck.maxRms} speechFrames=${speechCheck.speechFrameCount} voicedRatio=${speechCheck.voicedRatio} hasWind=$hasWindNoise noiseFloor=$noiseFloorRms. Rejecting verification -> PUBLIC_ONLY (no cosine computed).")
+        val snrDb = 20.0 * log10(maxOf(speechCheck.maxRms, 1.0) / maxOf(safeNoiseFloor, 1.0))
+
+        val rejectReason = when {
+            hasWindNoise -> "reason=wind"
+            !speechCheck.hasSpeech -> "reason=rms (maxRms=${speechCheck.maxRms} < 250)"
+            speechCheck.voicedRatio < 0.25 -> "reason=voiced (voicedRatio=${speechCheck.voicedRatio} < 0.25)"
+            snrDb < 2.0 -> "reason=snr (snr=${snrDb}dB < 2.0)"
+            else -> null
+        }
+
+        if (rejectReason != null) {
+            Log.w(
+                TAG,
+                "Speech/Wind Gate REJECT $rejectReason (lenMs=${lenMs}ms, maxRms=${speechCheck.maxRms}, noiseFloor=$safeNoiseFloor, snr=${String.format(
+                    Locale.US, "%.1f", snrDb)}dB, voicedRatio=${String.format(Locale.US, "%.2f", speechCheck.voicedRatio)}, avgZcr=${String.format(
+                    Locale.US, "%.2f", speechCheck.avgZcr)}). Decision=PUBLIC_ONLY (no cosine computed)."
+            )
             return@withContext VerificationResult(
                 ownerId = null,
                 name = null,
                 score = 0f,
                 matchedTemplateId = null,
                 appliedThreshold = defaultAdaptiveThreshold,
-                noiseFloorRms = noiseFloorRms,
+                noiseFloorRms = safeNoiseFloor,
                 decision = VerificationDecision.PUBLIC_ONLY
             )
         }
