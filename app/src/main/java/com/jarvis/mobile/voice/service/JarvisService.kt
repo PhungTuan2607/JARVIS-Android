@@ -1562,14 +1562,47 @@ class JarvisService : Service() {
                         Log.i(TAG, "STT ready")
                     }
 
+                    override fun onBeginningOfSpeech() {
+                        Log.i(TAG, "STT onBeginningOfSpeech: speech started by user. Resetting initial timeout timer.")
+                        cancelListeningTimeout()
+                        listeningTimeoutRunnable = Runnable {
+                            Log.w(TAG, "STT error: Post-speech silence timeout (8s silence after speech started)")
+                            _audioLevel.value = 0f
+                            if (isListeningForConfirmation) {
+                                onConfirmationTimeout()
+                            } else {
+                                val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
+                                handleVoiceError(
+                                    hudMessage = "Không nghe rõ câu lệnh",
+                                    speakText = "Thưa ${title}, tôi không nghe rõ câu lệnh, vui lòng thử lại."
+                                )
+                            }
+                        }
+                        mainHandler.postDelayed(listeningTimeoutRunnable!!, 8000L)
+                    }
+
                     override fun onLevel(level: Float) {
                         _audioLevel.value = level
                     }
 
                     override fun onPartialResult(text: String) {
-                        Log.d(TAG, "STT partial result received (chars=${text.length})")
+                        Log.d(TAG, "STT partial result received (chars=${text.length}): '$text'")
                         if (_state.value is JarvisState.Listening) {
                             updateState(JarvisState.Listening(partialText = text))
+                        }
+                        // Reset post-partial silence timeout timer (7s silence) so listening is not cut short while speaking
+                        cancelListeningTimeout()
+                        if (text.isNotBlank()) {
+                            listeningTimeoutRunnable = Runnable {
+                                Log.i(TAG, "STT post-partial 7s silence elapsed -> auto-finalizing partial text: '$text'")
+                                _audioLevel.value = 0f
+                                if (isListeningForConfirmation) {
+                                    onConfirmationResult(text)
+                                } else {
+                                    transitionToThinking(text)
+                                }
+                            }
+                            mainHandler.postDelayed(listeningTimeoutRunnable!!, 7000L)
                         }
                     }
 

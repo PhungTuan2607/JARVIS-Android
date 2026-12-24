@@ -1204,18 +1204,20 @@ class HomeViewModel @JvmOverloads constructor(
                 }
                 val list = mutableListOf<OwnerUiModel>()
                 val t1 = templates.find { it.id == 1 }
+                val isT1Valid = t1 != null && t1.backend == "ECAPA" && t1.dimension == 192
                 val t1DefaultName = VoicePersona.resolveOwnerTitle(1, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-                list.add(OwnerUiModel(id = 1, name = t1?.name?.ifBlank { null } ?: t1DefaultName, isEnrolled = t1 != null, threshold = t1?.thresholdOverride))
+                list.add(OwnerUiModel(id = 1, name = t1?.name?.ifBlank { null } ?: t1DefaultName, isEnrolled = isT1Valid, threshold = t1?.thresholdOverride))
 
                 val t2 = templates.find { it.id == 2 }
+                val isT2Valid = t2 != null && t2.backend == "ECAPA" && t2.dimension == 192
                 val t2DefaultName = VoicePersona.resolveOwnerTitle(2, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
                 if (t2 != null || list.any { it.isEnrolled }) {
-                    list.add(OwnerUiModel(id = 2, name = t2?.name?.ifBlank { null } ?: t2DefaultName, isEnrolled = t2 != null, threshold = t2?.thresholdOverride))
+                    list.add(OwnerUiModel(id = 2, name = t2?.name?.ifBlank { null } ?: t2DefaultName, isEnrolled = isT2Valid, threshold = t2?.thresholdOverride))
                 }
 
                 _ownerList.value = list
                 _ui.value = _ui.value.copy(ownerList = list)
-                _isOwnerVoiceEnrolled.value = templates.isNotEmpty()
+                _isOwnerVoiceEnrolled.value = isT1Valid || isT2Valid
             } catch (e: Exception) {
                 Log.e(TAG, "Unable to read owner templates list", e)
             }

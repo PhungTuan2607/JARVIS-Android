@@ -78,6 +78,26 @@ object AudioUtils {
         return ratio.coerceIn(0.0, 1.0)
     }
 
+    /**
+     * Detects if audio chunk exhibits turbulent wind blowing / heavy breathing noise characteristics:
+     * - Extremely high ZCR (> 0.42) with high amplitude (unvoiced wind turbulence)
+     * - Extremely low ZCR (< 0.008) with high RMS (low-frequency wind DC pop/rumble)
+     */
+    fun isWindOrBlowingNoise(shorts: ShortArray): Boolean {
+        if (shorts.size < 64) return false
+        val rms = computeRms(shorts)
+        if (rms < 350.0) return false
+        val zcr = computeZcr(shorts)
+        return zcr > 0.42 || zcr < 0.008
+    }
+
+    fun isWindOrBlowingNoise(chunk: ByteArray): Boolean {
+        if (chunk.isEmpty()) return false
+        val shorts = ShortArray(chunk.size / 2)
+        ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
+        return isWindOrBlowingNoise(shorts)
+    }
+
     fun isVoicedChunk(
         chunk: ByteArray,
         noiseFloorRms: Double = 50.0,
@@ -86,6 +106,7 @@ object AudioUtils {
         val shorts = ShortArray(chunk.size / 2)
         ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
         if (shorts.isEmpty()) return false
+        if (isWindOrBlowingNoise(shorts)) return false
 
         val rms = computeRms(shorts)
         val cutoff = maxOf(minRmsThreshold, noiseFloorRms * 1.8)

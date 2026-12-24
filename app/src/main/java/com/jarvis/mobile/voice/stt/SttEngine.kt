@@ -9,6 +9,7 @@ interface SttEngine {
 
     interface Listener {
         fun onReady()
+        fun onBeginningOfSpeech() {}
         fun onLevel(level: Float) {}
         fun onPartialResult(text: String)
         fun onFinalResult(text: String)

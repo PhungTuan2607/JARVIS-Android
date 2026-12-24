@@ -116,15 +116,16 @@ class ONNXSpeakerVerifier(
             )
         }
 
-        // 1b. Speech Gate Check (Voiced/SNR/Speech energy)
+        // 1b. Strict Speech & Wind Gate Check (Voiced/SNR/Speech energy/Wind)
         val speechCheck = AudioUtils.hasSpeechEnergy(
             chunks = pcmChunks,
             noiseFloorRms = noiseFloorRms,
-            minRmsThreshold = 250.0,
+            minRmsThreshold = 300.0,
             minSpeechFrames = 3
         )
-        if (!speechCheck.hasSpeech) {
-            Log.w(TAG, "Speech Gate failed: maxRms=${speechCheck.maxRms} speechFrames=${speechCheck.speechFrameCount} voicedRatio=${speechCheck.voicedRatio} noiseFloor=$noiseFloorRms. Rejecting verification -> PUBLIC_ONLY.")
+        val hasWindNoise = pcmChunks.any { AudioUtils.isWindOrBlowingNoise(it) }
+        if (!speechCheck.hasSpeech || speechCheck.voicedRatio < 0.25 || hasWindNoise) {
+            Log.w(TAG, "Speech/Wind Gate failed: maxRms=${speechCheck.maxRms} speechFrames=${speechCheck.speechFrameCount} voicedRatio=${speechCheck.voicedRatio} hasWind=$hasWindNoise noiseFloor=$noiseFloorRms. Rejecting verification -> PUBLIC_ONLY (no cosine computed).")
             return@withContext VerificationResult(
                 ownerId = null,
                 name = null,

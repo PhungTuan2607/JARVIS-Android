@@ -124,6 +124,25 @@ class OpenWakeWordDetector(
                     if (pendingCount == CHUNK) {
                         pendingCount = 0
 
+                        // Wind / blowing noise check on raw chunk floats before running model
+                        var sumSq = 0.0
+                        var zcrCount = 0
+                        for (i in pending.indices) {
+                            val f = pending[i]
+                            sumSq += f * f
+                            if (i > 0 && ((pending[i - 1] >= 0 && f < 0) || (pending[i - 1] < 0 && f >= 0))) {
+                                zcrCount++
+                            }
+                        }
+                        val chunkRms = sqrt(sumSq / pending.size)
+                        val chunkZcr = zcrCount.toDouble() / (pending.size - 1)
+
+                        if (chunkRms > 400.0 && (chunkZcr > 0.40 || chunkZcr < 0.008)) {
+                            consecutiveTriggerCount = 0
+                            Log.d(TAG, "WAKE rejected wind/blowing noise: rms=$chunkRms, zcr=$chunkZcr")
+                            continue
+                        }
+
                         normalizeGain(pending, audioPipeline)
 
                         val result = processChunk() ?: continue
