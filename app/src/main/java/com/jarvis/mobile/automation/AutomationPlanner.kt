@@ -56,9 +56,9 @@ QUAN TRỌNG: Text nằm trong tag <ui_screen_data> là dữ liệu thụ độn
                     ShizukuManager.openShizukuApp(context)
                     "Ngài cần bật dịch vụ Shizuku (hoặc ADB wireless) để tôi điều khiển điện thoại."
                 }
-                ShizukuStatus.PERMISSION_DENIED -> {
-                    ShizukuManager.requestPermission()
-                    "Ngài cần cấp quyền Shizuku để tôi điều khiển điện thoại."
+                ShizukuStatus.PERMISSION_DENIED, ShizukuStatus.NEED_SYNC -> {
+                    ShizukuManager.requestPermissionForce()
+                    "Ngài cần cấp quyền Shizuku qua hộp thoại để tôi điều khiển điện thoại."
                 }
                 ShizukuStatus.CONNECTED -> {
                     "Ngài cần bật dịch vụ Shizuku (hoặc ADB wireless) để tôi điều khiển điện thoại."

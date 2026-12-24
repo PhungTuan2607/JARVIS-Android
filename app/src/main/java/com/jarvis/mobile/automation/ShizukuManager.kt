@@ -10,10 +10,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 
@@ -29,6 +32,7 @@ enum class ShizukuStatus {
     NOT_INSTALLED,
     NOT_RUNNING,
     PERMISSION_DENIED,
+    NEED_SYNC,
     CONNECTED
 }
 
@@ -46,6 +50,7 @@ object ShizukuManager {
 
     private var initialized = false
     private var appContext: Context? = null
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _statusFlow = MutableStateFlow(ShizukuStatus.NOT_RUNNING)
     val statusFlow: StateFlow<ShizukuStatus> = _statusFlow.asStateFlow()
@@ -173,18 +178,24 @@ object ShizukuManager {
 
     private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         val isGranted = (grantResult == PackageManager.PERMISSION_GRANTED)
-        Log.i(TAG, "[stage=permissionResult] Shizuku permission result listener triggered: requestCode=$requestCode, grantResult=$grantResult (${if (isGranted) "GRANTED" else "DENIED"}). ${getContextStateSummary()}")
+        Log.i(TAG, "[stage=permissionResult] requestCode=$requestCode, grantResult=$grantResult (${if (isGranted) "GRANTED" else "DENIED"}). ${getContextStateSummary()}")
         if (isGranted) {
             Log.i(TAG, "[stage=permissionResult] Shizuku permission granted via dialog successfully!")
             setRequestedViaDialog(true)
             _lastErrorFlow.value = null
+            _statusFlow.value = ShizukuStatus.CONNECTED
+            updateStatus()
+            ioScope.launch {
+                val res = execShell("id")
+                Log.i(TAG, "[stage=execShell] Post-grant check exitCode=${res.exitCode}, stdout='${res.output}', stderr='${res.error}'")
+            }
         } else {
             val errMessage = "Người dùng hoặc hệ thống chưa chấp thuận cấp quyền Shizuku (grantResult=$grantResult)."
             Log.w(TAG, "[stage=permissionResult] $errMessage ${getContextStateSummary()}")
             setRequestedViaDialog(false)
             _lastErrorFlow.value = errMessage
+            updateStatus()
         }
-        updateStatus()
     }
 
     fun init(context: Context) {
@@ -312,7 +323,8 @@ object ShizukuManager {
 
         val status = when {
             running && perm && requestedViaDialog -> ShizukuStatus.CONNECTED
-            running && (!perm || !requestedViaDialog) -> ShizukuStatus.PERMISSION_DENIED
+            running && perm && !requestedViaDialog -> ShizukuStatus.NEED_SYNC
+            running && !perm -> ShizukuStatus.PERMISSION_DENIED
             installed -> ShizukuStatus.NOT_RUNNING
             else -> ShizukuStatus.NOT_INSTALLED
         }
@@ -328,27 +340,53 @@ object ShizukuManager {
         _statusFlow.value = newStatus
     }
 
+    fun resetPermissionSync(context: Context? = null) {
+        setRequestedViaDialog(false, context)
+        _lastErrorFlow.value = null
+        Log.i(TAG, "[stage=resetSync] Cleared local requestedViaDialog flag and refreshing status.")
+        updateStatus(context)
+    }
+
+    private fun ensurePermissionListenerRegistered() {
+        try {
+            Shizuku.removeRequestPermissionResultListener(permissionResultListener)
+        } catch (_: Throwable) {
+            // Listener may not have been registered yet.
+        }
+        try {
+            Shizuku.addRequestPermissionResultListener(permissionResultListener)
+            Log.d(TAG, "[stage=requestPerm] Permission result listener registered.")
+        } catch (t: Throwable) {
+            Log.e(TAG, "[stage=requestPerm] Failed to register permission listener: ${t.javaClass.name}: ${t.message}", t)
+        }
+    }
+
     fun requestPermission(requestCode: Int = REQUEST_CODE_PERMISSION) {
+        requestPermissionForce(requestCode)
+    }
+
+    fun requestPermissionForce(requestCode: Int = REQUEST_CODE_PERMISSION) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Log.i(TAG, "[stage=requestPerm] requestPermission called on background thread '${Thread.currentThread().name}'. Dispatching to Main Thread Handler...")
+            Log.i(TAG, "[stage=requestPerm] requestPermissionForce called on background thread '${Thread.currentThread().name}'. Dispatching to Main Thread Handler...")
             Handler(Looper.getMainLooper()).post {
-                requestPermission(requestCode)
+                requestPermissionForce(requestCode)
             }
             return
         }
 
+        ensurePermissionListenerRegistered()
         Log.i(TAG, "[stage=requestPerm] Calling requestPermission(requestCode=$requestCode) on Main thread. ${getContextStateSummary()}")
 
         if (!isRunning()) {
-            val errStr = "Dịch vụ Shizuku chưa chạy (pingBinder=false). Không thể gọi Shizuku.requestPermission vì sẽ ném IllegalStateException! Mở ứng dụng Shizuku để bật dịch vụ."
-            Log.w(TAG, "[stage=requestPerm] $errStr ${getContextStateSummary()}")
+            val errStr = "Shizuku chưa chạy"
+            Log.w(TAG, "[stage=requestPerm] $errStr (pingBinder=false). Opening Shizuku app. ${getContextStateSummary()}")
             _lastErrorFlow.value = errStr
             appContext?.let { openShizukuApp(it) }
             return
         }
 
         try {
-            Log.i(TAG, "[stage=requestPerm] Invoking Shizuku.requestPermission($requestCode)...")
+            Log.i(TAG, "[stage=requestPerm] Invoking Shizuku.requestPermission($requestCode) (forced, ignoring cached state)...")
             Shizuku.requestPermission(requestCode)
             Log.i(TAG, "[stage=requestPerm] Shizuku.requestPermission($requestCode) executed without immediate exception.")
         } catch (t: Throwable) {

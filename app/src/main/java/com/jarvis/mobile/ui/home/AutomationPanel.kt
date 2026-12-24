@@ -62,16 +62,15 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
+        Column(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val (shizukuBtnText, shizukuBtnColor, shizukuBtnIcon) = when (shizukuStatus) {
-                ShizukuStatus.CONNECTED -> Triple("Shizuku: Đã ủy quyền", JC.ChipOn, Icons.Filled.Refresh)
-                ShizukuStatus.PERMISSION_DENIED -> Triple("Cấp quyền Shizuku", JC.Blue, Icons.Filled.VpnKey)
+                ShizukuStatus.CONNECTED -> Triple("Đồng bộ Shizuku Manager", JC.ChipOn, Icons.Filled.Refresh)
+                ShizukuStatus.NEED_SYNC, ShizukuStatus.PERMISSION_DENIED -> Triple("Cấp quyền Shizuku (Mở hộp thoại)", JC.Blue, Icons.Filled.VpnKey)
                 ShizukuStatus.NOT_RUNNING -> Triple("Mở Shizuku", JC.Blue, Icons.Filled.Terminal)
                 ShizukuStatus.NOT_INSTALLED -> Triple("Cài đặt Shizuku", JC.Blue, Icons.Filled.Terminal)
             }
@@ -79,21 +78,14 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
             Button(
                 onClick = {
                     try {
-                        Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked Shizuku button (status=$shizukuStatus). ${ShizukuManager.getContextStateSummary(context)}")
+                        Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked primary Shizuku button (status=$shizukuStatus). ${ShizukuManager.getContextStateSummary(context)}")
                         when (shizukuStatus) {
-                            ShizukuStatus.CONNECTED -> {
-                                ShizukuManager.updateStatus(context)
-                                scope.launch {
-                                    val res = ShizukuManager.testShellPermission()
-                                    Log.i("ShizukuDebug", "[stage=ui_panel_click] Shizuku testShellPermission exitCode=${res.exitCode} out='${res.output}' err='${res.error}'")
-                                }
-                            }
-                            ShizukuStatus.PERMISSION_DENIED -> {
-                                Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked 'Cấp quyền Shizuku'. Calling requestPermission()...")
-                                ShizukuManager.requestPermission()
+                            ShizukuStatus.CONNECTED, ShizukuStatus.NEED_SYNC, ShizukuStatus.PERMISSION_DENIED -> {
+                                Log.i("ShizukuDebug", "[stage=ui_panel_click] Calling ShizukuManager.requestPermissionForce()...")
+                                ShizukuManager.requestPermissionForce()
                             }
                             ShizukuStatus.NOT_RUNNING, ShizukuStatus.NOT_INSTALLED -> {
-                                Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked 'Mở/Cài đặt Shizuku'. Calling openShizukuApp()...")
+                                Log.i("ShizukuDebug", "[stage=ui_panel_click] Calling openShizukuApp()...")
                                 ShizukuManager.openShizukuApp(context)
                             }
                         }
@@ -106,53 +98,59 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                     contentColor = JC.TextMain
                 ),
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Icon(
                     shizukuBtnIcon,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp)
                 )
-                Spacer(Modifier.width(4.dp))
-                Text(shizukuBtnText, fontSize = 11.sp)
+                Spacer(Modifier.width(6.dp))
+                Text(shizukuBtnText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
 
-            Button(
-                onClick = {
-                    try {
-                        Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked 'Quản lý trong Shizuku'")
-                        ShizukuManager.openShizukuApp(context)
-                    } catch (t: Throwable) {
-                        Log.e("ShizukuDebug", "[stage=ui_panel_click] Exception opening Shizuku app: ${t.message}", t)
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = JC.ChipOn, contentColor = JC.TextMain),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Quản lý trong Shizuku", fontSize = 11.sp)
-            }
+                Button(
+                    onClick = {
+                        try {
+                            Log.i("ShizukuDebug", "[stage=ui_panel_click] User clicked 'Mở Shizuku'")
+                            ShizukuManager.openShizukuApp(context)
+                        } catch (t: Throwable) {
+                            Log.e("ShizukuDebug", "[stage=ui_panel_click] Exception opening Shizuku app: ${t.message}", t)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = JC.ChipOn, contentColor = JC.TextMain),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Mở Shizuku", fontSize = 11.sp)
+                }
 
-            Button(
-                onClick = {
-                    try {
-                        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(intent)
-                    } catch (_: Exception) {}
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = JC.ChipOn, contentColor = JC.TextMain),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Quyền đọc thông báo", fontSize = 11.sp)
+                Button(
+                    onClick = {
+                        try {
+                            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        } catch (_: Exception) {}
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = JC.ChipOn, contentColor = JC.TextMain),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Quyền đọc thông báo", fontSize = 11.sp)
+                }
             }
         }
 
@@ -168,17 +166,22 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                     ShizukuStatus.CONNECTED -> Triple(
                         "Shizuku: Đã ủy quyền (qua Shizuku)",
                         JC.Green,
-                        "Dịch vụ Shizuku đang chạy và JARVIS đã được cấp quyền qua Shizuku dialog. JARVIS có thể tự động thực hiện thao tác qua Shizuku shell."
+                        "Dịch vụ Shizuku đang chạy và JARVIS đã được cấp quyền qua hộp thoại Shizuku Manager. Có thể bấm 'Đồng bộ Shizuku Manager' nếu muốn yêu cầu lại quyền."
+                    )
+                    ShizukuStatus.NEED_SYNC -> Triple(
+                        "Chưa ủy quyền qua Shizuku Manager",
+                        JC.BlueLight,
+                        "Shizuku daemon đang trả trạng thái GRANTED trong bộ nhớ nhưng chưa đồng bộ qua hộp thoại ở phiên này. Vui lòng bấm 'Cấp quyền Shizuku (Mở hộp thoại)' để Shizuku Manager ghi nhận ứng dụng."
                     )
                     ShizukuStatus.PERMISSION_DENIED -> Triple(
-                        "Chưa cấp quyền Shizuku",
+                        "Chưa ủy quyền qua Shizuku Manager",
                         JC.BlueLight,
-                        "Dịch vụ Shizuku đang chạy trên thiết bị nhưng JARVIS chưa được xin quyền qua dialog Shizuku. Vui lòng bấm 'Cấp quyền Shizuku' để hiện dialog ủy quyền."
+                        "Dịch vụ Shizuku đang chạy trên thiết bị nhưng JARVIS chưa được cấp quyền qua hộp thoại Shizuku. Vui lòng bấm 'Cấp quyền Shizuku (Mở hộp thoại)'."
                     )
                     ShizukuStatus.NOT_RUNNING -> Triple(
                         "Shizuku chưa chạy",
                         JC.TextDim,
-                        "Đã cài đặt Shizuku nhưng dịch vụ chưa khởi chạy. Vui lòng mở app Shizuku và kích hoạt dịch vụ qua Wireless Debugging / ADB hoặc khởi động lại Shizuku sau reboot."
+                        "Shizuku không cần Internet nhưng cần bật Wireless Debugging / Wi-Fi hotspot hoặc ADB để khởi động server (hoặc mở app Shizuku để khởi động lại server)."
                     )
                     ShizukuStatus.NOT_INSTALLED -> Triple(
                         "Shizuku chưa cài đặt",
@@ -225,6 +228,42 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
                         )
+                    }
+
+                    if (shizukuStatus == ShizukuStatus.CONNECTED || shizukuStatus == ShizukuStatus.NEED_SYNC) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (shizukuStatus == ShizukuStatus.CONNECTED) {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val res = ShizukuManager.testShellPermission()
+                                            Log.i("ShizukuDebug", "[stage=ui_panel_click] testShellPermission exitCode=${res.exitCode} out='${res.output}' err='${res.error}'")
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = JC.ChipOn, contentColor = JC.TextMain),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Kiểm tra shell (id)", fontSize = 11.sp)
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    ShizukuManager.resetPermissionSync(context)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = JC.ChipOff, contentColor = JC.TextBody),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text("Reset đồng bộ", fontSize = 11.sp)
+                            }
+                        }
                     }
                 }
             }
