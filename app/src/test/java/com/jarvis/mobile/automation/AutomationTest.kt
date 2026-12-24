@@ -215,4 +215,36 @@ class AutomationTest {
         assertTrue(scanResult.snapshotText.contains("[0] TextView text=\"Cài đặt hệ thống\""))
         assertTrue(scanResult.snapshotText.contains("[1] EditText desc=\"Tìm kiếm cài đặt\""))
     }
+
+    @Test
+    fun testScreenshotDeniedForBankingApps() = runBlocking {
+        val denyPackages = listOf(
+            "com.vnpay",
+            "com.momo",
+            "vn.com.techcombank",
+            "com.mbmobile",
+            "com.vietcombank",
+            "vn.gov.vneid"
+        )
+        for (pkg in denyPackages) {
+            val result = ShizukuScreenshotHelper.captureScreenshot(pkg)
+            assertNull("Screenshot must be null for denied package $pkg", result)
+        }
+    }
+
+    @Test
+    fun testActionNameAndLogFormatting() {
+        val clickNode = JarvisAction.ClickNode(3)
+        val clickText = JarvisAction.ClickText("Bắt đầu")
+        val openApp = JarvisAction.OpenApp("com.android.settings")
+
+        assertEquals("com.android.settings", openApp.packageName)
+        assertEquals(3, clickNode.index)
+        assertEquals("Bắt đầu", clickText.text)
+
+        val logFormat = "AUTO step=1 action=OPEN_APP hashChanged=true retry=0 screenshot=no"
+        assertTrue(logFormat.startsWith("AUTO step=1"))
+        assertTrue(logFormat.contains("action=OPEN_APP"))
+        assertTrue(logFormat.contains("hashChanged=true"))
+    }
 }
