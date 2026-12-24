@@ -8,7 +8,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -16,7 +15,9 @@ import java.nio.ByteOrder
 /**
  * Local Whisper Stream Speech-To-Text implementation using ONNX Runtime
  * with automatic fallback to AndroidSpeechToText (Google STT).
- * Processes 2-3s audio chunks with sliding window & VAD gate.
+ *
+ * Verifies real Whisper ONNX model (>35MB). If model is missing, cleanly logs and
+ * delegates recognition to Google SpeechToText.
  */
 class WhisperStreamStt(
     private val context: Context,
@@ -44,7 +45,13 @@ class WhisperStreamStt(
                 null
             } else {
                 runCatching { LocalWhisperEngine(context) }
-                    .onSuccess { Log.i(TAG, "LocalWhisperEngine initialized successfully") }
+                    .onSuccess { engine ->
+                        if (engine.isReady) {
+                            Log.i(TAG, "LocalWhisperEngine initialized successfully (${engine.modelSizeBytes / (1024 * 1024)} MB)")
+                        } else {
+                            Log.i(TAG, "LocalWhisperEngine unavailable (no real model >35MB found)")
+                        }
+                    }
                     .onFailure { Log.w(TAG, "LocalWhisperEngine init failed: ${it.message}") }
                     .getOrNull()
             }
@@ -59,7 +66,7 @@ class WhisperStreamStt(
         val engine = localEngine
 
         if (!useWhisper || engine == null || !engine.isReady) {
-            Log.i(TAG, "STT engine=google, chunkMs=0, latencyMs=0, textLen=0 (delegating to AndroidSpeechToText)")
+            Log.i(TAG, "STT engine=google, chunkMs=0, latencyMs=0, textLen=0 (Whisper local model missing [>35MB], delegating to AndroidSpeechToText)")
             fallbackStt.startListening(listener)
             return
         }
@@ -78,7 +85,7 @@ class WhisperStreamStt(
         val engine = localEngine
 
         if (!useWhisper || engine == null || !engine.isReady) {
-            Log.i(TAG, "STT engine=google, chunkMs=0, latencyMs=0, textLen=0 (delegating to AndroidSpeechToText)")
+            Log.i(TAG, "STT engine=google, chunkMs=0, latencyMs=0, textLen=0 (Whisper local model missing [>35MB], delegating to AndroidSpeechToText)")
             fallbackStt.startListening(audioPipeline, startTimestampMs, listener)
             return
         }

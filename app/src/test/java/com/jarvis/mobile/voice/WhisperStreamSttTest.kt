@@ -68,10 +68,10 @@ class WhisperStreamSttTest {
             override fun onError(message: String) {}
         }
 
-        listener.onPartialResult("jarvis thời tiết")
-        assertEquals("jarvis thời tiết", partialResult)
+        listener.onPartialResult("thời tiết")
+        assertEquals("thời tiết", partialResult)
 
-        listener.onFinalResult("jarvis thời tiết hôm nay")
-        assertEquals("jarvis thời tiết hôm nay", finalResult)
+        listener.onFinalResult("thời tiết hôm nay")
+        assertEquals("thời tiết hôm nay", finalResult)
     }
 }
