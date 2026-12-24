@@ -1,7 +1,6 @@
 package com.jarvis.mobile.domain.notification
 
 import android.util.Log
-import com.jarvis.mobile.automation.AutomationSecurity
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.UserInput
 
@@ -10,16 +9,16 @@ class NotificationClassifier {
     companion object {
         private const val TAG = "NotificationClassifier"
 
-        private val AD_KEYWORDS = listOf(
-            "khuyến mãi", "ưu đãi", "lãi suất", "vay vốn", "vay", "tri ân",
-            "chúc mừng sinh nhật", "chúc mừng", "quà tặng", "nhận quà", "voucher", "vouchers",
-            "sale", "đăng ký ngay", "giảm giá", "chiết khấu", "mở thẻ ngay", "mở thẻ", "đăng nhập",
-            "sắp hết hạn", "trúng thưởng", "mở tài khoản"
+        // Explicit promo / ad keywords (pure advertising, discounts, loan offers, marketing)
+        private val PURE_AD_KEYWORDS = listOf(
+            "khuyến mãi", "ưu đãi", "lãi suất", "vay vốn", "vay tiền", "tri ân",
+            "quà tặng", "nhận quà", "voucher", "vouchers", "chiết khấu", "mở thẻ ngay",
+            "trúng thưởng", "hoàn tiền ngay", "đăng ký ngay", "đăng nhập nhận"
         )
 
         private val TRANS_IN_KEYWORDS = listOf(
-            "cộng", "ghi có", "nhận được tiền", "biến động tăng",
-            "chuyển tiền đến", "vừa chuyển cho bạn", "tiền vào", "nạp tiền thành công"
+            "cộng", "ghi có", "nhận được", "biến động tăng",
+            "chuyển tiền đến", "vừa chuyển cho bạn", "tiền vào", "nạp tiền thành công", "nhận tiền"
         )
 
         private val TRANS_OUT_KEYWORDS = listOf(
@@ -36,60 +35,55 @@ class NotificationClassifier {
             "com.whatsapp",
             "com.google.android.apps.messaging",
             "com.samsung.android.messaging",
-            "org.thoughtcrime.securesms"
+            "org.thoughtcrime.securesms",
+            "com.viber.voip",
+            "com.skype.raider",
+            "jp.naver.line.android"
         )
     }
 
     fun quickClassify(packageName: String, title: String, text: String): NotificationCategory {
         val content = "$title $text".lowercase()
-        val isBankPkg = AutomationSecurity.isPackageDenied(packageName)
 
-        // Check for Advertisement / Bank Promo first
-        val containsAdKeyword = AD_KEYWORDS.any { content.contains(it) }
-        if (containsAdKeyword) {
-            if (isBankPkg) {
-                Log.i(TAG, "SKIP bank promo text from pkg=$packageName: title=$title text=$text")
+        // 1. Real Transaction Check (Highest priority: Bank transactions with + / - / cộng / trừ / amount are NEVER skipped!)
+        val hasAmount = CURRENCY_REGEX.containsMatchIn(content) || content.contains("+") || content.contains("-")
+        val isTransIn = TRANS_IN_KEYWORDS.any { content.contains(it) }
+        val isTransOut = TRANS_OUT_KEYWORDS.any { content.contains(it) }
+
+        if (hasAmount || isTransIn || isTransOut) {
+            if (isTransIn || content.contains("+")) {
+                Log.d(TAG, "Classified as TRANSACTION_IN from pkg=$packageName: title=$title text=$text")
+                return NotificationCategory.TRANSACTION_IN
             }
+            if (isTransOut || content.contains("-")) {
+                Log.d(TAG, "Classified as TRANSACTION_OUT from pkg=$packageName: title=$title text=$text")
+                return NotificationCategory.TRANSACTION_OUT
+            }
+        }
+
+        // 2. Pure Advertisement / Promo Check (Only skip if it's explicitly promo/ad text AND not a real transaction)
+        val containsPureAd = PURE_AD_KEYWORDS.any { content.contains(it) }
+        if (containsPureAd) {
+            Log.i(TAG, "Classified as ADVERTISEMENT (promo keyword detected) from pkg=$packageName: title=$title text=$text")
             return NotificationCategory.ADVERTISEMENT
         }
 
-        // For Bank App notifications: require explicit currency/amount pattern and real transaction keyword
-        if (isBankPkg) {
-            val hasAmount = CURRENCY_REGEX.containsMatchIn(content) || content.contains("+") || content.contains("-")
-            val isTransIn = TRANS_IN_KEYWORDS.any { content.contains(it) }
-            val isTransOut = TRANS_OUT_KEYWORDS.any { content.contains(it) }
-
-            if (!hasAmount || (!isTransIn && !isTransOut)) {
-                Log.i(TAG, "SKIP bank promo text from pkg=$packageName (no transaction amount/keyword): title=$title text=$text")
-                return NotificationCategory.ADVERTISEMENT
-            }
-
-            if (isTransIn) return NotificationCategory.TRANSACTION_IN
-            return NotificationCategory.TRANSACTION_OUT
-        }
-
-        // Non-bank notifications
-        if (TRANS_IN_KEYWORDS.any { content.contains(it) } || content.contains("+")) {
-            return NotificationCategory.TRANSACTION_IN
-        }
-
-        if (TRANS_OUT_KEYWORDS.any { content.contains(it) } || content.contains("-")) {
-            return NotificationCategory.TRANSACTION_OUT
-        }
-
-        // Check for Messaging Apps
+        // 3. Messaging Apps Check (Messenger, Zalo, Telegram, WhatsApp, SMS, Viber, Line, etc.)
         val isMessaging = MESSAGING_PACKAGES.any { packageName.lowercase().contains(it.lowercase()) }
         if (isMessaging) {
+            Log.d(TAG, "Classified as REAL_MESSAGE from pkg=$packageName: title=$title text=$text")
             return NotificationCategory.REAL_MESSAGE
         }
 
-        return NotificationCategory.UNKNOWN
+        // 4. General App Notifications
+        Log.d(TAG, "Classified as GENERAL from pkg=$packageName: title=$title text=$text")
+        return NotificationCategory.GENERAL
     }
 
     suspend fun classifyWithLLM(text: String, brain: Brain?): NotificationCategory {
-        if (brain == null || text.isBlank()) return NotificationCategory.UNKNOWN
+        if (brain == null || text.isBlank()) return NotificationCategory.GENERAL
         val prompt = """
-            Hãy phân loại thông báo sau thành đúng 1 trong các nhóm [ADVERTISEMENT, TRANSACTION_IN, TRANSACTION_OUT, REAL_MESSAGE, UNKNOWN]. Chỉ trả về duy nhất tên nhóm.
+            Hãy phân loại thông báo sau thành đúng 1 trong các nhóm [ADVERTISEMENT, TRANSACTION_IN, TRANSACTION_OUT, REAL_MESSAGE, GENERAL]. Chỉ trả về duy nhất tên nhóm.
             Nội dung thông báo: $text
         """.trimIndent()
 
@@ -102,11 +96,11 @@ class NotificationClassifier {
                 response.contains("TRANSACTION_IN") -> NotificationCategory.TRANSACTION_IN
                 response.contains("TRANSACTION_OUT") -> NotificationCategory.TRANSACTION_OUT
                 response.contains("REAL_MESSAGE") -> NotificationCategory.REAL_MESSAGE
-                else -> NotificationCategory.REAL_MESSAGE
+                else -> NotificationCategory.GENERAL
             }
         } catch (e: Exception) {
             Log.w(TAG, "classifyWithLLM failed: ${e.message}")
-            NotificationCategory.UNKNOWN
+            NotificationCategory.GENERAL
         }
     }
 }

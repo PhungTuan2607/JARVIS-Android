@@ -350,10 +350,28 @@ class ProactiveEventEngine(
                 val owner1Name = getOwnerName(1)
                 val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
                 val speakText = when (category) {
-                    NotificationCategory.TRANSACTION_IN -> "$addr, tài khoản vừa nhận được một khoản tiền."
-                    NotificationCategory.TRANSACTION_OUT -> "$addr, tài khoản vừa bị trừ tiền."
-                    NotificationCategory.REAL_MESSAGE -> "$addr, có tin nhắn mới từ $appName."
-                    else -> "$addr, ngài có thông báo mới từ $appName."
+                    NotificationCategory.TRANSACTION_IN, NotificationCategory.TRANSACTION_OUT -> {
+                        val detail = if (text.isNotBlank()) text else title
+                        "$addr, $appName thông báo: $detail"
+                    }
+                    NotificationCategory.REAL_MESSAGE -> {
+                        val sender = if (title.isNotBlank()) title else appName
+                        if (title.isNotBlank() && text.isNotBlank()) {
+                            "$addr, có tin nhắn mới từ $title trên $appName: $text"
+                        } else if (text.isNotBlank()) {
+                            "$addr, có tin nhắn mới từ $appName: $text"
+                        } else {
+                            "$addr, có tin nhắn mới từ $sender."
+                        }
+                    }
+                    else -> {
+                        val content = if (title.isNotBlank() && text.isNotBlank()) "$title: $text" else title.ifBlank { text }
+                        if (content.isNotBlank()) {
+                            "$addr, thông báo từ $appName: $content"
+                        } else {
+                            "$addr, ngài có thông báo mới từ $appName."
+                        }
+                    }
                 }
 
                 Log.i(TAG, "Notification Category $category -> speaking: '$speakText'")

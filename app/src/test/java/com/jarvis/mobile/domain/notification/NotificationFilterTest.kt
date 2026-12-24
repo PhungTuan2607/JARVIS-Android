@@ -34,6 +34,16 @@ class NotificationFilterTest {
     }
 
     @Test
+    fun testQuickClassifyTransactionInWithCongratulationWord() {
+        val result = classifier.quickClassify(
+            packageName = "com.mbmobile",
+            title = "MB Bank",
+            text = "Chúc mừng! Tài khoản 12345 cộng 1,000,000 VND. Số dư 5,000,000 VND."
+        )
+        assertEquals(NotificationCategory.TRANSACTION_IN, result)
+    }
+
+    @Test
     fun testQuickClassifyTransactionOut() {
         val result = classifier.quickClassify(
             packageName = "com.mbmobile",
@@ -46,21 +56,21 @@ class NotificationFilterTest {
     @Test
     fun testQuickClassifyRealMessage() {
         val result = classifier.quickClassify(
-            packageName = "com.zing.zalo",
-            title = "Nguyễn Văn A",
-            text = "Chào bạn, hôm nay có rảnh không?"
+            packageName = "com.facebook.orca",
+            title = "Messenger",
+            text = "Nguyễn Văn A: Chào bạn, hôm nay có rảnh không?"
         )
         assertEquals(NotificationCategory.REAL_MESSAGE, result)
     }
 
     @Test
-    fun testQuickClassifyUnknown() {
+    fun testQuickClassifyGeneralAppNotification() {
         val result = classifier.quickClassify(
             packageName = "com.some.randomApp",
             title = "Thông báo hệ thống",
             text = "Phiên bản mới đã sẵn sàng"
         )
-        assertEquals(NotificationCategory.UNKNOWN, result)
+        assertEquals(NotificationCategory.GENERAL, result)
     }
 
     @Test

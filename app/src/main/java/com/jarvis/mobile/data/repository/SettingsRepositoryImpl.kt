@@ -74,16 +74,27 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val DEFAULT_ALLOWED_APPS = setOf(
             "com.zing.zalo",
             "com.facebook.orca",
+            "com.facebook.katana",
             "org.telegram.messenger",
             "com.whatsapp",
             "com.vcb",
             "com.vietcombank",
             "com.mbmobile",
+            "com.mb.mobile",
             "com.techcombank",
+            "vn.com.techcombank",
+            "com.agribank.mobilebanking",
+            "com.msb.psb",
+            "com.vnpay",
+            "com.momo",
+            "com.zalopay",
             "com.google.android.apps.messaging",
             "com.android.mms",
+            "com.samsung.android.messaging",
             "com.google.android.calendar",
-            "com.android.calendar"
+            "com.android.calendar",
+            "com.google.android.gm",
+            "com.android.shell"
         )
     }
 

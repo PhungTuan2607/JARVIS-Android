@@ -1,7 +1,10 @@
 package com.jarvis.mobile.service
 
 import android.app.Notification
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -46,6 +49,22 @@ class JarvisNotificationListener : NotificationListenerService() {
                 recentNotifications.removeAt(recentNotifications.lastIndex)
             }
         }
+
+        fun openNotificationAccessSettings(context: Context) {
+            try {
+                val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to open notification listener settings: ${e.message}")
+            }
+        }
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        Log.i(TAG, "JarvisNotificationListener connected and ready.")
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -55,12 +74,13 @@ class JarvisNotificationListener : NotificationListenerService() {
         val notif = s.notification ?: return
         val extras = notif.extras ?: return
 
-        // BƯỚC 1 & 2: Bộ lọc Anti-Bubble & System Overlay
-        if (pkg == "android") {
-            Log.v(TAG, "Skipping system android overlay notification")
+        // 1. Skip System Android Overlay
+        if (pkg == "android" || pkg == "com.android.systemui") {
+            Log.v(TAG, "Skipping system overlay notification from $pkg")
             return
         }
 
+        // 2. Skip Messenger Chat Bubbles status indicator (ID 20001 or bubble text)
         if (pkg == "com.facebook.orca" && s.id == 20001) {
             Log.v(TAG, "Skipping Messenger Chat Bubbles status notification ID 20001")
             return
@@ -68,35 +88,14 @@ class JarvisNotificationListener : NotificationListenerService() {
 
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
         val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
-        val lowerTitle = rawTitle.lowercase()
         val lowerText = rawText.lowercase()
 
-        if (lowerTitle.contains("bong bóng chat") || lowerTitle == "messenger") {
-            Log.v(TAG, "Skipping Chat Bubble / Generic Messenger title notification: '$rawTitle'")
-            return
-        }
-
-        if (lowerText == "1 cuộc trò chuyện" ||
-            lowerText == "bắt đầu cuộc trò chuyện" ||
-            lowerText.contains("cuộc trò chuyện")
-        ) {
+        if (lowerText == "1 cuộc trò chuyện" || lowerText == "bắt đầu cuộc trò chuyện") {
             Log.v(TAG, "Skipping Chat Bubble status text notification: '$rawText'")
             return
         }
 
-        // BƯỚC 3: Dọn dẹp Log (sử dụng Log.v)
-        val hasMessagingStyle = extras.containsKey("android.messages")
-        Log.v("NOTIF_DEBUG", "==== NEW NOTIFICATION ====")
-        Log.v("NOTIF_DEBUG", "Package: $pkg | ID: ${s.id} | Tag: ${s.tag}")
-        Log.v("NOTIF_DEBUG", "Title: $rawTitle | Text: $rawText")
-        Log.v("NOTIF_DEBUG", "Has MessagingStyle: $hasMessagingStyle")
-        if (hasMessagingStyle) {
-            val messagesParcelable = extras.getParcelableArray("android.messages")
-            Log.v("NOTIF_DEBUG", "MessagingStyle messages count: ${messagesParcelable?.size ?: 0}")
-        }
-        Log.v("NOTIF_DEBUG", "===========================")
-
-        // Bỏ qua Group Summary
+        // 3. Group Summary Check
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
             Log.v(TAG, "Skipping GROUP_SUMMARY notification from $pkg")
             return
@@ -105,7 +104,8 @@ class JarvisNotificationListener : NotificationListenerService() {
         val title = rawTitle
         var text = rawText
 
-        // Lấy tin nhắn mới nhất từ MessagingStyle nếu có
+        // Extract latest message from MessagingStyle if available
+        val hasMessagingStyle = extras.containsKey("android.messages")
         if (hasMessagingStyle) {
             val messagesArray = extras.getParcelableArray("android.messages")
             if (messagesArray != null && messagesArray.isNotEmpty()) {
@@ -119,26 +119,24 @@ class JarvisNotificationListener : NotificationListenerService() {
 
         if (title.isBlank() && text.isBlank()) return
 
-        // Xử lý dựa trên ID thông báo và nội dung tin nhắn
+        // 4. Deduplication Filter (3s window)
         val notifIdKey = "$pkg:${s.id}:${s.tag}"
         val latestContent = "$title:$text"
         val lastTextForId = lastMessageTextByNotifId[notifIdKey]
 
         if (lastTextForId != null && lastTextForId == latestContent) {
-            Log.v(TAG, "Skipping bubble/UI update for notifIdKey $notifIdKey with unchanged content: '$latestContent'")
+            Log.v(TAG, "Skipping duplicate notification for $notifIdKey with unchanged content: '$latestContent'")
             return
         }
 
-        // Deduplication Filter (5s window)
         val now = System.currentTimeMillis()
         val notifKey = "$pkg:$title:$text"
         val lastProcessed = processedHistory[notifKey] ?: 0L
-        if (now - lastProcessed < 5000L) {
-            Log.v(TAG, "Skipping duplicate notification within 5s window from $pkg")
+        if (now - lastProcessed < 3000L) {
+            Log.v(TAG, "Skipping duplicate notification within 3s window from $pkg")
             return
         }
 
-        // Cập nhật timestamp và nội dung gần nhất
         lastMessageTextByNotifId[notifIdKey] = latestContent
         processedHistory[notifKey] = now
         if (processedHistory.size > 100) {
@@ -153,7 +151,6 @@ class JarvisNotificationListener : NotificationListenerService() {
             time = if (s.postTime > 0) s.postTime else now
         )
 
-        Log.d(TAG, "Notification posted from $pkg: title=$title, text=$text")
         addNotification(item)
 
         scope.launch {
@@ -162,23 +159,31 @@ class JarvisNotificationListener : NotificationListenerService() {
                 val allowedApps = appContainer.settingsRepository.getAllowedApps()
 
                 val lowerPkg = pkg.lowercase()
-                val isAllowed = allowedApps.isEmpty() || allowedApps.contains("*") || allowedApps.any { allowed ->
+                val isAllowed = allowedApps.isEmpty() || allowedApps.contains("*") || lowerPkg == "com.android.shell" || allowedApps.any { allowed ->
                     allowed.isNotBlank() && lowerPkg.contains(allowed.lowercase())
                 }
+
                 if (!isAllowed) {
-                    Log.v(TAG, "Notification from $pkg skipped: not in allowed apps list $allowedApps")
+                    Log.i(TAG, "NOTIF_RECEIVED pkg=$pkg class=UNKNOWN decision=SKIP reason=Not in allowed apps list ($allowedApps)")
                     return@launch
                 }
 
-                var category = classifier.quickClassify(pkg, title, text)
-                if (category == NotificationCategory.UNKNOWN) {
-                    category = classifier.classifyWithLLM("$title $text", appContainer.brain)
-                }
+                val category = classifier.quickClassify(pkg, title, text)
 
                 if (category == NotificationCategory.ADVERTISEMENT) {
-                    Log.i(TAG, "Notification from $pkg classified as ADVERTISEMENT -> skipped")
+                    Log.i(TAG, "NOTIF_RECEIVED pkg=$pkg class=ADVERTISEMENT decision=SKIP reason=Ad / promo keyword detected")
                     return@launch
                 }
+
+                val decision = "SPEAK"
+                val reason = when (category) {
+                    NotificationCategory.TRANSACTION_IN -> "Credit transaction (+)"
+                    NotificationCategory.TRANSACTION_OUT -> "Debit transaction (-)"
+                    NotificationCategory.REAL_MESSAGE -> "Real message from $pkg"
+                    else -> "App notification from $pkg"
+                }
+
+                Log.i(TAG, "NOTIF_RECEIVED pkg=$pkg class=$category decision=$decision reason=$reason")
 
                 ProactiveEventEngine.getInstance(applicationContext).onNotificationCategoryReceived(
                     category = category,

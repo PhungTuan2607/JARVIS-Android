@@ -5,5 +5,6 @@ enum class NotificationCategory {
     TRANSACTION_IN,
     TRANSACTION_OUT,
     REAL_MESSAGE,
+    GENERAL,
     UNKNOWN
 }
