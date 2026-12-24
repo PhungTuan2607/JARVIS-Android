@@ -172,7 +172,7 @@ object ShizukuManager {
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         Log.i(TAG, "[stage=binderDead] Shizuku binder dead listener triggered. ${getContextStateSummary()}")
-        _lastErrorFlow.value = "Dịch vụ Shizuku đã bị ngắt kết nối (binder dead)."
+        _lastErrorFlow.value = "Shizuku đã ngắt kết nối. Cần Wi-Fi/hotspot hoặc cáp ADB 1 lần để khởi động lại; sau đó dùng 5G bình thường tới khi reboot."
         updateStatus()
     }
 

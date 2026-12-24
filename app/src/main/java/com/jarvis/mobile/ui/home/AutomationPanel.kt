@@ -164,29 +164,29 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
             item {
                 val (statusTitle, statusColor, descText) = when (shizukuStatus) {
                     ShizukuStatus.CONNECTED -> Triple(
-                        "Shizuku: Đã ủy quyền (qua Shizuku)",
+                        "Shizuku: Sẵn sàng",
                         JC.Green,
-                        "Dịch vụ Shizuku đang chạy (uid=2000 shell). Lưu ý: nếu quyền API_V23 được bật trực tiếp trong Settings Android, shizuku_server sẽ auto-grant và không mở dialog nên danh sách 'Quản lí ứng dụng' trong Shizuku Manager có thể trống."
+                        "Shizuku đang hoạt động ổn định. JARVIS có thể tự động thao tác trên màn hình khi ngài yêu cầu."
                     )
                     ShizukuStatus.NEED_SYNC -> Triple(
-                        "Chưa ủy quyền qua Shizuku Manager",
+                        "Shizuku: Chưa ủy quyền",
                         JC.BlueLight,
-                        "Shizuku daemon đang trả trạng thái GRANTED trong bộ nhớ nhưng chưa đồng bộ qua hộp thoại ở phiên này. Vui lòng bấm 'Cấp quyền Shizuku (Mở hộp thoại)' để Shizuku Manager ghi nhận ứng dụng."
+                        "Vui lòng bấm 'Cấp quyền Shizuku (Mở hộp thoại)' để đồng bộ quyền cho JARVIS."
                     )
                     ShizukuStatus.PERMISSION_DENIED -> Triple(
-                        "Chưa ủy quyền qua Shizuku Manager",
+                        "Shizuku: Chưa ủy quyền",
                         JC.BlueLight,
-                        "Dịch vụ Shizuku đang chạy trên thiết bị nhưng JARVIS chưa được cấp quyền qua hộp thoại Shizuku. Vui lòng bấm 'Cấp quyền Shizuku (Mở hộp thoại)'."
+                        "Vui lòng bấm 'Cấp quyền Shizuku (Mở hộp thoại)' để cấp quyền cho JARVIS."
                     )
                     ShizukuStatus.NOT_RUNNING -> Triple(
-                        "Shizuku chưa chạy",
+                        "Shizuku: Chưa chạy",
                         JC.TextDim,
-                        "Shizuku không cần Internet nhưng cần bật Wireless Debugging / Wi-Fi hotspot hoặc ADB để khởi động server (hoặc mở app Shizuku để khởi động lại server)."
+                        "Cần Wi-Fi/hotspot hoặc cáp ADB 1 lần để khởi động lại Shizuku; sau đó dùng 5G bình thường tới khi reboot."
                     )
                     ShizukuStatus.NOT_INSTALLED -> Triple(
-                        "Shizuku chưa cài đặt",
+                        "Shizuku: Chưa cài đặt",
                         JC.TextDim,
-                        "Chưa tìm thấy ứng dụng Shizuku trên máy. Cài đặt Shizuku để JARVIS điều khiển thiết bị an toàn, không bị app ngân hàng chặn."
+                        "Chưa tìm thấy ứng dụng Shizuku trên máy. Cài đặt Shizuku để dùng điều khiển tự động."
                     )
                 }
 

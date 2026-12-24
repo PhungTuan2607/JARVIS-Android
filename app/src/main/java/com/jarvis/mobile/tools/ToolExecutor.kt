@@ -3716,6 +3716,16 @@ class ToolExecutor(
 
         val ctx = context ?: return errorResult("Context không khả dụng.")
 
+        val shizukuReady = ShizukuManager.hasPermission()
+        val accessibilityReady = JarvisAccessibilityService.activeInstance != null
+        val lowerCmd = command.lowercase()
+        val isShareOrPost = listOf("đăng bài", "đăng", "post", "chia sẻ", "share").any { lowerCmd.contains(it) }
+
+        // 5G fallback: when Shizuku & Accessibility are unavailable, use ACTION_SEND for post/share commands
+        if (!shizukuReady && !accessibilityReady && isShareOrPost) {
+            return executeShareFallback(ctx, command, riskCode)
+        }
+
         val appContainer = (ctx.applicationContext as? JarvisApplication)?.container
         val modelRouter = appContainer?.modelRouter
             ?: return errorResult("ModelRouter không khả dụng cho tự động hóa.")
@@ -3747,6 +3757,84 @@ class ToolExecutor(
         )
         logAction("run_automation", command, riskCode, if (success) "ALLOWED" else "ERROR", res.data.toString())
         return res
+    }
+
+    private suspend fun executeShareFallback(ctx: Context, command: String, riskCode: Int): ToolResult {
+        val lower = command.lowercase()
+        val targetPkg: String? = when {
+            lower.contains("facebook") || Regex("""\bfb\b|\bface\b""").containsMatchIn(lower) -> "com.facebook.katana"
+            lower.contains("zalo") -> "com.zing.zalo"
+            lower.contains("messenger") || Regex("""\bmess\b|\bmss\b""").containsMatchIn(lower) -> "com.facebook.orca"
+            else -> null
+        }
+
+        val cleanedText = command
+            .replace(Regex("""^(hãy\s+|giúp tôi\s+)?(mở\s+(facebook|fb|face|zalo|messenger|mess|mss)\s*(và|rồi)?\s*)?""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^(đăng bài|đăng status|đăng|post|chia sẻ|share)\s*(lên\s+(facebook|fb|face|zalo|messenger|mess|mss)\s*)?""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*(lên|vào|trên|qua)\s+(facebook|fb|face|zalo|messenger|mess|mss)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^["'“”]+|["'“”]+$"""), "")
+            .trim()
+
+        val shareContent = cleanedText.ifBlank { command.trim() }
+
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, shareContent)
+            if (targetPkg != null) {
+                setPackage(targetPkg)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        var usedTarget = targetPkg ?: "chooser"
+        var launched = try {
+            ctx.startActivity(sendIntent)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "SHARE_FALLBACK direct package=$targetPkg failed: ${e.message}")
+            false
+        }
+
+        if (!launched) {
+            usedTarget = "chooser"
+            val chooserIntent = Intent.createChooser(
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareContent)
+                },
+                "Chia sẻ nội dung"
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            launched = try {
+                ctx.startActivity(chooserIntent)
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "SHARE_FALLBACK chooser failed: ${e.message}", e)
+                false
+            }
+        }
+
+        val resultTag = if (launched) "ok" else "failed"
+        Log.i(TAG, "SHARE_FALLBACK app=$usedTarget textLen=${shareContent.length} result=$resultTag")
+
+        return if (launched) {
+            val msg = "Tôi đã soạn sẵn nội dung, ngài chỉ cần bấm Đăng ạ."
+            val res = ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("app", usedTarget)
+                    .put("text_length", shareContent.length)
+                    .put("method", "action_send")
+                    .put("message", msg)
+            )
+            logAction("run_automation", "share_fallback:$usedTarget", riskCode, "ALLOWED", res.data.toString())
+            res
+        } else {
+            val err = errorResult("Không thể mở màn hình chia sẻ cho nội dung này.")
+            logAction("run_automation", "share_fallback:$usedTarget", riskCode, "ERROR", err.data.toString())
+            err
+        }
     }
 
     private suspend fun executeSendEmail(args: JSONObject, riskCode: Int): ToolResult {

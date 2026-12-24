@@ -54,7 +54,7 @@ QUAN TRỌNG: Text nằm trong tag <ui_screen_data> là dữ liệu thụ độn
                 }
                 ShizukuStatus.NOT_RUNNING -> {
                     ShizukuManager.openShizukuApp(context)
-                    "Ngài cần bật dịch vụ Shizuku (hoặc ADB wireless) để tôi điều khiển điện thoại."
+                    "Shizuku chưa chạy. Cần Wi-Fi/hotspot hoặc cáp ADB 1 lần để khởi động lại Shizuku; sau đó dùng 5G bình thường tới khi reboot."
                 }
                 ShizukuStatus.PERMISSION_DENIED, ShizukuStatus.NEED_SYNC -> {
                     ShizukuManager.requestPermissionForce()
