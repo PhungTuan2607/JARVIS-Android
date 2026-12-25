@@ -16,10 +16,10 @@ import org.junit.Test
 class AuthAndMicLifecycleTest {
 
     @Test
-    fun wakeSourceAllowsVerificationOnlyForSpeechSources() {
+    fun wakeSourceVerifiesPreRollOnlyForWakeWord() {
         assertTrue(WakeSource.WAKE_WORD.allowsSpeakerVerification())
-        assertTrue(WakeSource.UI_MIC.allowsSpeakerVerification())
 
+        assertFalse(WakeSource.UI_MIC.allowsSpeakerVerification())
         assertFalse(WakeSource.CLAP.allowsSpeakerVerification())
         assertFalse(WakeSource.MEDIA_BUTTON.allowsSpeakerVerification())
         assertFalse(WakeSource.UNKNOWN.allowsSpeakerVerification())

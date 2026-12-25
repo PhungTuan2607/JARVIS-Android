@@ -117,7 +117,11 @@ enum class WakeSource {
     UI_MIC,
     UNKNOWN;
 
-    fun allowsSpeakerVerification(): Boolean = this == WAKE_WORD || this == UI_MIC
+    // Only WAKE_WORD has a usable pre-roll window containing the spoken wake phrase.
+    // UI_MIC is a button tap (silence before it), so pre-roll verification would always be
+    // inconclusive and the mic button would never reach Listening. UI_MIC starts STT directly
+    // and remains public/guest unless a valid owner session already exists.
+    fun allowsSpeakerVerification(): Boolean = this == WAKE_WORD
 
     companion object {
         fun fromString(raw: String): WakeSource = when (raw.uppercase(Locale.US)) {
@@ -1435,8 +1439,16 @@ class JarvisService : Service() {
             audioPipeline?.stop()
         } catch (e: Exception) {}
 
-        updateState(JarvisState.Handoff)
-        triggerHapticFeedback(HapticPattern.TICK)
+        if (wakeSource == WakeSource.WAKE_WORD) {
+            // Do not surface Handoff/haptic to the user until speaker verification succeeds.
+            // A rejected/inconclusive OWW hit during wind or TikTok/YouTube playback otherwise
+            // flashes the wake overlay and ticks even though no listening session starts.
+            _state.value = JarvisState.Handoff
+            updateNotificationContent(JarvisState.Handoff)
+        } else {
+            updateState(JarvisState.Handoff)
+            triggerHapticFeedback(HapticPattern.TICK)
+        }
 
         scope.launch {
             lastSpeakerSource = wakeSource.name
@@ -1453,14 +1465,12 @@ class JarvisService : Service() {
                 Log.i(TAG, "VERIFY skipped source=${wakeSource.name} decision=PUBLIC_ONLY reason=SKIPPED_NON_SPEECH_SOURCE triggerTimestamp=$detectedMs")
             } else {
                 isVerifyingSpeaker = true
-                wakeOverlayManager?.updateState(_state.value, isVerifying = true, isOwnerActive = isOwnerSessionAuthenticated())
                 updateNotificationContent(JarvisState.Handoff)
                 val startTime = System.currentTimeMillis()
                 val preRollChunks = audioPipeline?.readPcmSince(keywordStartMs).orEmpty()
                 val result = verifier?.verifySpeaker(preRollChunks, detectedMs)
                 val verifyTimeMs = System.currentTimeMillis() - startTime
                 isVerifyingSpeaker = false
-                wakeOverlayManager?.updateState(_state.value, isVerifying = false, isOwnerActive = isOwnerSessionAuthenticated())
 
                 val verifyScore = result?.similarityScore ?: 0f
                 val threshold = result?.appliedThreshold ?: ONNXSpeakerVerifier.DEFAULT_OWNER_THRESHOLD
@@ -1568,7 +1578,12 @@ class JarvisService : Service() {
             Log.w(TAG, "Lỗi nhả AudioPipeline trước khi bật STT: ${e.message}")
         }
 
-        audioFocusManager?.requestFocus()
+        // Exclusive transient focus is the Android-recommended mode for speech recognition: it
+        // pauses YouTube/TikTok instead of ducking them underneath the microphone.
+        val listeningFocusGranted = audioFocusManager?.requestFocus(
+            focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+        ) == true
+        Log.i(TAG, "Listening audio focus (transient exclusive) granted=$listeningFocusGranted")
         _isInteractingViaVoice.value = true
         _isVoiceMode.value = true
         _isWaitingForVoiceConfirm.value = isListeningForConfirmation
