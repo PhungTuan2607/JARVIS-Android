@@ -76,7 +76,8 @@ class MultiPhraseEnrollmentManager(
             val speechCheck = AudioUtils.hasSpeechEnergy(
                 chunks = phrasePcm,
                 minRmsThreshold = 250.0,
-                minSpeechFrames = 3
+                minSpeechFrames = 3,
+                minSpeechDurationMs = 160L
             )
 
             if (totalBytes < 38400 || !speechCheck.hasSpeech || speechCheck.maxRms < 300.0) {

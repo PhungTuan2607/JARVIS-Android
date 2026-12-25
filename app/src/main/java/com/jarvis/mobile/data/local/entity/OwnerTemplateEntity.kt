@@ -15,7 +15,9 @@ data class OwnerTemplateEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val thresholdOverride: Float? = null,
     val backend: String = "ECAPA",
-    val dimension: Int = 192
+    val dimension: Int = 192,
+    // False for rows migrated from unknown legacy schemas; such rows must be re-enrolled.
+    val metadataTrusted: Boolean = true
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -30,6 +32,7 @@ data class OwnerTemplateEntity(
         if (thresholdOverride != other.thresholdOverride) return false
         if (backend != other.backend) return false
         if (dimension != other.dimension) return false
+        if (metadataTrusted != other.metadataTrusted) return false
 
         return true
     }
@@ -42,6 +45,7 @@ data class OwnerTemplateEntity(
         result = 31 * result + (thresholdOverride?.hashCode() ?: 0)
         result = 31 * result + backend.hashCode()
         result = 31 * result + dimension
+        result = 31 * result + metadataTrusted.hashCode()
         return result
     }
 }

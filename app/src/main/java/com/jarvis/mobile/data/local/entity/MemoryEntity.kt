@@ -27,7 +27,9 @@ data class MemoryEntity(
     val happenedAt: Long? = null,      // For EPISODE memory - time of event
     val expiresAt: Long? = null,       // Expiration timestamp (null = never expires)
     val lastAccessedAt: Long = System.currentTimeMillis(),
-    val accessCount: Int = 0
+    val accessCount: Int = 0,
+    // Null means legacy/unscoped memory. It must not be injected into identified-owner prompts.
+    val ownerId: Int? = null
 ) {
     val subject: String get() = key
     val content: String get() = value
@@ -49,7 +51,8 @@ data class MemoryEntity(
         happenedAt: Long? = null,
         expiresAt: Long? = null,
         lastAccessedAt: Long = System.currentTimeMillis(),
-        accessCount: Int = 0
+        accessCount: Int = 0,
+        ownerId: Int? = null
     ) : this(
         key = subject,
         value = content,
@@ -65,6 +68,7 @@ data class MemoryEntity(
         happenedAt = happenedAt,
         expiresAt = expiresAt,
         lastAccessedAt = lastAccessedAt,
-        accessCount = accessCount
+        accessCount = accessCount,
+        ownerId = ownerId
     )
 }

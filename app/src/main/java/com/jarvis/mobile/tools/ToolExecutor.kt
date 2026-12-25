@@ -163,7 +163,9 @@ class ToolExecutor(
         val isSensitive = toolName in LEVEL_2_SENSITIVE_REVERIFY_TOOLS ||
             (riskLevel != null && riskLevel.code >= RiskLevel.LEVEL_2_SENSITIVE.code)
         if (!isSensitive) return false
-        if (ownerVerifiedAtElapsedMs <= 0L) return false
+        // A voice owner session without a verification timestamp is not fresh enough to prove
+        // re-authentication. Missing evidence must request verification, never bypass it.
+        if (ownerVerifiedAtElapsedMs <= 0L) return true
         val ageMs = nowElapsedMs - ownerVerifiedAtElapsedMs
         return ageMs < 0L || ageMs > OWNER_REVERIFY_TTL_MS
     }
@@ -225,7 +227,14 @@ class ToolExecutor(
                 if (templates.isEmpty()) {
                     val legacy = speakersDb.speakerDao().getOwnerSpeaker()
                     if (legacy != null) {
-                        val migrated = OwnerTemplateEntity(id = 1, name = legacy.name, embedding = legacy.embeddingBlob)
+                        val migrated = OwnerTemplateEntity(
+                            id = 1,
+                            name = legacy.name,
+                            embedding = legacy.embeddingBlob,
+                            backend = "UNKNOWN",
+                            dimension = 0,
+                            metadataTrusted = false
+                        )
                         speakersDb.ownerTemplateDao().insertTemplate(migrated)
                         templates = listOf(migrated)
                     }
@@ -255,6 +264,12 @@ class ToolExecutor(
         }
     }
 
+    suspend fun getCoreMemoriesForOwner(ownerId: Int): List<MemoryEntity> {
+        return withContext(ioDispatcher) {
+            db?.memoryDao()?.getCoreMemoriesForOwner(ownerId) ?: emptyList()
+        }
+    }
+
     fun sanitizeFtsQuery(query: String): String {
         val clean = query.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim()
         val words = clean.split(Regex("""\s+""")).filter { it.length >= 2 }
@@ -276,6 +291,28 @@ class ToolExecutor(
             }
         }
     }
+
+    suspend fun searchFtsMemoriesForOwner(query: String, ownerId: Int): List<MemoryEntity> {
+        return withContext(ioDispatcher) {
+            val sanitized = sanitizeFtsQuery(query)
+            val dao = db?.memoryDao() ?: return@withContext emptyList()
+            val results = if (sanitized.isBlank()) {
+                dao.searchWithHistoryForOwner(query, ownerId, includeHistory = false)
+            } else {
+                try {
+                    dao.searchFtsWithHistoryForOwner(sanitized, ownerId, includeHistory = false)
+                } catch (_: Exception) {
+                    dao.searchWithHistoryForOwner(query, ownerId, includeHistory = false)
+                }
+            }
+            results.filter { it.supersededBy.isEmpty() && it.confidence >= 0.4f }
+        }
+    }
+
+    private fun ownerMemoryKey(ownerId: Int, rawKey: String): String = "owner:$ownerId:$rawKey"
+
+    private fun displayMemoryKey(storedKey: String): String =
+        storedKey.replace(Regex("^owner:\\d+:"), "")
 
     suspend fun getVocabularyList(): List<VocabularyEntity> {
         return withContext(ioDispatcher) {
@@ -337,7 +374,11 @@ class ToolExecutor(
         pendingSessionConfirmations.add(key)
     }
 
+    @Volatile
     private var currentExecutionIsOwner = false
+
+    @Volatile
+    private var currentExecutionOwnerId: Int? = null
 
     fun clearSessionConfirmations() {
         pendingSessionConfirmations.clear()
@@ -409,7 +450,8 @@ class ToolExecutor(
         isVoiceInput: Boolean = false,
         isBiometricVerified: Boolean = false,
         ownerVerifiedAtElapsedMs: Long = 0L,
-        currentElapsedMs: Long = SystemClock.elapsedRealtime()
+        currentElapsedMs: Long = SystemClock.elapsedRealtime(),
+        ownerId: Int? = null
     ): ToolResult {
         checkSensitiveReverify(
             name, args, isOwner, isVoiceInput, isBiometricVerified, ownerVerifiedAtElapsedMs, currentElapsedMs
@@ -421,7 +463,8 @@ class ToolExecutor(
             isOwner = isOwner,
             isSessionApproved = isSessionApproved,
             isVoiceInput = isVoiceInput,
-            isBiometricVerified = isBiometricVerified
+            isBiometricVerified = isBiometricVerified,
+            ownerId = ownerId
         )
     }
 
@@ -432,9 +475,11 @@ class ToolExecutor(
         isOwner: Boolean = false,
         isSessionApproved: Boolean = false,
         isVoiceInput: Boolean = false,
-        isBiometricVerified: Boolean = false
+        isBiometricVerified: Boolean = false,
+        ownerId: Int? = null
     ): ToolResult {
         currentExecutionIsOwner = isOwner
+        currentExecutionOwnerId = ownerId
         val keyArg = args.optString("key").trim()
         val isConfirmedArg = args.optBoolean("confirmed", false)
         val argsHash = computeArgsHash(name, args)
@@ -1622,279 +1667,11 @@ class ToolExecutor(
                 executeUpdateEvent(args, riskCode)
             }
 
-            "remember" -> {
-                if (db == null) {
-                    Log.e("ToolExecutor", "CRITICAL: remember called with NULL db!")
-                    return errorResult(
-                        "Database not initialized",
-                        code = "database_not_initialized",
-                        retryable = true
-                    )
-                }
+            "remember" -> executeRemember(args, riskCode, isOwner, isSessionApproved)
 
-                if (!isOwner) {
-                    val err = errorResult(
-                        "Xin lỗi quý khách, tính năng này cần xác thực chủ nhân.",
-                        code = "needs_owner_auth"
-                    )
-                    logAction("remember", "", riskCode, "REJECTED", err.data.toString())
-                    return err
-                }
+            "recall" -> executeRecall(args, riskCode, isOwner)
 
-                val key = args.optString("key").trim()
-                val value = args.optString("value").trim()
-                val rawType = args.optString("type", "fact").ifBlank { "fact" }
-                val type = MemoryType.fromValue(rawType).value
-                val happenedAt = if (args.has("happenedAt") && !args.isNull("happenedAt")) args.optLong("happenedAt") else null
-                val effectiveSource = "user_stated"
-                val effectiveTier = "core"
-                val effectiveConfidence = 0.9f
-                val importance = args.optDouble("importance", 0.5).toFloat().coerceIn(0f, 1f)
-
-                val rawProvenance = args.optString("provenance").trim()
-                val rawProvenanceDetail = args.optString("provenanceDetail").trim()
-
-                val (effectiveProvenance, effectiveProvenanceDetail) = when {
-                    rawProvenance.isNotBlank() -> {
-                        rawProvenance to rawProvenanceDetail
-                    }
-                    lastWebSearchUrl.isNotBlank() -> {
-                        MemoryProvenance.WEB.value to (if (rawProvenanceDetail.isNotBlank()) rawProvenanceDetail else lastWebSearchUrl)
-                    }
-                    args.optString("source") == "inferred" -> {
-                        MemoryProvenance.INFERRED.value to rawProvenanceDetail
-                    }
-                    else -> {
-                        MemoryProvenance.USER_STATED.value to rawProvenanceDetail
-                    }
-                }
-
-                if (key.isBlank() || value.isBlank()) {
-                    val err = errorResult("Khóa (key) và giá trị (value) ghi nhớ không được trống.")
-                    logAction("remember", "$key -> $value", riskCode, "REJECTED", err.data.toString())
-                    return err
-                }
-
-                if (SensitiveDataFilter.isSensitiveData(key) || SensitiveDataFilter.isSensitiveData(value)) {
-                    val err = errorResult("Không thể ghi nhớ thông tin nhạy cảm (mật khẩu/thẻ/mã OTP) để đảm bảo an toàn.")
-                    logAction("remember", "[REDACTED_SENSITIVE]", riskCode, "REJECTED", err.data.toString())
-                    return err
-                }
-
-                try {
-                val existing = withContext(ioDispatcher) { db.memoryDao().getByKey(key) }
-
-                // Ghi đè khóa cũ yêu cầu xác nhận cùng mức với xóa
-                if (existing != null && !isSessionApproved) {
-                    val details = args.toString()
-                    val expiresAt = System.currentTimeMillis() + (10 * 60 * 1000L)
-                    val existingPending = withContext(ioDispatcher) {
-                        db.approvalDao().getPendingActive().any { it.toolName == "remember" && it.details == details }
-                    }
-                    if (!existingPending) {
-                        withContext(ioDispatcher) {
-                            db.approvalDao().insert(
-                                ApprovalEntity(
-                                    toolName = "remember",
-                                    details = details,
-                                    expiresAt = expiresAt,
-                                    status = "PENDING"
-                                )
-                            )
-                        }
-                    }
-                    val res = ToolResult(
-                        JSONObject()
-                            .put("success", false)
-                            .put("requires_confirmation", true)
-                            .put("toolName", "remember")
-                            .put("args", args)
-                            .put("message", "Cần xác nhận từ chủ nhân: Khóa '$key' đã tồn tại trong trí nhớ. Bạn có chắc chắn muốn ghi đè nội dung mới không?")
-                    )
-                    logAction("remember", details, riskCode, "CONFIRM_REQUIRED", res.data.toString())
-                    return res
-                }
-
-                withContext(ioDispatcher) {
-                    db.withTransaction {
-                        if (existing != null) {
-                            val histKey = "$key@${existing.updatedAt}"
-                            db.memoryDao().upsert(
-                                existing.copy(
-                                    key = histKey,
-                                    supersededBy = key,
-                                    updatedAt = existing.updatedAt
-                                )
-                            )
-                            val finalTier = existing.tier
-                            val finalImportance = existing.importance
-                            val finalConfidence = effectiveConfidence
-
-                            db.memoryDao().upsert(
-                                MemoryEntity(
-                                    key = key,
-                                    value = value,
-                                    type = type,
-                                    confidence = finalConfidence,
-                                    source = effectiveSource,
-                                    tier = finalTier,
-                                    importance = finalImportance,
-                                    supersededBy = "",
-                                    provenance = effectiveProvenance,
-                                    provenanceDetail = effectiveProvenanceDetail,
-                                    updatedAt = System.currentTimeMillis(),
-                                    happenedAt = happenedAt
-                                )
-                            )
-                            db.memoryEventDao().insert(
-                                MemoryEventEntity(
-                                    memoryKey = key,
-                                    action = "UPDATE_SUPERSEDE",
-                                    reason = "Cũ: '${existing.value}' -> Mới: '$value' (Tool remember)"
-                                )
-                            )
-                        } else {
-                            db.memoryDao().upsert(
-                                MemoryEntity(
-                                    key = key,
-                                    value = value,
-                                    type = type,
-                                    confidence = effectiveConfidence,
-                                    source = effectiveSource,
-                                    tier = effectiveTier,
-                                    importance = importance,
-                                    supersededBy = "",
-                                    provenance = effectiveProvenance,
-                                    provenanceDetail = effectiveProvenanceDetail,
-                                    updatedAt = System.currentTimeMillis(),
-                                    happenedAt = happenedAt
-                                )
-                            )
-                            db.memoryEventDao().insert(
-                                MemoryEventEntity(
-                                    memoryKey = key,
-                                    action = "INSERT",
-                                    reason = "Thêm trí nhớ mới"
-                                )
-                            )
-                        }
-                    }
-                }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    Log.e("ToolExecutor", "remember failed while reading or writing memory (key=$key)", e)
-                    return errorResult(
-                        "Không thể lưu thông tin vào bộ nhớ: ${e.message ?: e.javaClass.simpleName}",
-                        code = "memory_write_failed",
-                        retryable = true
-                    )
-                }
-
-                onMemoryChanged?.invoke()
-
-                val res = ToolResult(
-                    JSONObject()
-                        .put("success", true)
-                        .put("key", key)
-                        .put("value", value)
-                        .put("type", type)
-                        .put("source", effectiveSource)
-                        .put("tier", effectiveTier)
-                        .put("message", "Đã ghi nhớ thông tin thành công.")
-                )
-                logAction("remember", key, riskCode, "ALLOWED", res.data.toString())
-                res
-            }
-
-            "recall" -> {
-                val query = args.optString("query").trim()
-                val includeHistory = args.optBoolean("include_history", false)
-
-                val results = withContext(ioDispatcher) {
-                    val sanitized = sanitizeFtsQuery(query)
-                    val mems = if (sanitized.isNotBlank() && db != null) {
-                        try {
-                            db.memoryDao().searchFtsWithHistory(sanitized, includeHistory)
-                        } catch (_: Exception) {
-                            db.memoryDao().searchWithHistory(query, includeHistory)
-                        }
-                    } else {
-                        db?.memoryDao()?.searchWithHistory(query, includeHistory) ?: emptyList()
-                    }
-
-                    mems.take(10).map {
-                        JSONObject()
-                            .put("key", it.key)
-                            .put("value", it.value)
-                            .put("type", it.type)
-                            .put("confidence", it.confidence.toDouble())
-                            .put("source", it.source)
-                            .put("tier", it.tier)
-                            .put("supersededBy", it.supersededBy)
-                    }
-                }
-
-                val array = JSONArray()
-                results.forEach { array.put(it) }
-
-                val res = ToolResult(
-                    JSONObject()
-                        .put("success", true)
-                        .put("query", query)
-                        .put("include_history", includeHistory)
-                        .put("count", array.length())
-                        .put("memories", array)
-                        .put(
-                            "message",
-                            if (array.length() == 0) "Không tìm thấy thông tin nào phù hợp với '$query'."
-                            else "Tìm thấy các thông tin đã ghi nhớ."
-                        )
-                )
-                logAction("recall", query, riskCode, "ALLOWED", res.data.toString())
-                res
-            }
-
-            "recall_by_type" -> {
-                val query = args.optString("query").trim()
-                val rawType = args.optString("type").trim()
-                val type = if (rawType.isNotBlank()) MemoryType.fromValue(rawType) else null
-
-                val results = withContext(ioDispatcher) {
-                    if (db == null) emptyList()
-                    else db.memoryDao().searchByType(query, type?.value)
-                }
-
-                val array = JSONArray()
-                results.forEach { m ->
-                    array.put(
-                        JSONObject()
-                            .put("key", m.key)
-                            .put("value", m.value)
-                            .put("type", m.type)
-                            .put("confidence", m.confidence.toDouble())
-                            .put("source", m.source)
-                            .put("provenance", m.provenance)
-                            .put("happenedAt", m.happenedAt)
-                            .put("updatedAt", m.updatedAt)
-                    )
-                }
-
-                val res = ToolResult(
-                    JSONObject()
-                        .put("success", true)
-                        .put("query", query)
-                        .put("type", type?.value ?: "all")
-                        .put("count", array.length())
-                        .put("memories", array)
-                        .put(
-                            "message",
-                            if (array.length() == 0) "Không tìm thấy trí nhớ nào thuộc loại ${type?.value ?: "tất cả"} phù hợp với '$query'."
-                            else "Tìm thấy ${array.length()} trí nhớ."
-                        )
-                )
-                logAction("recall_by_type", "$query [$rawType]", riskCode, "ALLOWED", res.data.toString())
-                res
-            }
+            "recall_by_type" -> executeRecallByType(args, riskCode, isOwner)
 
             "set_voice" -> {
                 val speed = args.optDouble("speed", 1.0)
@@ -1929,41 +1706,305 @@ class ToolExecutor(
                 res
             }
 
-            "forget_memory" -> {
-                val key = args.optString("key").trim()
-
-                val deletedCount = withContext(ioDispatcher) {
-                    db?.memoryEventDao()?.insert(
-                        MemoryEventEntity(
-                            memoryKey = key,
-                            action = "DELETE",
-                            reason = "Đã xóa theo yêu cầu chủ nhân"
-                        )
-                    )
-                    db?.memoryDao()?.deleteByKey(key) ?: 0
-                }
-
-                val res = if (deletedCount > 0) {
-                    pendingSessionConfirmations.removeAll { it == key || it.startsWith("$key:") }
-                    onMemoryChanged?.invoke()
-                    ToolResult(
-                        JSONObject()
-                            .put("success", true)
-                            .put("key", key)
-                            .put("message", "Đã xóa thành công thông tin khỏi trí nhớ.")
-                    )
-                } else {
-                    errorResult("Không tìm thấy thông tin để xóa.")
-                }
-
-                logAction("forget_memory", key, riskCode, "ALLOWED", res.data.toString())
-                res
-            }
+            "forget_memory" -> executeForgetMemory(args, riskCode, isOwner)
 
             else -> {
                 errorResult("Tool không được cấp quyền thực thi.")
             }
         }
+    }
+
+    private suspend fun executeRemember(
+        args: JSONObject,
+        riskCode: Int,
+        isOwner: Boolean,
+        isSessionApproved: Boolean
+    ): ToolResult {
+        if (db == null) {
+            Log.e("ToolExecutor", "CRITICAL: remember called with NULL db!")
+            return errorResult("Database not initialized", code = "database_not_initialized", retryable = true)
+        }
+        val ownerId = currentExecutionOwnerId
+        if (!isOwner || ownerId == null) {
+            val err = errorResult(
+                "Xin lỗi quý khách, tính năng này cần xác thực chủ nhân và danh tính owner.",
+                code = "needs_owner_auth"
+            )
+            logAction("remember", "", riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+        val rawKey = args.optString("key").trim()
+        val key = ownerMemoryKey(ownerId, rawKey)
+        val value = args.optString("value").trim()
+        val rawType = args.optString("type", "fact").ifBlank { "fact" }
+        val type = MemoryType.fromValue(rawType).value
+        val happenedAt = if (args.has("happenedAt") && !args.isNull("happenedAt")) args.optLong("happenedAt") else null
+        val effectiveSource = "user_stated"
+        val effectiveTier = "core"
+        val effectiveConfidence = 0.9f
+        val importance = args.optDouble("importance", 0.5).toFloat().coerceIn(0f, 1f)
+        val rawProvenance = args.optString("provenance").trim()
+        val rawProvenanceDetail = args.optString("provenanceDetail").trim()
+        val (effectiveProvenance, effectiveProvenanceDetail) = when {
+            rawProvenance.isNotBlank() -> rawProvenance to rawProvenanceDetail
+            lastWebSearchUrl.isNotBlank() ->
+                MemoryProvenance.WEB.value to rawProvenanceDetail.ifBlank { lastWebSearchUrl }
+            args.optString("source") == "inferred" -> MemoryProvenance.INFERRED.value to rawProvenanceDetail
+            else -> MemoryProvenance.USER_STATED.value to rawProvenanceDetail
+        }
+        if (rawKey.isBlank() || value.isBlank()) {
+            val err = errorResult("Khóa (key) và giá trị (value) ghi nhớ không được trống.")
+            logAction("remember", "$rawKey -> $value", riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+        if (SensitiveDataFilter.isSensitiveData(rawKey) || SensitiveDataFilter.isSensitiveData(value)) {
+            val err = errorResult("Không thể ghi nhớ thông tin nhạy cảm (mật khẩu/thẻ/mã OTP) để đảm bảo an toàn.")
+            logAction("remember", "[REDACTED_SENSITIVE]", riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+        try {
+            val existing = withContext(ioDispatcher) { db.memoryDao().getByKey(key) }
+            if (existing != null && !isSessionApproved) {
+                val details = args.toString()
+                val expiresAt = System.currentTimeMillis() + (10 * 60 * 1000L)
+                val existingPending = withContext(ioDispatcher) {
+                    db.approvalDao().getPendingActive().any { it.toolName == "remember" && it.details == details }
+                }
+                if (!existingPending) {
+                    withContext(ioDispatcher) {
+                        db.approvalDao().insert(
+                            ApprovalEntity(
+                                toolName = "remember",
+                                details = details,
+                                expiresAt = expiresAt,
+                                status = "PENDING"
+                            )
+                        )
+                    }
+                }
+                val res = ToolResult(
+                    JSONObject()
+                        .put("success", false)
+                        .put("requires_confirmation", true)
+                        .put("toolName", "remember")
+                        .put("args", args)
+                        .put("message", "Cần xác nhận từ chủ nhân: Khóa '$rawKey' đã tồn tại trong trí nhớ. Bạn có chắc chắn muốn ghi đè nội dung mới không?")
+                )
+                logAction("remember", details, riskCode, "CONFIRM_REQUIRED", res.data.toString())
+                return res
+            }
+            withContext(ioDispatcher) {
+                db.withTransaction {
+                    if (existing != null) {
+                        val histKey = "$key@${existing.updatedAt}"
+                        db.memoryDao().upsert(
+                            existing.copy(key = histKey, supersededBy = key, updatedAt = existing.updatedAt)
+                        )
+                        db.memoryDao().upsert(
+                            MemoryEntity(
+                                key = key,
+                                value = value,
+                                type = type,
+                                confidence = effectiveConfidence,
+                                source = effectiveSource,
+                                tier = existing.tier,
+                                importance = existing.importance,
+                                supersededBy = "",
+                                provenance = effectiveProvenance,
+                                provenanceDetail = effectiveProvenanceDetail,
+                                updatedAt = System.currentTimeMillis(),
+                                happenedAt = happenedAt,
+                                ownerId = ownerId
+                            )
+                        )
+                        db.memoryEventDao().insert(
+                            MemoryEventEntity(
+                                memoryKey = key,
+                                action = "UPDATE_SUPERSEDE",
+                                reason = "Cũ: '${existing.value}' -> Mới: '$value' (Tool remember)"
+                            )
+                        )
+                    } else {
+                        db.memoryDao().upsert(
+                            MemoryEntity(
+                                key = key,
+                                value = value,
+                                type = type,
+                                confidence = effectiveConfidence,
+                                source = effectiveSource,
+                                tier = effectiveTier,
+                                importance = importance,
+                                supersededBy = "",
+                                provenance = effectiveProvenance,
+                                provenanceDetail = effectiveProvenanceDetail,
+                                updatedAt = System.currentTimeMillis(),
+                                happenedAt = happenedAt,
+                                ownerId = ownerId
+                            )
+                        )
+                        db.memoryEventDao().insert(
+                            MemoryEventEntity(memoryKey = key, action = "INSERT", reason = "Thêm trí nhớ mới")
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("ToolExecutor", "remember failed while reading or writing memory (key=$rawKey)", e)
+            return errorResult(
+                "Không thể lưu thông tin vào bộ nhớ: ${e.message ?: e.javaClass.simpleName}",
+                code = "memory_write_failed",
+                retryable = true
+            )
+        }
+        onMemoryChanged?.invoke()
+        val res = ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("key", rawKey)
+                .put("value", value)
+                .put("type", type)
+                .put("source", effectiveSource)
+                .put("tier", effectiveTier)
+                .put("message", "Đã ghi nhớ thông tin thành công.")
+        )
+        logAction("remember", rawKey, riskCode, "ALLOWED", res.data.toString())
+        return res
+    }
+
+    private suspend fun executeRecall(args: JSONObject, riskCode: Int, isOwner: Boolean): ToolResult {
+        val query = args.optString("query").trim()
+        val includeHistory = args.optBoolean("include_history", false)
+        val ownerId = currentExecutionOwnerId
+        if (!isOwner || ownerId == null) {
+            val err = errorResult(
+                "Cần xác thực chủ nhân và danh tính owner để truy hồi trí nhớ.",
+                code = "needs_owner_auth"
+            )
+            logAction("recall", query, riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+        val results = withContext(ioDispatcher) {
+            val sanitized = sanitizeFtsQuery(query)
+            val mems = if (sanitized.isNotBlank() && db != null) {
+                try {
+                    db.memoryDao().searchFtsWithHistoryForOwner(sanitized, ownerId, includeHistory)
+                } catch (_: Exception) {
+                    db.memoryDao().searchWithHistoryForOwner(query, ownerId, includeHistory)
+                }
+            } else {
+                db?.memoryDao()?.searchWithHistoryForOwner(query, ownerId, includeHistory) ?: emptyList()
+            }
+            mems.take(10).map {
+                JSONObject()
+                    .put("key", displayMemoryKey(it.key))
+                    .put("value", it.value)
+                    .put("type", it.type)
+                    .put("confidence", it.confidence.toDouble())
+                    .put("source", it.source)
+                    .put("tier", it.tier)
+                    .put("supersededBy", displayMemoryKey(it.supersededBy))
+            }
+        }
+        val array = JSONArray()
+        results.forEach { array.put(it) }
+        val res = ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("query", query)
+                .put("include_history", includeHistory)
+                .put("count", array.length())
+                .put("memories", array)
+                .put(
+                    "message",
+                    if (array.length() == 0) "Không tìm thấy thông tin nào phù hợp với '$query'."
+                    else "Tìm thấy các thông tin đã ghi nhớ."
+                )
+        )
+        logAction("recall", query, riskCode, "ALLOWED", res.data.toString())
+        return res
+    }
+
+    private suspend fun executeRecallByType(args: JSONObject, riskCode: Int, isOwner: Boolean): ToolResult {
+        val query = args.optString("query").trim()
+        val rawType = args.optString("type").trim()
+        val type = if (rawType.isNotBlank()) MemoryType.fromValue(rawType) else null
+        val ownerId = currentExecutionOwnerId
+        if (!isOwner || ownerId == null) {
+            val err = errorResult(
+                "Cần xác thực chủ nhân và danh tính owner để truy hồi trí nhớ.",
+                code = "needs_owner_auth"
+            )
+            logAction("recall_by_type", "$query [$rawType]", riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+        val results = withContext(ioDispatcher) {
+            if (db == null) emptyList()
+            else db.memoryDao().searchByTypeForOwner(query, type?.value, ownerId)
+        }
+        val array = JSONArray()
+        results.forEach { m ->
+            array.put(
+                JSONObject()
+                    .put("key", displayMemoryKey(m.key))
+                    .put("value", m.value)
+                    .put("type", m.type)
+                    .put("confidence", m.confidence.toDouble())
+                    .put("source", m.source)
+                    .put("provenance", m.provenance)
+                    .put("happenedAt", m.happenedAt)
+                    .put("updatedAt", m.updatedAt)
+            )
+        }
+        val res = ToolResult(
+            JSONObject()
+                .put("success", true)
+                .put("query", query)
+                .put("type", type?.value ?: "all")
+                .put("count", array.length())
+                .put("memories", array)
+                .put(
+                    "message",
+                    if (array.length() == 0) "Không tìm thấy trí nhớ nào thuộc loại ${type?.value ?: "tất cả"} phù hợp với '$query'."
+                    else "Tìm thấy ${array.length()} trí nhớ."
+                )
+        )
+        logAction("recall_by_type", "$query [$rawType]", riskCode, "ALLOWED", res.data.toString())
+        return res
+    }
+
+    private suspend fun executeForgetMemory(args: JSONObject, riskCode: Int, isOwner: Boolean): ToolResult {
+        val rawKey = args.optString("key").trim()
+        val ownerId = currentExecutionOwnerId
+        if (!isOwner || ownerId == null) {
+            val err = errorResult(
+                "Cần xác thực chủ nhân và danh tính owner để xóa trí nhớ.",
+                code = "needs_owner_auth"
+            )
+            logAction("forget_memory", rawKey, riskCode, "REJECTED", err.data.toString())
+            return err
+        }
+        val key = ownerMemoryKey(ownerId, rawKey)
+        val deletedCount = withContext(ioDispatcher) {
+            db?.memoryEventDao()?.insert(
+                MemoryEventEntity(memoryKey = key, action = "DELETE", reason = "Đã xóa theo yêu cầu chủ nhân")
+            )
+            db?.memoryDao()?.deleteByKey(key) ?: 0
+        }
+        val res = if (deletedCount > 0) {
+            pendingSessionConfirmations.removeAll { it == rawKey || it.startsWith("$rawKey:") }
+            onMemoryChanged?.invoke()
+            ToolResult(
+                JSONObject()
+                    .put("success", true)
+                    .put("key", rawKey)
+                    .put("message", "Đã xóa thành công thông tin khỏi trí nhớ.")
+            )
+        } else {
+            errorResult("Không tìm thấy thông tin để xóa.")
+        }
+        logAction("forget_memory", rawKey, riskCode, "ALLOWED", res.data.toString())
+        return res
     }
 
     suspend fun executeLatestPendingApproval(speakerScore: Float = 1.0f, isOwner: Boolean = false): ToolResult? {
@@ -2701,7 +2742,9 @@ class ToolExecutor(
     suspend fun executeApproved(
         approvalId: Long,
         speakerScore: Float = 1.0f,
-        isOwner: Boolean = false
+        isOwner: Boolean = false,
+        ownerId: Int? = null,
+        ownerVerifiedAtElapsedMs: Long = 0L
     ): ToolResult {
         val approval = withContext(ioDispatcher) {
             db?.approvalDao()?.getById(approvalId)
@@ -2735,7 +2778,9 @@ class ToolExecutor(
             args = parsedArgs,
             speakerScore = speakerScore,
             isOwner = isOwner,
-            isSessionApproved = true
+            isSessionApproved = true,
+            ownerVerifiedAtElapsedMs = ownerVerifiedAtElapsedMs,
+            ownerId = ownerId
         )
     }
 
@@ -3476,11 +3521,13 @@ class ToolExecutor(
             // Shizuku shell fallback for package resolution if PackageManager cannot see it
             val shizukuAvailable = ShizukuManager.hasPermission()
             if (resolvedPkg == null && shizukuAvailable) {
-                val listRes = ShizukuManager.execShell("pm list packages")
+                val listRes = ShizukuManager.execShellArgs("pm", "list", "packages")
                 if (listRes.isSuccess) {
                     val matchedLine = listRes.output.lineSequence()
                         .map { it.removePrefix("package:").trim() }
-                        .firstOrNull { it.isNotBlank() && it.lowercase().contains(normalized) }
+                        .firstOrNull {
+                            AutomationSecurity.isValidPackageName(it) && it.lowercase().contains(normalized)
+                        }
                     if (matchedLine != null) {
                         resolvedPkg = matchedLine
                         resolveMethod = "shizuku_pm_list"
@@ -3490,12 +3537,12 @@ class ToolExecutor(
 
             var launchIntent = resolvedPkg?.let { pm.getLaunchIntentForPackage(it) }
             var resolvedComponent: String? = null
-            if (launchIntent == null && resolvedPkg != null && shizukuAvailable) {
-                val resolveRes = ShizukuManager.execShell("cmd package resolve-activity --brief $resolvedPkg")
+            if (launchIntent == null && resolvedPkg != null && shizukuAvailable && AutomationSecurity.isValidPackageName(resolvedPkg)) {
+                val resolveRes = ShizukuManager.execShellArgs("cmd", "package", "resolve-activity", "--brief", resolvedPkg)
                 if (resolveRes.isSuccess) {
                     resolvedComponent = resolveRes.output.lineSequence()
                         .map { it.trim() }
-                        .lastOrNull { it.contains("/") && !it.startsWith("priority=") }
+                        .lastOrNull { AutomationSecurity.isValidComponentName(it) && !it.startsWith("priority=") }
                 }
             }
 
@@ -3509,15 +3556,13 @@ class ToolExecutor(
 
             val targetPackage = resolvedPkg
 
-            // Bank pre-check: disable accessibility before opening bank app
+            // Sensitive/financial apps are a hard deny for tool-driven launch. Never rely on
+            // disabling Accessibility as the only barrier while Shizuku shell remains available.
             if (AutomationSecurity.isPackageDenied(targetPackage)) {
-                val hasSecureWrite = JarvisAccessibilityService.hasWriteSecureSettings(ctx)
-                Log.w(TAG, "BANK enter pkg=$targetPackage pausedForBank=true secureWrite=$hasSecureWrite")
-                if (hasSecureWrite) {
-                    JarvisAccessibilityService.disableAccessibilityService(ctx)
-                } else {
-                    Log.w(TAG, "BANK: WRITE_SECURE_SETTINGS not granted")
-                }
+                val err = errorResult("Tôi không thể tự động mở ứng dụng tài chính/hành chính ($targetPackage). Ngài vui lòng tự mở ứng dụng.")
+                Log.w(TAG, "OPEN_APP denied sensitive package=$targetPackage")
+                logAction("open_app", appNameRaw, riskCode, "DENY", err.data.toString())
+                return err
             }
 
             var launched = false
@@ -3537,19 +3582,19 @@ class ToolExecutor(
             }
 
             if (!launched && shizukuAvailable) {
-                val cmd = if (!resolvedComponent.isNullOrBlank()) {
-                    "am start -n $resolvedComponent"
+                val launchArgs = if (!resolvedComponent.isNullOrBlank() && AutomationSecurity.isValidComponentName(resolvedComponent)) {
+                    arrayOf("am", "start", "-n", resolvedComponent)
                 } else {
-                    "monkey -p $targetPackage -c android.intent.category.LAUNCHER 1"
+                    arrayOf("monkey", "-p", targetPackage, "-c", "android.intent.category.LAUNCHER", "1")
                 }
-                val shellRes = ShizukuManager.execShell(cmd)
+                val shellRes = ShizukuManager.execShellArgs(*launchArgs)
                 if (shellRes.isSuccess) {
                     launched = true
                     launchMethod = "shizuku"
                 } else {
                     // Fallback to monkey if am start failed
                     val monkeyRes = if (!resolvedComponent.isNullOrBlank()) {
-                        ShizukuManager.execShell("monkey -p $targetPackage -c android.intent.category.LAUNCHER 1")
+                        ShizukuManager.execShellArgs("monkey", "-p", targetPackage, "-c", "android.intent.category.LAUNCHER", "1")
                     } else {
                         shellRes
                     }
@@ -3671,8 +3716,9 @@ class ToolExecutor(
         if (ShizukuManager.hasPermission() && deepLinkIntents.isNotEmpty()) {
             val uriStr = deepLinkIntents.first().dataString
             if (!uriStr.isNullOrBlank()) {
-                val safeUri = uriStr.replace("\"", "\\\"")
-                val shellRes = ShizukuManager.execShell("am start -a android.intent.action.VIEW -d \"$safeUri\"")
+                val shellRes = ShizukuManager.execShellArgs(
+                    "am", "start", "-a", "android.intent.action.VIEW", "-d", uriStr
+                )
                 if (shellRes.isSuccess) {
                     Log.i(TAG, "OPEN_AND_SEARCH app=$appNameRaw query='$query' method=shizuku result=ok")
                     val res = ToolResult(
@@ -3718,11 +3764,19 @@ class ToolExecutor(
 
         val shizukuReady = ShizukuManager.hasPermission()
         val accessibilityReady = JarvisAccessibilityService.activeInstance != null
-        val lowerCmd = command.lowercase()
-        val isShareOrPost = listOf("đăng bài", "đăng", "post", "chia sẻ", "share").any { lowerCmd.contains(it) }
+        val isShareOrPost = isShareOrPostCommand(command)
 
-        // 5G fallback: when Shizuku & Accessibility are unavailable, use ACTION_SEND for post/share commands
+        // Share fallback is still a user-visible automation action and must pass explicit
+        // confirmation. No service/mic/STT means deny, not "assume yes".
         if (!shizukuReady && !accessibilityReady && isShareOrPost) {
+            val confirmed = JarvisService.activeInstance?.requestAutomationVoiceConfirmation(
+                "mở màn hình chia sẻ cho nội dung này"
+            ) ?: false
+            if (!confirmed) {
+                val err = errorResult("Chưa có xác nhận rõ ràng cho thao tác chia sẻ/đăng bài. Tôi chưa mở ứng dụng nào.")
+                logAction("run_automation", "share_fallback:$command", riskCode, "DENY", err.data.toString())
+                return err
+            }
             return executeShareFallback(ctx, command, riskCode)
         }
 
@@ -3744,7 +3798,8 @@ class ToolExecutor(
                 if (service != null) {
                     service.requestAutomationVoiceConfirmation(actionText)
                 } else {
-                    true
+                    Log.w(TAG, "Automation confirmation denied: JarvisService is not active")
+                    false
                 }
             }
         )
@@ -3757,6 +3812,16 @@ class ToolExecutor(
         )
         logAction("run_automation", command, riskCode, if (success) "ALLOWED" else "ERROR", res.data.toString())
         return res
+    }
+
+    private fun isShareOrPostCommand(command: String): Boolean {
+        val normalized = command.lowercase()
+        if (normalized.contains("đăng nhập") ||
+            normalized.contains("đăng ký") ||
+            normalized.contains("đăng xuất")
+        ) return false
+        return Regex("""(^|\s)(đăng\s+bài|đăng\s+status|đăng|post|share|chia\s+sẻ)(\s|$)""")
+            .containsMatchIn(normalized)
     }
 
     private suspend fun executeShareFallback(ctx: Context, command: String, riskCode: Int): ToolResult {
@@ -3819,16 +3884,18 @@ class ToolExecutor(
         Log.i(TAG, "SHARE_FALLBACK app=$usedTarget textLen=${shareContent.length} result=$resultTag")
 
         return if (launched) {
-            val msg = "Tôi đã soạn sẵn nội dung, ngài chỉ cần bấm Đăng ạ."
+            val msg = "Tôi đã mở màn hình chia sẻ và soạn sẵn nội dung. Nội dung CHƯA được đăng; ngài cần kiểm tra và bấm Đăng/Gửi."
             val res = ToolResult(
                 JSONObject()
-                    .put("success", true)
+                    .put("success", false)
+                    .put("requires_user_action", true)
+                    .put("completed", false)
                     .put("app", usedTarget)
                     .put("text_length", shareContent.length)
                     .put("method", "action_send")
                     .put("message", msg)
             )
-            logAction("run_automation", "share_fallback:$usedTarget", riskCode, "ALLOWED", res.data.toString())
+            logAction("run_automation", "share_fallback:$usedTarget", riskCode, "PENDING_USER_ACTION", res.data.toString())
             res
         } else {
             val err = errorResult("Không thể mở màn hình chia sẻ cho nội dung này.")

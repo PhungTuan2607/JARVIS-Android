@@ -181,7 +181,9 @@ ${AutomationSecurity.wrapUiSnapshot(scanResult.snapshotText)}$screenshotNote"""
                     return actionCheck.reason
                 }
                 is SecurityCheckResult.RequiresConfirmation -> {
-                    val confirmed = onConfirmationRequired?.invoke(actionCheck.actionDescription) ?: true
+                    val confirmed = onConfirmationRequired?.let { callback ->
+                        runCatching { callback(actionCheck.actionDescription) }.getOrDefault(false)
+                    } ?: false
                     if (!confirmed) {
                         return "Lệnh bị hủy do chưa có xác nhận từ ngài."
                     }

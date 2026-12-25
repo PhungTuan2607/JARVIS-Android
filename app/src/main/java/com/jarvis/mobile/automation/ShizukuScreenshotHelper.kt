@@ -15,6 +15,46 @@ object ShizukuScreenshotHelper {
     private const val TAG = "ShizukuScreenshot"
     private const val TEMP_SCREEN_PATH = "/data/local/tmp/jarvis_screen.png"
 
+    internal fun isVisiblePixel(pixel: Int): Boolean {
+        val alpha = (pixel ushr 24) and 0xFF
+        if (alpha < 8) return false
+        val red = (pixel ushr 16) and 0xFF
+        val green = (pixel ushr 8) and 0xFF
+        val blue = pixel and 0xFF
+        val luminance = (77 * red + 150 * green + 29 * blue) ushr 8
+        return luminance > 8
+    }
+
+    private fun hasVisiblePixels(imageBytes: ByteArray): Boolean {
+        val bitmap = try {
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        return try {
+            val width = bitmap.width
+            val height = bitmap.height
+            if (width <= 0 || height <= 0) return false
+            val stepX = maxOf(1, width / 24)
+            val stepY = maxOf(1, height / 24)
+            var sampled = 0
+            var visible = 0
+            var y = 0
+            while (y < height) {
+                var x = 0
+                while (x < width) {
+                    sampled++
+                    if (isVisiblePixel(bitmap.getPixel(x, y))) visible++
+                    x += stepX
+                }
+                y += stepY
+            }
+            sampled > 0 && visible >= maxOf(3, sampled / 100)
+        } finally {
+            runCatching { bitmap.recycle() }
+        }
+    }
+
     /**
      * Captures screenshot via Shizuku shell, decodes base64, checks FLAG_SECURE blackout,
      * and deletes temporary PNG file immediately.
@@ -58,15 +98,9 @@ object ShizukuScreenshotHelper {
                 return null
             }
 
-            // Check for solid black pixels (FLAG_SECURE protection on Android renders all zero bytes)
-            var nonZeroCount = 0
-            val checkStep = maxOf(1, imageBytes.size / 1000)
-            for (i in 0 until imageBytes.size step checkStep) {
-                if (imageBytes[i].toInt() != 0) {
-                    nonZeroCount++
-                }
-            }
-            if (nonZeroCount < 10) {
+            // Decode the PNG and check actual sampled pixels. Inspecting compressed bytes is
+            // meaningless for FLAG_SECURE: even an all-black PNG has non-zero headers/CRC.
+            if (!hasVisiblePixels(imageBytes)) {
                 Log.w(TAG, "Screenshot appears to be solid black / FLAG_SECURE protected")
                 return null
             }

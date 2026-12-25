@@ -13,7 +13,8 @@ data class UserInput(
     val ownerId: Int? = null,
     val source: String = "UI",
     val imageData: ByteArray? = null,
-    val channel: String = "text"
+    val channel: String = "text",
+    val ownerVerifiedAtElapsedMs: Long = 0L
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -27,6 +28,7 @@ data class UserInput(
         if (isOwner != other.isOwner) return false
         if (ownerId != other.ownerId) return false
         if (source != other.source) return false
+        if (ownerVerifiedAtElapsedMs != other.ownerVerifiedAtElapsedMs) return false
         if (imageData != null) {
             if (other.imageData == null) return false
             if (!imageData.contentEquals(other.imageData)) return false
@@ -42,6 +44,7 @@ data class UserInput(
         result = 31 * result + isOwner.hashCode()
         result = 31 * result + (ownerId ?: 0)
         result = 31 * result + source.hashCode()
+        result = 31 * result + ownerVerifiedAtElapsedMs.hashCode()
         result = 31 * result + (imageData?.contentHashCode() ?: 0)
         return result
     }

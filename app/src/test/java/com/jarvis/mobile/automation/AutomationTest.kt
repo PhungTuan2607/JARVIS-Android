@@ -247,4 +247,66 @@ class AutomationTest {
         assertTrue(logFormat.contains("action=OPEN_APP"))
         assertTrue(logFormat.contains("hashChanged=true"))
     }
+
+    @Test
+    fun testAutomationSecurityFailsClosedOnUnknownOrInvalidPackages() {
+        assertTrue(AutomationSecurity.isPackageDenied(""))
+        assertTrue(AutomationSecurity.isPackageDenied("not a package; rm -rf /"))
+
+        val blankWindow = AutomationSecurity.checkSecurity(
+            action = JarvisAction.Wait(0),
+            currentPackage = ""
+        )
+        assertTrue(blankWindow is SecurityCheckResult.Denied)
+
+        val invalidTarget = AutomationSecurity.checkSecurity(
+            action = JarvisAction.OpenApp("com.example;rm"),
+            currentPackage = "com.android.settings"
+        )
+        assertTrue(invalidTarget is SecurityCheckResult.Denied)
+    }
+
+    @Test
+    fun testAdditionalBankTokensAreDenied() {
+        assertTrue(AutomationSecurity.isPackageDenied("com.vietinbank.iot"))
+        assertTrue(AutomationSecurity.isPackageDenied("com.hdbank.mbanking"))
+        assertFalse(AutomationSecurity.isPackageDenied("com.android.settings"))
+    }
+
+    @Test
+    fun testForegroundPackageParserUsesTopResumedActivityAndFocus() {
+        val activityDump = """
+            ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+              topResumedActivity=ActivityRecord{2f1 u0 com.vietcombank/.MainActivity t12}
+        """.trimIndent()
+        assertEquals("com.vietcombank", ShizukuUiTreeScanner.parseForegroundPackage(activityDump))
+
+        val focusDump = "  mCurrentFocus=Window{a1b u0 com.mbmobile/com.mbmobile.MainActivity}"
+        assertEquals("com.mbmobile", ShizukuUiTreeScanner.parseForegroundPackage(focusDump))
+        assertEquals("", ShizukuUiTreeScanner.parseForegroundPackage("mCurrentFocus=null"))
+    }
+
+    @Test
+    fun testForeignKeyWindowOverridesFirstXmlNodeAndFailsClosedWhenUnknown() {
+        val xml = """
+            <hierarchy rotation="0">
+              <node text="Thông báo" class="android.widget.TextView" package="com.android.systemui" bounds="[0,0][1080,100]" />
+              <node text="Chuyển tiền" class="android.widget.Button" package="com.vietcombank" bounds="[0,100][1080,200]" clickable="true" />
+            </hierarchy>
+        """.trimIndent()
+
+        val bank = ShizukuUiTreeScanner.parseXml(xml, activePackage = "com.vietcombank")
+        assertEquals("com.vietcombank", bank.windowPackage)
+
+        val unknown = ShizukuUiTreeScanner.parseXml(xml, activePackage = "")
+        assertEquals("", unknown.windowPackage)
+    }
+
+    @Test
+    fun testScreenshotPixelVisibilityRejectsBlackAndTransparentPixels() {
+        assertFalse(ShizukuScreenshotHelper.isVisiblePixel(0xFF000000.toInt()))
+        assertFalse(ShizukuScreenshotHelper.isVisiblePixel(0x00FFFFFF))
+        assertTrue(ShizukuScreenshotHelper.isVisiblePixel(0xFFFFFFFF.toInt()))
+        assertTrue(ShizukuScreenshotHelper.isVisiblePixel(0xFF808080.toInt()))
+    }
 }

@@ -33,7 +33,7 @@ class ProactiveEventEngine(
     private val lastEventTimes = ConcurrentHashMap<String, Long>()
 
     /** Bật bypass Cooldown để test liên tục nhiều sự kiện. */
-    var isTestMode: Boolean = true
+    var isTestMode: Boolean = false
 
     companion object {
         private const val TAG = "ProactiveEventEngine"
@@ -179,8 +179,9 @@ class ProactiveEventEngine(
                     channel = "background"
                 )
 
-                val owner1Name = getOwnerName(1)
-                val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
+                // Background notifications have no authenticated speaker context; do not
+                // impersonate owner1 or disclose owner1's custom name to whoever is nearby.
+                val addr = VoicePersona.resolveCapitalizedAddress(null, null)
                 val fallbackText = when (eventType) {
                     "BATTERY_LOW" -> "$addr, dung lượng pin đang ở mức $value%, xin ngài lưu ý cắm sạc."
                     "BATTERY_CRITICAL" -> "$addr, dung lượng pin sắp cạn chỉ còn $value%, ngài cần cắm sạc ngay lập tức."
@@ -347,8 +348,7 @@ class ProactiveEventEngine(
                     else -> packageName
                 }
 
-                val owner1Name = getOwnerName(1)
-                val addr = VoicePersona.resolveCapitalizedAddress(1, owner1Name)
+                val addr = VoicePersona.resolveCapitalizedAddress(null, null)
                 val speakText = when (category) {
                     NotificationCategory.TRANSACTION_IN, NotificationCategory.TRANSACTION_OUT -> {
                         val detail = if (text.isNotBlank()) text else title

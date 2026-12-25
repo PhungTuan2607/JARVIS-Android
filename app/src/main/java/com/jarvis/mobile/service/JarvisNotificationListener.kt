@@ -50,6 +50,17 @@ class JarvisNotificationListener : NotificationListenerService() {
             }
         }
 
+        internal fun isPackageAllowed(packageName: String, allowedApps: Set<String>): Boolean {
+            val lowerPkg = packageName.trim().lowercase()
+            if (lowerPkg.isBlank()) return false
+            if (lowerPkg == "com.android.shell") return true
+            if (allowedApps.contains("*")) return true
+            return allowedApps.any { raw ->
+                val allowed = raw.trim().lowercase()
+                allowed.isNotBlank() && (lowerPkg == allowed || lowerPkg.startsWith("$allowed."))
+            }
+        }
+
         fun openNotificationAccessSettings(context: Context) {
             try {
                 val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
@@ -158,10 +169,8 @@ class JarvisNotificationListener : NotificationListenerService() {
                 val appContainer = AppContainer(applicationContext)
                 val allowedApps = appContainer.settingsRepository.getAllowedApps()
 
-                val lowerPkg = pkg.lowercase()
-                val isAllowed = allowedApps.isEmpty() || allowedApps.contains("*") || lowerPkg == "com.android.shell" || allowedApps.any { allowed ->
-                    allowed.isNotBlank() && lowerPkg.contains(allowed.lowercase())
-                }
+                // An explicitly empty allow-list means "no app is allowed", never "all apps".
+                val isAllowed = isPackageAllowed(pkg, allowedApps)
 
                 if (!isAllowed) {
                     Log.i(TAG, "NOTIF_RECEIVED pkg=$pkg class=UNKNOWN decision=SKIP reason=Not in allowed apps list ($allowedApps)")

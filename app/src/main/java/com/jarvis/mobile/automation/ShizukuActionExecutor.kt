@@ -45,6 +45,14 @@ object ShizukuActionExecutor {
     private suspend fun executeOpenApp(packageName: String, context: Context): ActionResult {
         val raw = packageName.trim()
         val resolvedPkg = APP_ALIASES[raw.lowercase()] ?: raw
+        if (!AutomationSecurity.isValidPackageName(resolvedPkg)) {
+            Log.w(TAG, "OPEN_APP rejected invalid package '$resolvedPkg'")
+            return ActionResult(false, "Tên gói ứng dụng không hợp lệ.")
+        }
+        if (AutomationSecurity.isPackageDenied(resolvedPkg)) {
+            Log.w(TAG, "OPEN_APP denied sensitive package '$resolvedPkg'")
+            return ActionResult(false, "Tôi không thể tự động điều khiển ứng dụng tài chính/hành chính ($resolvedPkg).")
+        }
         return try {
             val pm = context.packageManager
             val intent = pm.getLaunchIntentForPackage(resolvedPkg)
@@ -56,26 +64,26 @@ object ShizukuActionExecutor {
             }
 
             // Shizuku shell resolve + launch fallback
-            val resolveRes = ShizukuManager.execShell("cmd package resolve-activity --brief $resolvedPkg")
+            val resolveRes = ShizukuManager.execShellArgs("cmd", "package", "resolve-activity", "--brief", resolvedPkg)
             val component = if (resolveRes.isSuccess) {
                 resolveRes.output.lineSequence()
                     .map { it.trim() }
-                    .lastOrNull { it.contains("/") && !it.startsWith("priority=") }
+                    .lastOrNull { AutomationSecurity.isValidComponentName(it) && !it.startsWith("priority=") }
             } else {
                 null
             }
 
-            val cmd = if (!component.isNullOrBlank()) {
-                "am start -n $component"
+            val launchArgs = if (!component.isNullOrBlank()) {
+                arrayOf("am", "start", "-n", component)
             } else {
-                "monkey -p $resolvedPkg -c android.intent.category.LAUNCHER 1"
+                arrayOf("monkey", "-p", resolvedPkg, "-c", "android.intent.category.LAUNCHER", "1")
             }
-            val res = ShizukuManager.execShell(cmd)
+            val res = ShizukuManager.execShellArgs(*launchArgs)
             if (res.isSuccess) {
                 Log.i(TAG, "OPEN_APP input='$raw' resolvedPkg=$resolvedPkg method=shizuku result=ok")
                 ActionResult(true, "Đã mở ứng dụng $resolvedPkg via Shizuku shell")
             } else if (!component.isNullOrBlank()) {
-                val monkeyRes = ShizukuManager.execShell("monkey -p $resolvedPkg -c android.intent.category.LAUNCHER 1")
+                val monkeyRes = ShizukuManager.execShellArgs("monkey", "-p", resolvedPkg, "-c", "android.intent.category.LAUNCHER", "1")
                 if (monkeyRes.isSuccess) {
                     Log.i(TAG, "OPEN_APP input='$raw' resolvedPkg=$resolvedPkg method=shizuku result=ok")
                     ActionResult(true, "Đã mở ứng dụng $resolvedPkg via Shizuku shell")
@@ -161,9 +169,9 @@ object ShizukuActionExecutor {
             }
         }
 
-        // Fallback: input text with space escaping
-        val escaped = text.replace(" ", "%s").replace("'", "\\'")
-        val typeRes = ShizukuManager.execShell("input text '$escaped'")
+        // Fallback: argv-only invocation, never interpolate text into a shell program.
+        val inputArg = text.replace(" ", "%s")
+        val typeRes = ShizukuManager.execShellArgs("input", "text", inputArg)
         return if (typeRes.isSuccess) {
             ActionResult(true, "Đã nhập văn bản vào ô [$index]")
         } else {

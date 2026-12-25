@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jarvis.mobile.data.security.DatabasePassphraseManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -78,16 +79,15 @@ class JarvisMigrationTest {
         val passphrase = DatabasePassphraseManager.getOrCreatePassphrase(context)
         DatabasePassphraseManager.migratePlaintextToEncryptedIfNeeded(context, dbName, passphrase)
 
-        // Verify that database is now encrypted with SQLCipher and cannot be opened as plaintext
-        var failedPlainOpen = false
-        try {
-            val plainAttempt = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
-            plainAttempt.execSQL("SELECT * FROM sample")
-            plainAttempt.close()
-        } catch (_: Exception) {
-            failedPlainOpen = true
-        }
-        assertTrue("SQLCipher database should fail to open as plaintext", failedPlainOpen)
+        // Do not probe by opening the encrypted file with platform SQLiteDatabase: its default
+        // corruption handler can rename/delete ciphertext as ".corrupt". Check the header.
+        val header = ByteArray(16)
+        val headerBytes = dbFile.inputStream().use { it.read(header) }
+        assertEquals(16, headerBytes)
+        assertFalse(
+            "SQLCipher database must not have the plaintext SQLite header",
+            header.contentEquals("SQLite format 3\u0000".toByteArray(Charsets.US_ASCII))
+        )
 
         // Verify SQLCipher can open with passphrase
         net.sqlcipher.database.SQLiteDatabase.loadLibs(context)
@@ -100,5 +100,45 @@ class JarvisMigrationTest {
         cursor.close()
         encryptedDb.close()
         dbFile.delete()
+    }
+
+    @Test
+    fun migrate26To27PreservesLegacyMemoriesAsUnscoped() {
+        val dbName = "migration-26-27"
+        helper.createDatabase(dbName, 26).apply {
+            execSQL(
+                """
+                INSERT INTO memories
+                    (key, value, type, confidence, source, tier, importance, supersededBy,
+                     provenance, provenanceDetail, updatedAt, happenedAt, expiresAt,
+                     lastAccessedAt, accessCount)
+                VALUES
+                    ('legacyKey', 'legacyValue', 'fact', 0.9, 'user_stated', 'core', 0.8, '',
+                     'user_stated', '', 1000, NULL, NULL, 1000, 0)
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(
+            dbName,
+            27,
+            true,
+            JarvisDatabase.MIGRATION_26_27
+        )
+        db.query("SELECT key, value, ownerId FROM memories WHERE key = 'legacyKey'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("legacyKey", cursor.getString(0))
+            assertEquals("legacyValue", cursor.getString(1))
+            assertTrue(cursor.isNull(2))
+        }
+        db.query("PRAGMA table_info(memories)").use { cursor ->
+            val ownerColumn = cursor.getColumnIndex("name")
+            var found = false
+            while (cursor.moveToNext()) {
+                if (cursor.getString(ownerColumn) == "ownerId") found = true
+            }
+            assertTrue(found)
+        }
     }
 }

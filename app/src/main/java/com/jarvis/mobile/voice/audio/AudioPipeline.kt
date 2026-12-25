@@ -79,6 +79,7 @@ class AudioPipeline(
     val pcmFlow: SharedFlow<PcmChunk> = _pcmFlow.asSharedFlow()
 
     private val preRollQueue = ConcurrentLinkedQueue<PcmChunk>()
+    private val noiseRmsWindow = ConcurrentLinkedQueue<Double>()
 
     @Volatile
     private var currentSequenceNumber = 0L
@@ -90,6 +91,23 @@ class AudioPipeline(
     @Volatile
     var ambientNoiseFloorRms: Double = 50.0
         private set
+
+    /**
+     * Robust rolling noise estimate. The old EMA only adapted when rms < floor * 1.5, so
+     * continuous wind/loud noise could never raise the floor. A 2-second rolling low percentile
+     * adapts to sustained noise while still following the quiet gaps between speech frames.
+     */
+    private fun updateAmbientNoiseFloor(rms: Double) {
+        noiseRmsWindow.add(rms)
+        while (noiseRmsWindow.size > 100) noiseRmsWindow.poll()
+        if (noiseRmsWindow.size < 10) {
+            ambientNoiseFloorRms = (ambientNoiseFloorRms * 0.9 + rms * 0.1).coerceAtLeast(30.0)
+            return
+        }
+        val sorted = noiseRmsWindow.sorted()
+        val idx = ((sorted.size - 1) * 0.20).toInt()
+        ambientNoiseFloorRms = sorted[idx].coerceAtLeast(30.0)
+    }
 
     val snrDb: Double
         get() {
@@ -171,9 +189,7 @@ class AudioPipeline(
 
                         val rms = AudioUtils.computeRms(chunkData)
                         currentRms = rms
-                        if (rms < ambientNoiseFloorRms * 1.5 && rms > 1.0) {
-                            ambientNoiseFloorRms = 0.98 * ambientNoiseFloorRms + 0.02 * rms
-                        }
+                        updateAmbientNoiseFloor(rms)
 
                         val chunk = PcmChunk(
                             data = chunkData,
@@ -278,6 +294,9 @@ class AudioPipeline(
         stop()
 
         preRollQueue.clear()
+        noiseRmsWindow.clear()
+        ambientNoiseFloorRms = 50.0
+        highPassFilter.reset()
 
         noiseSuppressor?.release()
         noiseSuppressor = null

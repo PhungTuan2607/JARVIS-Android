@@ -33,14 +33,33 @@ object AutomationSecurity {
         "com.agribank.mobilebanking"
     )
 
+    private val BANKING_PACKAGE_TOKENS = listOf(
+        "vietinbank", "hdbank", "eximbank", "lienviet", "vpbank", "tpbank",
+        "sacombank", "seabank", "techcombank", "vietcombank", "agribank", "bidv",
+        "vneid", "momo", "zalopay", "vnpay", "mbmobile", "mbplus", "msb",
+        "acb", "shb", "ocb", "abbank", "pvcombank", "kienlongbank", "namabank",
+        "bacabank", "timo", "cake"
+    )
+
+    private val PACKAGE_NAME_REGEX = Regex("""^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$""")
+    private val COMPONENT_NAME_REGEX = Regex("""^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$""")
+
     private val CONFIRMATION_KEYWORDS = listOf(
         "xóa", "delete", "gửi", "send", "đăng", "post", "chuyển", "thanh toán", "xóa dữ liệu", "clear data"
     )
 
+    fun isValidPackageName(packageName: String): Boolean =
+        PACKAGE_NAME_REGEX.matches(packageName.trim())
+
+    fun isValidComponentName(component: String): Boolean =
+        COMPONENT_NAME_REGEX.matches(component.trim())
+
     fun isPackageDenied(packageName: String): Boolean {
-        if (packageName.isBlank()) return false
-        val pkg = packageName.lowercase(Locale.ROOT)
-        return BANKING_AND_GOV_PACKAGES.any { pkg.contains(it) }
+        val pkg = packageName.trim().lowercase(Locale.ROOT)
+        // Unknown/invalid package is treated as denied: automation must fail closed.
+        if (!PACKAGE_NAME_REGEX.matches(pkg)) return true
+        if (BANKING_AND_GOV_PACKAGES.any { pkg.contains(it) }) return true
+        return BANKING_PACKAGE_TOKENS.any { token -> pkg.contains(token) }
     }
 
     fun checkSecurity(
@@ -51,11 +70,22 @@ object AutomationSecurity {
     ): SecurityCheckResult {
         // E1: Deny-list Check
         if (action is JarvisAction.OpenApp) {
+            if (!isValidPackageName(action.packageName)) {
+                return SecurityCheckResult.Denied(
+                    "Tên gói ứng dụng không hợp lệ (${action.packageName})."
+                )
+            }
             if (isPackageDenied(action.packageName)) {
                 return SecurityCheckResult.Denied(
                     "Tôi không thể tự động điều khiển ứng dụng tài chính/hành chính (${action.packageName}), ngài vui lòng tự thao tác."
                 )
             }
+        }
+
+        if (!isValidPackageName(currentPackage)) {
+            return SecurityCheckResult.Denied(
+                "Không xác định chắc chắn ứng dụng đang mở (windowPackage='${currentPackage}'). Từ chối tự động hóa để bảo đảm an toàn."
+            )
         }
 
         if (isPackageDenied(currentPackage)) {

@@ -20,7 +20,7 @@ import net.sqlcipher.database.SupportFactory
  */
 @Database(
     entities = [SpeakerEntity::class, OwnerTemplateEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SpeakersDatabase : RoomDatabase() {
@@ -54,10 +54,20 @@ abstract class SpeakersDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
-                    "ALTER TABLE `owner_templates` ADD COLUMN `backend` TEXT NOT NULL DEFAULT 'ECAPA'"
+                    "ALTER TABLE `owner_templates` ADD COLUMN `backend` TEXT NOT NULL DEFAULT 'UNKNOWN'"
                 )
                 db.execSQL(
-                    "ALTER TABLE `owner_templates` ADD COLUMN `dimension` INTEGER NOT NULL DEFAULT 192"
+                    "ALTER TABLE `owner_templates` ADD COLUMN `dimension` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Rows created at v4 or earlier may have had ECAPA/192 stamped unconditionally.
+                // Existing metadata cannot be trusted; new enrollments explicitly write true.
+                db.execSQL(
+                    "ALTER TABLE `owner_templates` ADD COLUMN `metadataTrusted` INTEGER NOT NULL DEFAULT 0"
                 )
             }
         }
@@ -70,28 +80,13 @@ abstract class SpeakersDatabase : RoomDatabase() {
 
         private fun buildEncryptedDatabase(context: Context): SpeakersDatabase {
             val appContext = context.applicationContext
-            return try {
-                createDatabaseInstance(appContext)
-            } catch (e: Exception) {
-                Log.w("DatabaseInit", "Failed to open encrypted speakers.db, recreating clean database", e)
-                deleteDatabaseFiles(appContext)
-                try {
-                    createDatabaseInstance(appContext)
-                } catch (e2: Exception) {
-                    Log.e("DatabaseInit", "Failed second attempt to create speakers.db", e2)
-                    throw e2
-                }
-            }
+            // Fail closed: never delete the only copy of owner templates because of a transient
+            // open/migration error. Callers can show an error and the user can re-enroll explicitly.
+            return createDatabaseInstance(appContext)
         }
 
         private fun createDatabaseInstance(context: Context): SpeakersDatabase {
-            val passphrase = try {
-                DatabasePassphraseManager.getOrCreatePassphrase(context)
-            } catch (e: Exception) {
-                Log.w("DatabaseInit", "Passphrase missing for speakers.db, deleting database files to reset", e)
-                deleteDatabaseFiles(context)
-                DatabasePassphraseManager.getOrCreatePassphrase(context)
-            }
+            val passphrase = DatabasePassphraseManager.getOrCreatePassphrase(context)
 
             DatabasePassphraseManager.migratePlaintextToEncryptedIfNeeded(context, "speakers.db", passphrase)
             val factory = SupportFactory(passphrase)
@@ -100,9 +95,9 @@ abstract class SpeakersDatabase : RoomDatabase() {
                 context,
                 SpeakersDatabase::class.java,
                 "speakers.db"
-            )
+                )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
 
             // Verify writable DB access immediately
@@ -110,20 +105,5 @@ abstract class SpeakersDatabase : RoomDatabase() {
             return instance
         }
 
-        private fun deleteDatabaseFiles(context: Context) {
-            try {
-                val dbFile = context.getDatabasePath("speakers.db")
-                val journalFile = context.getDatabasePath("speakers.db-journal")
-                val walFile = context.getDatabasePath("speakers.db-wal")
-                val shmFile = context.getDatabasePath("speakers.db-shm")
-
-                if (dbFile.exists()) dbFile.delete()
-                if (journalFile.exists()) journalFile.delete()
-                if (walFile.exists()) walFile.delete()
-                if (shmFile.exists()) shmFile.delete()
-            } catch (e: Exception) {
-                Log.e("DatabaseInit", "Error deleting speakers.db files: ${e.message}", e)
-            }
-        }
     }
 }

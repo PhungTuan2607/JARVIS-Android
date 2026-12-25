@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.jarvis.mobile.data.local.JarvisDatabase
@@ -34,14 +35,20 @@ class BootReceiver : BroadcastReceiver() {
                         val wakeEnabled = settingsRepo.isWakeEnabled()
                         val userMuted = settingsRepo.isUserMuted()
                         if (wakeEnabled && !userMuted) {
-                            try {
-                                val serviceIntent = Intent(context, JarvisService::class.java).apply {
-                                    action = JarvisService.ACTION_START
+                            if (Build.VERSION.SDK_INT >= 35) {
+                                // Android 15 forbids launching a microphone FGS from BOOT_COMPLETED.
+                                // Re-arm only after the user opens the app in the foreground.
+                                Log.i("BootReceiver", "Skip microphone FGS from BOOT_COMPLETED on Android 15+; awaiting foreground re-arm")
+                            } else {
+                                try {
+                                    val serviceIntent = Intent(context, JarvisService::class.java).apply {
+                                        action = JarvisService.ACTION_START
+                                    }
+                                    context.startForegroundService(serviceIntent)
+                                    Log.i("BootReceiver", "JarvisService started on BOOT_COMPLETED")
+                                } catch (e: Exception) {
+                                    Log.e("BootReceiver", "Failed to start JarvisService on boot: ${e.message}", e)
                                 }
-                                context.startForegroundService(serviceIntent)
-                                Log.i("BootReceiver", "JarvisService started on BOOT_COMPLETED")
-                            } catch (e: Exception) {
-                                Log.e("BootReceiver", "Failed to start JarvisService on boot: ${e.message}", e)
                             }
                         } else {
                             Log.i("BootReceiver", "Skip starting JarvisService on boot (wakeEnabled=$wakeEnabled, userMuted=$userMuted)")

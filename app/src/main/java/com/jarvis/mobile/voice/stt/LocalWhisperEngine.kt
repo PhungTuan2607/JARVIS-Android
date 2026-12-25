@@ -30,30 +30,14 @@ class LocalWhisperEngine(
     val modelSizeBytes: Long
 
     init {
-        val modelInfo = findValidModel()
-        if (modelInfo != null) {
-            modelName = modelInfo.first
-            modelSizeBytes = modelInfo.second
-            session = runCatching {
-                val modelBytes = if (modelInfo.third != null) {
-                    modelInfo.third!!.readBytes()
-                } else {
-                    context.assets.open(modelInfo.first).use { it.readBytes() }
-                }
-                env.createSession(modelBytes)
-            }.onSuccess {
-                Log.i(TAG, "Successfully loaded real Whisper ONNX model '${modelInfo.first}' (${modelSizeBytes / (1024 * 1024)} MB)")
-            }.onFailure {
-                Log.e(TAG, "Failed to load Whisper ONNX model: ${it.message}")
-            }.getOrNull()
-            isReady = session != null
-        } else {
-            session = null
-            modelName = null
-            modelSizeBytes = 0L
-            isReady = false
-            Log.i(TAG, "No valid Whisper ONNX model (>35MB) found in assets/whisper/ or files/whisper/. Local Whisper STT disabled until model is downloaded.")
-        }
+        // Inference is not implemented (transcribe() previously returned an empty string). Do not
+        // advertise a local engine that can never produce a result: callers must fall back to
+        // Android SpeechRecognizer until real ONNX inference is implemented and verified.
+        session = null
+        modelName = null
+        modelSizeBytes = 0L
+        isReady = false
+        Log.w(TAG, "Local Whisper inference is not implemented in this build; disabling local Whisper and using Android STT fallback.")
     }
 
     private fun findValidModel(): Triple<String, Long, File?>? {

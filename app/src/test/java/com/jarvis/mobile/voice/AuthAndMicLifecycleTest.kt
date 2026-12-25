@@ -104,6 +104,26 @@ class AuthAndMicLifecycleTest {
     }
 
     @Test
+    fun missingOwnerVerificationTimestampFailsClosedForSensitiveTools() {
+        val executor = ToolExecutor()
+
+        assertTrue(
+            executor.requiresSensitiveReverify(
+                toolName = "send_email",
+                ownerVerifiedAtElapsedMs = 0L,
+                nowElapsedMs = 100_000L
+            )
+        )
+        assertFalse(
+            executor.requiresSensitiveReverify(
+                toolName = "get_weather",
+                ownerVerifiedAtElapsedMs = 0L,
+                nowElapsedMs = 100_000L
+            )
+        )
+    }
+
+    @Test
     fun wakeSettingsDefaultToOptInDisabled() {
         val defaults = WakeSettings()
         assertFalse(defaults.enabled)
