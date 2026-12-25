@@ -88,8 +88,10 @@ class ONNXSpeakerVerifier(
 
     fun computeAdaptiveThreshold(noiseFloorRms: Double, baseThreshold: Float = ownerThresholdScore): Float {
         val adjusted = when {
-            noiseFloorRms >= HIGH_NOISE_FLOOR_RMS -> baseThreshold + NOISE_THRESHOLD_DELTA
             noiseFloorRms <= LOW_NOISE_FLOOR_RMS -> baseThreshold - NOISE_THRESHOLD_DELTA
+            // Do not raise above the calibrated owner threshold in noise: real owner attempts at
+            // noiseFloor 436 scored 0.898 vs base 0.897 but were rejected by a 0.948 raised bar.
+            // The speech/wind gate and channel SNR checks still reject low-quality audio upstream.
             else -> baseThreshold
         }
         return adjusted.coerceIn(MIN_ADAPTIVE_THRESHOLD, MAX_ADAPTIVE_THRESHOLD)
@@ -126,7 +128,9 @@ class ONNXSpeakerVerifier(
         // 1b. Strict Speech & Wind Gate Check (Voiced/SNR/Speech energy/Wind)
         val safeNoiseFloor = noiseFloorRms.coerceAtLeast(30.0)
         val minSpeechFrames = 3
-        val minSpeechDurationMs = 160L
+        // A fast "Jarvis" can contain only ~6 voiced 20 ms frames (120 ms). The old 160 ms
+        // duration and 25% whole-window ratio rejected real owner wake words before ECAPA.
+        val minSpeechDurationMs = 100L
         val speechCheck = AudioUtils.hasSpeechEnergy(
             chunks = pcmChunks,
             noiseFloorRms = safeNoiseFloor,
@@ -140,14 +144,14 @@ class ONNXSpeakerVerifier(
         val gateReason = when {
             hasWindNoise -> VerificationReason.WIND
             !speechCheck.hasSpeech -> VerificationReason.RMS_LOW
-            speechCheck.voicedRatio < 0.25 -> VerificationReason.VOICED_RATIO_LOW
+            speechCheck.voicedRatio < 0.06 -> VerificationReason.VOICED_RATIO_LOW
             snrDb < 2.0 -> VerificationReason.SNR_LOW
             else -> null
         }
         val rejectReason = when (gateReason) {
             VerificationReason.WIND -> "reason=wind"
             VerificationReason.RMS_LOW -> "reason=speech (maxRms=${speechCheck.maxRms}, speechFrames=${speechCheck.speechFrameCount} < $minSpeechFrames or speechMs=${speechCheck.speechDurationMs} < $minSpeechDurationMs)"
-            VerificationReason.VOICED_RATIO_LOW -> "reason=voiced (voicedRatio=${speechCheck.voicedRatio} < 0.25)"
+            VerificationReason.VOICED_RATIO_LOW -> "reason=voiced (voicedRatio=${speechCheck.voicedRatio} < 0.06)"
             VerificationReason.SNR_LOW -> "reason=snr (snr=${snrDb}dB < 2.0)"
             else -> null
         }

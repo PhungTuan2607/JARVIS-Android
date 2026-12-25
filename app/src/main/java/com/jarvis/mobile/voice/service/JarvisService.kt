@@ -545,6 +545,7 @@ class JarvisService : Service() {
     private var policyEngine: PolicyEngine? = null
     private var silentKeeper: SilentAudioKeeper? = null
     private var audioFocusManager: AudioFocusManager? = null
+    private var pausedExternalMediaForListening = false
 
     private var listeningTimeoutRunnable: Runnable? = null
     private var listeningTimerKind: String = "none"
@@ -830,7 +831,9 @@ class JarvisService : Service() {
         detector = WakeWordDetectorFactory.create(
             context = this,
             porcupineKey = accessKey,
-            threshold = currentThreshold,
+            // "hey jarvis" scored ~0.25 in live tests but the old 0.35 floor never fired.
+            // Keep the two-word phrase responsive; owner verification still gates access.
+            threshold = minOf(currentThreshold, 0.25f),
             thresholdJarvis = maxOf(0.50f, currentThreshold),
             thresholdAssistant = maxOf(0.55f, currentThreshold),
             sensitivity = wakeSensitivity,
@@ -1275,6 +1278,7 @@ class JarvisService : Service() {
         _audioLevel.value = 0f
         audioRouteManager?.applyForState(AudioRouteState.STANDBY)
         audioFocusManager?.abandonFocus()
+        resumeExternalMediaIfPaused()
         tts?.stop()
         sttEngine?.stopListening()
         silentKeeper?.start()
@@ -1317,7 +1321,8 @@ class JarvisService : Service() {
                                 noiseFloorRms = noiseFloor,
                                 minRmsThreshold = 300.0,
                                 minSpeechFrames = 3,
-                                minSpeechDurationMs = 160L
+                                // Short spoken wake words can be ~120 ms of voiced frames.
+                                minSpeechDurationMs = 100L
                             )
 
                             if (!speechCheck.hasSpeech) {
@@ -1580,6 +1585,7 @@ class JarvisService : Service() {
 
         // Exclusive transient focus is the Android-recommended mode for speech recognition: it
         // pauses YouTube/TikTok instead of ducking them underneath the microphone.
+        pauseExternalMediaForListening()
         val listeningFocusGranted = audioFocusManager?.requestFocus(
             focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
         ) == true
@@ -2411,6 +2417,36 @@ class JarvisService : Service() {
         }
     }
 
+    /**
+     * Media apps such as TikTok/YouTube on this device keep rendering after both
+     * GAIN_TRANSIENT_MAY_DUCK and GAIN_TRANSIENT_EXCLUSIVE focus requests, so SpeechRecognizer
+     * hears the video instead of the owner and never produces a partial/final command.
+     * Send an explicit media-button pause only when another app is actually playing, then
+     * resume it once JARVIS returns to Standby (or is muted/destroyed).
+     */
+    private fun pauseExternalMediaForListening() {
+        if (pausedExternalMediaForListening) return
+        val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+        if (!am.isMusicActive) return
+        runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            pausedExternalMediaForListening = true
+            Log.i(TAG, "External media active -> sent MEDIA_PAUSE before STT")
+        }.onFailure { Log.w(TAG, "Unable to pause external media: ${it.message}") }
+    }
+
+    private fun resumeExternalMediaIfPaused() {
+        if (!pausedExternalMediaForListening) return
+        pausedExternalMediaForListening = false
+        val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
+            Log.i(TAG, "Sent MEDIA_PLAY to resume external media paused for JARVIS listening")
+        }.onFailure { Log.w(TAG, "Unable to resume external media: ${it.message}") }
+    }
+
     private fun transitionToMuted(fromUserAction: Boolean = false) {
         awaitingConfirmation = false
         isListeningForConfirmation = false
@@ -2430,6 +2466,7 @@ class JarvisService : Service() {
         cancelTimeouts()
         audioRouteManager?.applyForState(AudioRouteState.MUTED)
         audioFocusManager?.abandonFocus()
+        resumeExternalMediaIfPaused()
         _audioLevel.value = 0f
         silentKeeper?.stop()
         detector?.stopListening()

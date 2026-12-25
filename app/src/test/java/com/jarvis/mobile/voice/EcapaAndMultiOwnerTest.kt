@@ -161,12 +161,12 @@ class EcapaAndMultiOwnerTest {
         )
         assertEquals(0.78f, normalThreshold, 0.001f)
 
-        // High noise floor -> base + 0.05 = 0.83
+        // High noise floor keeps the calibrated base; it must not reject the owner in media noise.
         val highNoiseThreshold = verifier.computeAdaptiveThreshold(
             noiseFloorRms = ONNXSpeakerVerifier.HIGH_NOISE_FLOOR_RMS,
             baseThreshold = baseOverride
         )
-        assertEquals(0.83f, highNoiseThreshold, 0.001f)
+        assertEquals(0.78f, highNoiseThreshold, 0.001f)
 
         // Low noise floor -> base - 0.05 = 0.73
         val lowNoiseThreshold = verifier.computeAdaptiveThreshold(

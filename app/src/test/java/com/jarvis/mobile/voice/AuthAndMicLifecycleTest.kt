@@ -43,15 +43,15 @@ class AuthAndMicLifecycleTest {
         assertEquals(0.85f, ONNXSpeakerVerifier.DEFAULT_OWNER_THRESHOLD, 0.0001f)
         assertEquals(0.85f, verifier.computeAdaptiveThreshold(250.0), 0.0001f)
 
-        // High noise floor -> +0.05 (0.90)
-        assertEquals(0.90f, verifier.computeAdaptiveThreshold(450.0), 0.0001f)
+        // High noise floor must not raise the calibrated owner threshold.
+        assertEquals(0.85f, verifier.computeAdaptiveThreshold(450.0), 0.0001f)
 
         // Low noise floor -> -0.05 (0.80)
         assertEquals(0.80f, verifier.computeAdaptiveThreshold(80.0), 0.0001f)
 
-        // Clamp upper bound at 0.95
+        // High noise keeps the custom base instead of adding a penalty.
         val highBaseVerifier = ONNXSpeakerVerifier(context = null, ownerThresholdScore = 0.93f)
-        assertEquals(0.95f, highBaseVerifier.computeAdaptiveThreshold(500.0), 0.0001f)
+        assertEquals(0.93f, highBaseVerifier.computeAdaptiveThreshold(500.0), 0.0001f)
 
         // Clamp lower bound at 0.70
         val lowBaseVerifier = ONNXSpeakerVerifier(context = null, ownerThresholdScore = 0.71f)

@@ -36,7 +36,7 @@ data class WakeResult(
 
 /**
  * Multi Wake Word Detector using openWakeWord (ONNX, offline, no AccessKey required).
- * Detects "hey jarvis", "jarvis", and "assistant" in parallel using shared melspectrogram and embedding pipeline.
+ * Detects the two supported wake phrases "hey jarvis" and "jarvis" using a shared melspectrogram and embedding pipeline.
  */
 class OpenWakeWordDetector(
     context: Context,
@@ -99,11 +99,9 @@ class OpenWakeWordDetector(
             Log.i(TAG, "Successfully loaded dual classifier model 'jarvis.onnx'")
         }.getOrNull()
 
-        assistantSession = runCatching {
-            env.createSession(context.assets.open(assistantModel).use { it.readBytes() })
-        }.onSuccess {
-            Log.i(TAG, "Successfully loaded wake phrase 3 model 'assistant.onnx'")
-        }.getOrNull()
+        // Only the two configured wake phrases are enabled. The experimental third
+        // "assistant" classifier fired repeatedly on TikTok/Instagram speech and was removed.
+        assistantSession = null
 
         val loadedModels = mutableListOf("hey_jarvis")
         if (jarvisSession != null) loadedModels.add("jarvis")
@@ -212,7 +210,7 @@ class OpenWakeWordDetector(
                             val winningThreshold = when (winningIndex) {
                                 2 -> (thresholdAssistant * (1.5f - sensitivity).coerceIn(0.6f, 1.3f)).coerceAtLeast(0.45f)
                                 1 -> (thresholdJarvis * (1.5f - sensitivity).coerceIn(0.6f, 1.3f)).coerceAtLeast(0.42f)
-                                else -> (threshold * (1.5f - sensitivity).coerceIn(0.6f, 1.3f)).coerceAtLeast(0.35f)
+                                else -> (threshold * (1.5f - sensitivity).coerceIn(0.6f, 1.3f)).coerceAtLeast(0.22f)
                             }
                             lastTriggerMs = now
                             lastWinningModel = winningModel
@@ -301,7 +299,7 @@ class OpenWakeWordDetector(
         embeddings.forEachIndexed { i, e -> System.arraycopy(e, 0, kwInput, i * EMB_DIM, EMB_DIM) }
 
         val sensitivityScale = (1.5f - sensitivity).coerceIn(0.6f, 1.3f)
-        val effectiveThresholdHey = (threshold * sensitivityScale).coerceAtLeast(0.35f)
+        val effectiveThresholdHey = (threshold * sensitivityScale).coerceAtLeast(0.22f)
         val effectiveThresholdJarvis = (thresholdJarvis * sensitivityScale).coerceAtLeast(0.42f)
         val effectiveThresholdAssistant = (thresholdAssistant * sensitivityScale).coerceAtLeast(0.45f)
 
@@ -316,7 +314,7 @@ class OpenWakeWordDetector(
         if (scoreJarvis >= 0.20f) {
             Log.i(TAG, "WAKE source=OWW model=jarvis score=$scoreJarvis threshold=$effectiveThresholdJarvis")
         }
-        if (scoreHey >= 0.20f) {
+        if (scoreHey >= 0.10f) {
             Log.d(TAG, "WAKE source=OWW model=hey_jarvis score=$scoreHey threshold=$effectiveThresholdHey")
         }
         if (scoreAssistant >= 0.20f) {
