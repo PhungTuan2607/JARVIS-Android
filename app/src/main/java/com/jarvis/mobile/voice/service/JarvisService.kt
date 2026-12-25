@@ -16,6 +16,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import com.jarvis.mobile.receiver.BluetoothReceiver
@@ -23,6 +24,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -45,6 +48,7 @@ import androidx.media.session.MediaButtonReceiver
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.MainActivity
 import com.jarvis.mobile.overlay.WakeOverlayManager
+import com.jarvis.mobile.service.JarvisNotificationListener
 import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.core.navigation.LauncherIntentFactory
 import com.jarvis.mobile.brain.LocalBrain
@@ -546,6 +550,7 @@ class JarvisService : Service() {
     private var silentKeeper: SilentAudioKeeper? = null
     private var audioFocusManager: AudioFocusManager? = null
     private var pausedExternalMediaForListening = false
+    private val pausedExternalMediaPackages = mutableSetOf<String>()
 
     private var listeningTimeoutRunnable: Runnable? = null
     private var listeningTimerKind: String = "none"
@@ -2421,30 +2426,53 @@ class JarvisService : Service() {
      * Media apps such as TikTok/YouTube on this device keep rendering after both
      * GAIN_TRANSIENT_MAY_DUCK and GAIN_TRANSIENT_EXCLUSIVE focus requests, so SpeechRecognizer
      * hears the video instead of the owner and never produces a partial/final command.
-     * Send an explicit media-button pause only when another app is actually playing, then
-     * resume it once JARVIS returns to Standby (or is muted/destroyed).
+     * Pause only the other playing media session controllers directly. Do NOT dispatch a
+     * MEDIA_PAUSE/MEDIA_PLAY key event: JARVIS's own active MediaSession claimed it and
+     * turn it into a MEDIA_BUTTON wake, causing an endless wake/STT loop.
      */
     private fun pauseExternalMediaForListening() {
         if (pausedExternalMediaForListening) return
-        val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
-        if (!am.isMusicActive) return
-        runCatching {
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
-            pausedExternalMediaForListening = true
-            Log.i(TAG, "External media active -> sent MEDIA_PAUSE before STT")
-        }.onFailure { Log.w(TAG, "Unable to pause external media: ${it.message}") }
+        val manager = getSystemService(MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+        val sessions = runCatching {
+            manager.getActiveSessions(ComponentName(this, JarvisNotificationListener::class.java))
+        }.getOrElse {
+            Log.w(TAG, "Cannot query active media sessions (notification listener access?): ${it.message}")
+            return
+        }
+        var pausedAny = false
+        for (controller in sessions) {
+            if (controller.packageName == packageName) continue
+            val state = controller.playbackState?.state
+            if (state != PlaybackState.STATE_PLAYING && state != PlaybackState.STATE_BUFFERING) continue
+            runCatching { controller.transportControls.pause() }
+                .onSuccess {
+                    pausedExternalMediaPackages.add(controller.packageName)
+                    pausedAny = true
+                    Log.i(TAG, "MEDIA_SESSION paused external playback package=${controller.packageName} state=$state")
+                }
+                .onFailure { Log.w(TAG, "MEDIA_SESSION pause failed package=${controller.packageName}: ${it.message}") }
+        }
+        pausedExternalMediaForListening = pausedAny
     }
 
     private fun resumeExternalMediaIfPaused() {
         if (!pausedExternalMediaForListening) return
         pausedExternalMediaForListening = false
-        val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
-        runCatching {
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
-            Log.i(TAG, "Sent MEDIA_PLAY to resume external media paused for JARVIS listening")
-        }.onFailure { Log.w(TAG, "Unable to resume external media: ${it.message}") }
+        val packages = pausedExternalMediaPackages.toSet()
+        pausedExternalMediaPackages.clear()
+        if (packages.isEmpty()) return
+        val manager = getSystemService(MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+        val sessions = runCatching {
+            manager.getActiveSessions(ComponentName(this, JarvisNotificationListener::class.java))
+        }.getOrNull() ?: return
+        for (controller in sessions) {
+            if (controller.packageName !in packages) continue
+            val state = controller.playbackState?.state
+            if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) continue
+            runCatching { controller.transportControls.play() }
+                .onSuccess { Log.i(TAG, "MEDIA_SESSION resumed package=${controller.packageName} stateBefore=$state") }
+                .onFailure { Log.w(TAG, "MEDIA_SESSION resume failed package=${controller.packageName}: ${it.message}") }
+        }
     }
 
     private fun transitionToMuted(fromUserAction: Boolean = false) {
