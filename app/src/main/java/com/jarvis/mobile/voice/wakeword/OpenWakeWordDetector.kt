@@ -49,6 +49,8 @@ class OpenWakeWordDetector(
     private val heyJarvisModel: String = "oww/hey_jarvis.onnx",
     private val jarvisModel: String = "oww/jarvis.onnx",
     private val assistantModel: String = "oww/assistant.onnx",
+    /** Optional provider returning true if media (e.g. TikTok, YouTube) is actively playing on speaker. */
+    private val isMediaPlayingProvider: (() -> Boolean)? = null,
     /** Callback invoked every 80 ms with current max score for HUD debug display. */
     private val onScore: ((Float) -> Unit)? = null
 ) : WakeWordDetector {
@@ -299,9 +301,11 @@ class OpenWakeWordDetector(
         embeddings.forEachIndexed { i, e -> System.arraycopy(e, 0, kwInput, i * EMB_DIM, EMB_DIM) }
 
         val sensitivityScale = (1.5f - sensitivity).coerceIn(0.6f, 1.3f)
-        val effectiveThresholdHey = (threshold * sensitivityScale).coerceAtLeast(0.22f)
-        val effectiveThresholdJarvis = (thresholdJarvis * sensitivityScale).coerceAtLeast(0.42f)
-        val effectiveThresholdAssistant = (thresholdAssistant * sensitivityScale).coerceAtLeast(0.45f)
+        val isMediaPlaying = isMediaPlayingProvider?.invoke() == true
+        val mediaOffset = if (isMediaPlaying) 0.25f else 0.0f
+        val effectiveThresholdHey = (threshold * sensitivityScale + mediaOffset).coerceAtLeast(if (isMediaPlaying) 0.45f else 0.22f)
+        val effectiveThresholdJarvis = (thresholdJarvis * sensitivityScale + mediaOffset).coerceAtLeast(if (isMediaPlaying) 0.55f else 0.30f)
+        val effectiveThresholdAssistant = (thresholdAssistant * sensitivityScale + mediaOffset).coerceAtLeast(if (isMediaPlaying) 0.65f else 0.45f)
 
         val scoreHey = run(kwSession, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
         val scoreJarvis = jarvisSession?.let { session ->
@@ -405,9 +409,10 @@ object WakeWordDetectorFactory {
         context: Context,
         porcupineKey: String?,
         threshold: Float = 0.3f,
-        thresholdJarvis: Float = 0.5f,
+        thresholdJarvis: Float = 0.35f,
         thresholdAssistant: Float = 0.55f,
         sensitivity: Float = 0.55f,
+        isMediaPlayingProvider: (() -> Boolean)? = null,
         onScore: ((Float) -> Unit)? = null
     ): WakeWordDetector? {
         if (!porcupineKey.isNullOrBlank()) {
@@ -421,6 +426,7 @@ object WakeWordDetectorFactory {
                 thresholdJarvis = thresholdJarvis,
                 thresholdAssistant = thresholdAssistant,
                 sensitivity = sensitivity,
+                isMediaPlayingProvider = isMediaPlayingProvider,
                 onScore = onScore
             )
         }

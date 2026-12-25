@@ -42,7 +42,7 @@ class ONNXSpeakerVerifier(
         const val HIGH_NOISE_FLOOR_RMS = 400.0
         const val LOW_NOISE_FLOOR_RMS = 120.0
         const val NOISE_THRESHOLD_DELTA = 0.05f
-        private const val MIN_PCM_BYTES_FOR_VERIFY = 32000 // 1 second at 16kHz 16-bit mono PCM
+        private const val MIN_PCM_BYTES_FOR_VERIFY = 16000 // 0.5 second at 16kHz 16-bit mono PCM (allows short "Jarvis" utterances)
 
         private fun createEmbeddingEngine(context: Context?): SpeakerEmbedding {
             if (context != null) {
@@ -134,7 +134,7 @@ class ONNXSpeakerVerifier(
         val speechCheck = AudioUtils.hasSpeechEnergy(
             chunks = pcmChunks,
             noiseFloorRms = safeNoiseFloor,
-            minRmsThreshold = 250.0,
+            minRmsThreshold = 180.0,
             minSpeechFrames = minSpeechFrames,
             minSpeechDurationMs = minSpeechDurationMs
         )

@@ -833,15 +833,17 @@ class JarvisService : Service() {
             ""
         }
 
+        val audioManager = getSystemService(AUDIO_SERVICE) as? AudioManager
         detector = WakeWordDetectorFactory.create(
             context = this,
             porcupineKey = accessKey,
             // "hey jarvis" scored ~0.25 in live tests but the old 0.35 floor never fired.
             // Keep the two-word phrase responsive; owner verification still gates access.
             threshold = minOf(currentThreshold, 0.25f),
-            thresholdJarvis = maxOf(0.50f, currentThreshold),
+            thresholdJarvis = minOf(currentThreshold, 0.35f),
             thresholdAssistant = maxOf(0.55f, currentThreshold),
             sensitivity = wakeSensitivity,
+            isMediaPlayingProvider = { audioManager?.isMusicActive == true },
             onScore = { score ->
                 _kwsScore.value = score
             }
