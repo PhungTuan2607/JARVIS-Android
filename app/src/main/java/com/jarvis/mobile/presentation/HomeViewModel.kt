@@ -110,6 +110,7 @@ class HomeViewModel @JvmOverloads constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val ownerSessionOverride: (() -> Boolean)? = null,
+    private val ownerIdOverride: (() -> Int?)? = null,
     private val bindServiceToViewModel: Boolean = true
 ) : AndroidViewModel(application), HomeActions {
 
@@ -823,6 +824,10 @@ class HomeViewModel @JvmOverloads constructor(
                 Log.i("JARVIS_TIMING", "2. GEMINI_START: $geminiStartTime")
 
                 val isOwner = isOwnerSessionAuthenticated()
+                val authenticatedOwnerId = if (isOwner) {
+                    boundService?.getVerifiedOwnerId() ?: ownerIdOverride?.invoke()
+                } else null
+                val authenticatedAt = if (isOwner) boundService?.getOwnerVerifiedAtElapsedMs() ?: 0L else 0L
                 _isOwner.value = isOwner
                 Log.i(TAG, "Submitting text input (isOwner=$isOwner, serviceBound=$isServiceBound)")
                 Log.d("BRAIN_DEBUG", "1. Bắt đầu gọi ask")
@@ -831,6 +836,8 @@ class HomeViewModel @JvmOverloads constructor(
                         UserInput(
                             text = promptText,
                             isOwner = isOwner,
+                            ownerId = authenticatedOwnerId,
+                            ownerVerifiedAtElapsedMs = authenticatedAt,
                             imageData = imageData
                         )
                     )
@@ -1197,19 +1204,29 @@ class HomeViewModel @JvmOverloads constructor(
                 if (templates.isEmpty()) {
                     val legacy = db.speakerDao().getOwnerSpeaker()
                     if (legacy != null) {
-                        val migrated = OwnerTemplateEntity(id = 1, name = legacy.name, embedding = legacy.embeddingBlob, createdAt = legacy.createdAt)
+                        val migrated = OwnerTemplateEntity(
+                            id = 1,
+                            name = legacy.name,
+                            embedding = legacy.embeddingBlob,
+                            createdAt = legacy.createdAt,
+                            backend = "UNKNOWN",
+                            dimension = 0,
+                            metadataTrusted = false
+                        )
                         db.ownerTemplateDao().insertTemplate(migrated)
                         templates = listOf(migrated)
                     }
                 }
                 val list = mutableListOf<OwnerUiModel>()
                 val t1 = templates.find { it.id == 1 }
-                val isT1Valid = t1 != null && t1.backend == "ECAPA" && t1.dimension == 192
+                val isT1Valid = t1 != null && t1.metadataTrusted &&
+                    ((t1.backend == "ECAPA" && t1.dimension == 192) || (t1.backend == "MFCC" && t1.dimension == 26))
                 val t1DefaultName = VoicePersona.resolveOwnerTitle(1, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
                 list.add(OwnerUiModel(id = 1, name = t1?.name?.ifBlank { null } ?: t1DefaultName, isEnrolled = isT1Valid, threshold = t1?.thresholdOverride))
 
                 val t2 = templates.find { it.id == 2 }
-                val isT2Valid = t2 != null && t2.backend == "ECAPA" && t2.dimension == 192
+                val isT2Valid = t2 != null && t2.metadataTrusted &&
+                    ((t2.backend == "ECAPA" && t2.dimension == 192) || (t2.backend == "MFCC" && t2.dimension == 26))
                 val t2DefaultName = VoicePersona.resolveOwnerTitle(2, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
                 if (t2 != null || list.any { it.isEnrolled }) {
                     list.add(OwnerUiModel(id = 2, name = t2?.name?.ifBlank { null } ?: t2DefaultName, isEnrolled = isT2Valid, threshold = t2?.thresholdOverride))
@@ -1564,9 +1581,16 @@ class HomeViewModel @JvmOverloads constructor(
     override fun onApproveAction(id: Long, onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val isOwner = isOwnerSessionAuthenticated()
                 val res = toolExecutor.executeApproved(
                     id,
-                    isOwner = isOwnerSessionAuthenticated()
+                    isOwner = isOwner,
+                    ownerId = if (isOwner) {
+                        boundService?.getVerifiedOwnerId() ?: ownerIdOverride?.invoke()
+                    } else null,
+                    ownerVerifiedAtElapsedMs = if (isOwner) {
+                        boundService?.getOwnerVerifiedAtElapsedMs() ?: 0L
+                    } else 0L
                 )
                 val isSuccess = res.data.optBoolean("success", false) || res.data.optBoolean("ok", false)
                 if (isSuccess) {

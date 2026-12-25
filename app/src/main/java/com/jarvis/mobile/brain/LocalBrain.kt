@@ -246,15 +246,19 @@ class LocalBrain(
                 "[HẾT THỜI GIAN HIỆN TẠI]"
     }
 
-    private suspend fun getMemoryPromptBlock(userQuery: String = ""): String {
-        val coreMemories = (memoryRepository?.getCoreMemories() ?: toolExecutor.getCoreMemories())
+    private fun memoryDisplayKey(key: String): String = key.replace(Regex("^owner:\\d+:"), "")
+
+    private suspend fun getMemoryPromptBlock(userQuery: String = "", ownerId: Int? = null): String {
+        // Never fall back to the legacy unscoped pool for an identified owner or a guest.
+        if (ownerId == null) return ""
+        val coreMemories = toolExecutor.getCoreMemoriesForOwner(ownerId)
             .sortedWith(Comparator { a, b ->
                 val c = b.importance.compareTo(a.importance)
                 if (c != 0) c else b.updatedAt.compareTo(a.updatedAt)
             })
 
         val archiveMemories = if (userQuery.isNotBlank()) {
-            (memoryRepository?.search(userQuery) ?: toolExecutor.searchFtsMemories(userQuery)).filter { it.tier != "core" }.take(5)
+            toolExecutor.searchFtsMemoriesForOwner(userQuery, ownerId).filter { it.tier != "core" }.take(5)
         } else emptyList()
 
         val header = "\n\n[TRÍ NHỚ & QUY TẮC BÁM NGUỒN - GROUNDING RULES]\n" +
@@ -271,7 +275,7 @@ class LocalBrain(
 
         if (allMemories.isNotEmpty()) {
             for (mem in allMemories) {
-                val safeKey = sanitizePromptText(mem.key, 50)
+                val safeKey = sanitizePromptText(memoryDisplayKey(mem.key), 50)
                 val safeVal = sanitizePromptText(mem.value, 150)
                 val line = "- [${mem.type}|conf=${mem.confidence}|src=${mem.source}|tier=${mem.tier}] $safeKey: $safeVal\n"
                 if (sb.length + line.length + footer.length > 2400) break
@@ -286,44 +290,24 @@ class LocalBrain(
     }
 
     private suspend fun getMultiOwnerPromptBlock(askingOwnerId: Int?): String {
+        if (askingOwnerId == null) return ""
         val templates = toolExecutor.getOwnerTemplates()
-        val owner1 = templates.find { it.id == 1 }
-        val owner2 = templates.find { it.id == 2 }
+        val owner = templates.find { it.id == askingOwnerId }
+        val askingOwnerName = owner?.name?.ifBlank { null }
+            ?: VoicePersona.resolveOwnerTitle(askingOwnerId, null)
+        val askingPrefs = toolExecutor.getOwnerPreferences(askingOwnerId)
+        val askingMems = toolExecutor.getOwnerMemories(askingOwnerId)
 
-        val owner1Name = owner1?.name?.ifBlank { null } ?: VoicePersona.resolveOwnerTitle(1, null)
-        val owner2Name = owner2?.name?.ifBlank { null } ?: VoicePersona.resolveOwnerTitle(2, null)
-
-        val owner1Prefs = toolExecutor.getOwnerPreferences(1)
-        val owner1Mems = toolExecutor.getOwnerMemories(1)
-
-        val owner2Prefs = toolExecutor.getOwnerPreferences(2)
-        val owner2Mems = toolExecutor.getOwnerMemories(2)
-
-        val currentAskingOwnerId = askingOwnerId ?: 1
-        val askingOwnerName = if (currentAskingOwnerId == 1) owner1Name else owner2Name
-
-        val totalPrefs = if (currentAskingOwnerId == 1) owner1Prefs.size else owner2Prefs.size
-        val totalMems = if (currentAskingOwnerId == 1) owner1Mems.size else owner2Mems.size
-        Log.i(TAG, "LOCAL prompt ownerId=$currentAskingOwnerId name=$askingOwnerName prefs=$totalPrefs memory=$totalMems")
+        Log.i(TAG, "LOCAL prompt ownerId=$askingOwnerId name=$askingOwnerName prefs=${askingPrefs.size} memory=${askingMems.size}")
 
         val sb = StringBuilder()
-        sb.append("\n\n[SỞ THÍCH & TRÍ NHỚ CHỦ NHÂN (TỐI ĐA 2 CHỦ NHÂN)]\n")
-        sb.append("1. Chủ nhân 1 ($owner1Name):\n")
-        val pref1Str = if (owner1Prefs.isNotEmpty()) owner1Prefs.joinToString("; ") { "${it.key}: ${it.value}" } else "Chưa có sở thích riêng"
-        val mem1Str = if (owner1Mems.isNotEmpty()) owner1Mems.joinToString("; ") { it.content } else "Chưa có ghi nhớ riêng"
-        sb.append("   - Sở thích: $pref1Str\n")
-        sb.append("   - Ghi nhớ: $mem1Str\n")
-
-        sb.append("2. Chủ nhân 2 ($owner2Name):\n")
-        val pref2Str = if (owner2Prefs.isNotEmpty()) owner2Prefs.joinToString("; ") { "${it.key}: ${it.value}" } else "Chưa có sở thích riêng"
-        val mem2Str = if (owner2Mems.isNotEmpty()) owner2Mems.joinToString("; ") { it.content } else "Chưa có ghi nhớ riêng"
-        sb.append("   - Sở thích: $pref2Str\n")
-        sb.append("   - Ghi nhớ: $mem2Str\n")
-
-        val askingPrefsStr = if (currentAskingOwnerId == 1) pref1Str else pref2Str
-        val askingMemsStr = if (currentAskingOwnerId == 1) mem1Str else mem2Str
-
-        sb.append("\n[NGƯỜI ĐANG HỎI]: Owner $currentAskingOwnerId ($askingOwnerName)\n")
+        sb.append("\n\n[SỞ THÍCH & TRÍ NHỚ CHỦ NHÂN ĐANG GIAO TIẾP]\n")
+        sb.append("Owner $askingOwnerId ($askingOwnerName):\n")
+        val askingPrefsStr = if (askingPrefs.isNotEmpty()) askingPrefs.joinToString("; ") { "${it.key}: ${it.value}" } else "Chưa có sở thích riêng"
+        val askingMemsStr = if (askingMems.isNotEmpty()) askingMems.joinToString("; ") { it.content } else "Chưa có ghi nhớ riêng"
+        sb.append("   - Sở thích: $askingPrefsStr\n")
+        sb.append("   - Ghi nhớ: $askingMemsStr\n")
+        sb.append("\n[NGƯỜI ĐANG HỎI]: Owner $askingOwnerId ($askingOwnerName)\n")
         sb.append("HƯỚNG DẪN TƯ VẤN & ĐỀ XUẤT:\n")
         sb.append("- Tên/danh xưng chủ nhân đang giao tiếp: $askingOwnerName. BẮT BUỘC xưng 'tôi' và gọi tên/danh xưng '$askingOwnerName'.\n")
         sb.append("- Sở thích đã ghi nhận của $askingOwnerName: $askingPrefsStr.\n")
@@ -333,7 +317,8 @@ class LocalBrain(
         return sb.toString()
     }
 
-    private suspend fun getOwnerConversationHistoryBlock(ownerId: Int): String {
+    private suspend fun getOwnerConversationHistoryBlock(ownerId: Int?): String {
+        if (ownerId == null) return ""
         val sevenDaysAgo = System.currentTimeMillis() - 7 * 24 * 3600 * 1000L
         val history = toolExecutor.getRecentOwnerConversation(ownerId, sevenDaysAgo)
         if (history.isEmpty()) return ""
@@ -511,10 +496,11 @@ class LocalBrain(
                 imageData = input.imageData
             )
 
+            val scopedOwnerId = input.ownerId.takeIf { input.isOwner }
             val timeBlock = getCurrentTimePromptBlock()
-            val memoryBlock = getMemoryPromptBlock(question)
-            val multiOwnerBlock = getMultiOwnerPromptBlock(input.ownerId)
-            val convHistoryBlock = getOwnerConversationHistoryBlock(input.ownerId ?: 1)
+            val memoryBlock = getMemoryPromptBlock(question, scopedOwnerId)
+            val multiOwnerBlock = getMultiOwnerPromptBlock(scopedOwnerId)
+            val convHistoryBlock = getOwnerConversationHistoryBlock(scopedOwnerId)
             val vocabBlock = getVocabularyPromptBlock()
             val baseSystemInstruction = SYSTEM_PROMPT + timeBlock + memoryBlock + multiOwnerBlock + convHistoryBlock + vocabBlock
             var effectiveSystemInstruction = baseSystemInstruction
@@ -542,7 +528,7 @@ class LocalBrain(
                     throw e
                 } catch (e: LocalUnhealthyException) {
                     Log.w(TAG, "Local fallback blocked due to device health: ${e.message}")
-                    val askingOwnerId = input.ownerId ?: 1
+                    val askingOwnerId = input.ownerId.takeIf { input.isOwner }
                     val ownerName = runCatching { toolExecutor.getOwnerTemplates().firstOrNull { it.id == askingOwnerId }?.name }.getOrNull()
                     val addr = VoicePersona.resolveCapitalizedAddress(askingOwnerId, ownerName)
                     val text = if (input.source == "PROACTIVE" || input.channel == "background") {
@@ -563,7 +549,7 @@ class LocalBrain(
                     )
                 } catch (e: Exception) {
                     Log.w(TAG, "ModelRouter failed (${e.javaClass.simpleName}: ${e.message})")
-                    val askingOwnerId = input.ownerId ?: 1
+                    val askingOwnerId = input.ownerId.takeIf { input.isOwner }
                     val ownerName = runCatching { toolExecutor.getOwnerTemplates().firstOrNull { it.id == askingOwnerId }?.name }.getOrNull()
                     val addr = VoicePersona.resolveCapitalizedAddress(askingOwnerId, ownerName)
                     val text = if (input.source == "PROACTIVE" || input.channel == "background") {
@@ -690,7 +676,9 @@ class LocalBrain(
                         args = args,
                         speakerScore = input.speakerScore,
                         isOwner = input.isOwner,
-                        isVoiceInput = isVoiceInput
+                        isVoiceInput = isVoiceInput,
+                        ownerVerifiedAtElapsedMs = input.ownerVerifiedAtElapsedMs,
+                        ownerId = scopedOwnerId
                     )
 
                     executedTools.add(name)
@@ -801,6 +789,7 @@ class LocalBrain(
         executedTools: MutableList<String>
     ): BrainReply? {
         return try {
+            val scopedOwnerId = input.ownerId.takeIf { input.isOwner }
             var currentResult = initialResult
             var prompt = initialPrompt
             for (round in 0 until MAX_TOOL_ROUNDS) {
@@ -819,7 +808,9 @@ class LocalBrain(
                         args = call.arguments,
                         speakerScore = input.speakerScore,
                         isOwner = input.isOwner,
-                        isVoiceInput = isVoiceInput
+                        isVoiceInput = isVoiceInput,
+                        ownerVerifiedAtElapsedMs = input.ownerVerifiedAtElapsedMs,
+                        ownerId = scopedOwnerId
                     )
                     executedTools += call.name
                     toolOutput.put(JSONObject().put("name", call.name).put("result", execution.data))
@@ -968,8 +959,10 @@ class LocalBrain(
             toolExecutor.taskManager.updateTask(taskId, "RUNNING", progressPercent, plan = currentPlan)
 
             val isVoiceInput = input?.channel == "voice" || input?.source == "WAKE_WORD" || input?.source == "VOICE" || input?.source == "CLAP"
-            val speakerScore = input?.speakerScore ?: 1.0f
-            val isOwner = input?.isOwner ?: true
+            val speakerScore = input?.speakerScore ?: 0f
+            val isOwner = input?.isOwner == true
+            val scopedOwnerId = input?.ownerId?.takeIf { isOwner }
+            val ownerVerifiedAtElapsedMs = input?.ownerVerifiedAtElapsedMs ?: 0L
 
             val decision = toolExecutor.policyEngine.evaluateWithSpeakerVerification(
                 toolName = step.toolName,
@@ -995,7 +988,9 @@ class LocalBrain(
                     args = jsonArgs,
                     speakerScore = speakerScore,
                     isOwner = isOwner,
-                    isVoiceInput = isVoiceInput
+                    isVoiceInput = isVoiceInput,
+                    ownerVerifiedAtElapsedMs = ownerVerifiedAtElapsedMs,
+                    ownerId = scopedOwnerId
                 )
                 executedTools.add(step.toolName)
 

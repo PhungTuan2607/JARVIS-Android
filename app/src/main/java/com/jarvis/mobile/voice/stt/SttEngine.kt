@@ -14,6 +14,10 @@ interface SttEngine {
         fun onPartialResult(text: String)
         fun onFinalResult(text: String)
         fun onError(message: String)
+        /** Structured errors preserve Android SpeechRecognizer codes (for example 5 and 7). */
+        fun onError(code: Int, message: String) {
+            onError(message)
+        }
         fun onEndOfSpeech() {}
     }
 

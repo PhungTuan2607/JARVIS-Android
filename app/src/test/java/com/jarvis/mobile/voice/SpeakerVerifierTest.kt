@@ -3,7 +3,10 @@ package com.jarvis.mobile.voice
 import com.jarvis.mobile.policy.Decision
 import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.voice.verifier.VerificationDecision
+import com.jarvis.mobile.voice.verifier.VerificationReason
 import com.jarvis.mobile.voice.verifier.VerificationResult
+import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -104,5 +107,22 @@ class SpeakerVerifierTest {
         )
         assertTrue(timeoutResult.isTimedOut)
         assertFalse(timeoutResult.isOwner)
+    }
+
+    @Test
+    fun testTooShortVerificationCarriesObservabilityReasonWithoutChangingDecision() = runBlocking {
+        val verifier = ONNXSpeakerVerifier(context = null)
+        val pcm = List(10) { ByteArray(1000) }
+
+        val result = verifier.verifySpeaker(pcm, System.currentTimeMillis())
+
+        assertTrue(result.isTooShort)
+        assertEquals(VerificationReason.TOO_SHORT, result.reason)
+        assertEquals(10_000, result.audioBytes)
+        assertEquals(312L, result.audioDurationMs)
+        assertEquals("MFCC", result.backend)
+        assertEquals(VerificationDecision.PUBLIC_ONLY, result.decision)
+        assertFalse(result.isOwner)
+        assertEquals(0f, result.score, 0.0001f)
     }
 }

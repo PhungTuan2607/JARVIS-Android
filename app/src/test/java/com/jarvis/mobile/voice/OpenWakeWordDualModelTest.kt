@@ -18,17 +18,16 @@ class OpenWakeWordDualModelTest {
     ): WakeResult {
         val heyTriggered = scoreHey >= thresholdHey
         val jarvisTriggered = scoreJarvis >= thresholdJarvis
-        val assistantTriggered = scoreAssistant >= thresholdAssistant
+        // The experimental third "assistant" classifier is disabled; only two wake phrases exist.
+        val assistantTriggered = false
 
-        val isTriggered = heyTriggered || jarvisTriggered || assistantTriggered
-        val maxScore = maxOf(scoreHey, scoreJarvis, scoreAssistant)
+        val isTriggered = heyTriggered || jarvisTriggered
+        val maxScore = maxOf(scoreHey, scoreJarvis)
         val winningModel = when {
-            assistantTriggered || (maxScore == scoreAssistant && scoreAssistant > 0f) -> "assistant"
             jarvisTriggered || (maxScore == scoreJarvis && scoreJarvis > 0f) -> "jarvis"
             else -> "hey_jarvis"
         }
         val appliedThreshold = when (winningModel) {
-            "assistant" -> thresholdAssistant
             "jarvis" -> thresholdJarvis
             else -> thresholdHey
         }
@@ -42,12 +41,12 @@ class OpenWakeWordDualModelTest {
     }
 
     @Test
-    fun testParseAndLoadThreeModels() {
-        val loadedModels = listOf("hey_jarvis", "jarvis", "assistant")
-        assertEquals(3, loadedModels.size)
+    fun testOnlyTwoWakeModelsAreSupported() {
+        val loadedModels = listOf("hey_jarvis", "jarvis")
+        assertEquals(2, loadedModels.size)
         assertTrue(loadedModels.contains("hey_jarvis"))
         assertTrue(loadedModels.contains("jarvis"))
-        assertTrue(loadedModels.contains("assistant"))
+        assertFalse(loadedModels.contains("assistant"))
     }
 
     @Test
@@ -67,20 +66,17 @@ class OpenWakeWordDualModelTest {
     }
 
     @Test
-    fun testAssistantTrigger() {
+    fun testAssistantScoreAloneDoesNotTrigger() {
         val result = evaluateWakeResult(scoreHey = 0.10f, scoreJarvis = 0.12f, scoreAssistant = 0.82f)
-        assertTrue(result.isTriggered)
-        assertEquals("assistant", result.winningModel)
-        assertEquals(0.82f, result.maxScore, 1e-4f)
-        assertEquals(0.4f, result.appliedThreshold, 1e-4f)
+        assertFalse(result.isTriggered)
+        assertEquals(0.12f, result.maxScore, 1e-4f)
     }
 
     @Test
-    fun testMultipleModelsTriggerAssistantPriority() {
-        val result = evaluateWakeResult(scoreHey = 0.35f, scoreJarvis = 0.32f, scoreAssistant = 0.75f)
-        assertTrue(result.isTriggered)
-        assertEquals("assistant", result.winningModel)
-        assertEquals(0.75f, result.maxScore, 1e-4f)
+    fun testAssistantScoreDoesNotOverrideBelowThresholdWakeWords() {
+        val result = evaluateWakeResult(scoreHey = 0.20f, scoreJarvis = 0.20f, scoreAssistant = 0.75f)
+        assertFalse(result.isTriggered)
+        assertEquals(0.20f, result.maxScore, 1e-4f)
     }
 
     @Test
@@ -88,6 +84,6 @@ class OpenWakeWordDualModelTest {
         // "travis", "harvest", "assist", "assistance", "resistant", "consistent", "a system" - scores below thresholds
         val result = evaluateWakeResult(scoreHey = 0.12f, scoreJarvis = 0.22f, scoreAssistant = 0.25f)
         assertFalse(result.isTriggered)
-        assertEquals(0.25f, result.maxScore, 1e-4f)
+        assertEquals(0.22f, result.maxScore, 1e-4f)
     }
 }

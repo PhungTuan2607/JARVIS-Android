@@ -134,15 +134,14 @@ object DatabasePassphraseManager {
 
         SQLiteDatabase.loadLibs(context)
 
-        // Check if DB file is already encrypted by attempting to open as plaintext
+        // Probe the SQLite file header instead of opening a possibly-encrypted DB with the
+        // platform SQLiteDatabase. Opening ciphertext with the default corruption handler can
+        // classify it as corrupt and delete it ("DB wipe detected: reason=corruption").
+        val sqliteHeader = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
         val isPlaintext = try {
-            val testDb = android.database.sqlite.SQLiteDatabase.openDatabase(
-                dbFile.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
-            )
-            testDb.execSQL("PRAGMA journal_mode=DELETE;")
-            val version = testDb.version
-            testDb.close()
-            version >= 0
+            val header = ByteArray(sqliteHeader.size)
+            val read = dbFile.inputStream().use { it.read(header) }
+            read == sqliteHeader.size && header.contentEquals(sqliteHeader)
         } catch (_: Exception) {
             false
         }
@@ -155,30 +154,42 @@ object DatabasePassphraseManager {
         Log.i(TAG, "Plaintext database detected at ${dbFile.absolutePath}. Starting SQLCipher encryption migration...")
 
         val encryptedDbFile = context.getDatabasePath("${dbName}_encrypted")
-        if (encryptedDbFile.exists()) {
-            encryptedDbFile.delete()
-        }
+        val backupFile = java.io.File(dbFile.absolutePath + ".plaintext-backup")
+        deleteDatabaseArtifacts(encryptedDbFile)
+        if (backupFile.exists()) backupFile.delete()
 
+        var plainDb: android.database.sqlite.SQLiteDatabase? = null
+        var encryptedDb: SQLiteDatabase? = null
         try {
             val nullFactory: SQLiteDatabase.CursorFactory? = null
             val passStr = String(passphrase, Charsets.UTF_8)
 
-            // Open new encrypted DB with SQLCipher
-            val encryptedDb = SQLiteDatabase.openOrCreateDatabase(encryptedDbFile.absolutePath, passStr, nullFactory)
-
-            // Open plaintext DB with standard Android SQLite
-            val plainDb = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+            val targetDb = SQLiteDatabase.openOrCreateDatabase(encryptedDbFile.absolutePath, passStr, nullFactory)
+            encryptedDb = targetDb
+            runCatching {
+                targetDb.rawQuery("PRAGMA journal_mode=DELETE", null).use { it.moveToFirst() }
+            }
+            val sourceDb = android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+            )
+            plainDb = sourceDb
+            runCatching {
+                sourceDb.rawQuery("PRAGMA journal_mode=DELETE", null).use { it.moveToFirst() }
+                sourceDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            }
 
             // Copy schema
-            val schemaCursor = plainDb.rawQuery("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", null)
+            val schemaCursor = sourceDb.rawQuery("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", null)
             while (schemaCursor.moveToNext()) {
                 val createSql = schemaCursor.getString(0) ?: continue
-                try { encryptedDb.execSQL(createSql) } catch (_: Exception) {}
+                try { targetDb.execSQL(createSql) } catch (_: Exception) {}
             }
             schemaCursor.close()
 
             // Copy table contents
-            val tablesCursor = plainDb.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", null)
+            val tablesCursor = sourceDb.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", null)
             val tableNames = mutableListOf<String>()
             while (tablesCursor.moveToNext()) {
                 val name = tablesCursor.getString(0)
@@ -187,7 +198,7 @@ object DatabasePassphraseManager {
             tablesCursor.close()
 
             for (table in tableNames) {
-                val dataCursor = plainDb.rawQuery("SELECT * FROM `$table`", null)
+                val dataCursor = sourceDb.rawQuery("SELECT * FROM `$table`", null)
                 val colNames = dataCursor.columnNames
                 while (dataCursor.moveToNext()) {
                     val cv = ContentValues()
@@ -201,7 +212,7 @@ object DatabasePassphraseManager {
                         }
                     }
                     try {
-                        encryptedDb.insert("`$table`", null, cv)
+                        targetDb.insert("`$table`", null, cv)
                     } catch (e: Exception) {
                         Log.w(TAG, "Row copy skipped for $table: ${e.message}")
                     }
@@ -209,34 +220,63 @@ object DatabasePassphraseManager {
                 dataCursor.close()
             }
 
-            plainDb.close()
-            encryptedDb.close()
-
-            // Verify new encrypted database can be opened with passphrase
-            val verifyDb = SQLiteDatabase.openDatabase(encryptedDbFile.absolutePath, passStr, nullFactory, SQLiteDatabase.OPEN_READONLY)
-            val verifyVersion = verifyDb.version
-            verifyDb.close()
-
-            if (verifyVersion >= 0) {
-                val journalFile = context.getDatabasePath("$dbName-journal")
-                val walFile = context.getDatabasePath("$dbName-wal")
-                val shmFile = context.getDatabasePath("$dbName-shm")
-
-                if (journalFile.exists()) journalFile.delete()
-                if (walFile.exists()) walFile.delete()
-                if (shmFile.exists()) shmFile.delete()
-
-                dbFile.delete()
-                encryptedDbFile.renameTo(dbFile)
-                Log.i(TAG, "SQLCipher encryption migration completed successfully.")
-            } else {
-                Log.e(TAG, "Verification of encrypted database failed: version=$verifyVersion")
+            val plainVersion = sourceDb.version
+            if (plainVersion > 0) targetDb.execSQL("PRAGMA user_version = $plainVersion")
+            runCatching {
+                targetDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
             }
+            sourceDb.close()
+            plainDb = null
+            targetDb.close()
+            encryptedDb = null
+            deleteDatabaseArtifacts(encryptedDbFile, deleteMain = false)
+
+            // Verify the temporary encrypted DB before touching the plaintext original.
+            val verifyDb = SQLiteDatabase.openDatabase(encryptedDbFile.absolutePath, passStr, nullFactory, SQLiteDatabase.OPEN_READONLY)
+            try {
+                verifyDb.rawQuery("SELECT count(*) FROM sqlite_master", null).use { cursor ->
+                    if (!cursor.moveToFirst()) throw IOException("Encrypted schema verification failed")
+                }
+            } finally {
+                verifyDb.close()
+            }
+
+            // Keep the plaintext DB until the encrypted DB is verified at the final path.
+            deleteDatabaseArtifacts(dbFile, deleteMain = false)
+            if (!dbFile.renameTo(backupFile)) {
+                throw IOException("Cannot move plaintext database to backup")
+            }
+            if (!encryptedDbFile.renameTo(dbFile)) {
+                backupFile.renameTo(dbFile)
+                throw IOException("Cannot move encrypted database into place")
+            }
+            val finalCheck = SQLiteDatabase.openDatabase(dbFile.absolutePath, passStr, nullFactory, SQLiteDatabase.OPEN_READONLY)
+            try {
+                finalCheck.rawQuery("SELECT count(*) FROM sqlite_master", null).use { cursor ->
+                    if (!cursor.moveToFirst()) throw IOException("Final encrypted schema verification failed")
+                }
+            } finally {
+                finalCheck.close()
+            }
+            deleteDatabaseArtifacts(dbFile, deleteMain = false)
+            backupFile.delete()
+            Log.i(TAG, "SQLCipher encryption migration completed successfully.")
         } catch (e: Exception) {
             Log.e(TAG, "Failed SQLCipher database migration: ${e.message}", e)
-            if (encryptedDbFile.exists()) {
-                encryptedDbFile.delete()
+            runCatching { plainDb?.close() }
+            runCatching { encryptedDb?.close() }
+            if (backupFile.exists()) {
+                deleteDatabaseArtifacts(dbFile)
+                backupFile.renameTo(dbFile)
             }
+            deleteDatabaseArtifacts(encryptedDbFile)
+        }
+    }
+
+    private fun deleteDatabaseArtifacts(dbFile: java.io.File, deleteMain: Boolean = true) {
+        if (deleteMain) dbFile.delete()
+        for (suffix in listOf("-journal", "-wal", "-shm")) {
+            java.io.File(dbFile.absolutePath + suffix).delete()
         }
     }
 }

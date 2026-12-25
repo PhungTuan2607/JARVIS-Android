@@ -96,6 +96,22 @@ interface MemoryDao {
     suspend fun searchFtsWithHistory(sanitizedMatch: String, includeHistory: Boolean = false): List<MemoryEntity>
 
     @Query("""
+        SELECT memories.* FROM memories
+        JOIN memories_fts ON memories.`key` = memories_fts.`key`
+        WHERE memories_fts MATCH :sanitizedMatch
+          AND memories.ownerId = :ownerId
+          AND (:includeHistory = 1 OR memories.supersededBy = '')
+          AND memories.confidence >= 0.4
+        ORDER BY memories.importance DESC, memories.confidence DESC, memories.updatedAt DESC
+        LIMIT 10
+    """)
+    suspend fun searchFtsWithHistoryForOwner(
+        sanitizedMatch: String,
+        ownerId: Int,
+        includeHistory: Boolean = false
+    ): List<MemoryEntity>
+
+    @Query("""
         SELECT * FROM memories
         WHERE (:includeHistory = 1 OR memories.supersededBy = '')
           AND (memories.`key` LIKE '%' || :query || '%' OR memories.`value` LIKE '%' || :query || '%')
@@ -103,8 +119,24 @@ interface MemoryDao {
     """)
     suspend fun searchWithHistory(query: String, includeHistory: Boolean = false): List<MemoryEntity>
 
+    @Query("""
+        SELECT * FROM memories
+        WHERE ownerId = :ownerId
+          AND (:includeHistory = 1 OR memories.supersededBy = '')
+          AND (memories.`key` LIKE '%' || :query || '%' OR memories.`value` LIKE '%' || :query || '%')
+        ORDER BY updatedAt DESC
+    """)
+    suspend fun searchWithHistoryForOwner(
+        query: String,
+        ownerId: Int,
+        includeHistory: Boolean = false
+    ): List<MemoryEntity>
+
     @Query("SELECT * FROM memories WHERE tier = 'core' AND supersededBy = '' ORDER BY importance DESC LIMIT 10")
     suspend fun getCoreMemories(): List<MemoryEntity>
+
+    @Query("SELECT * FROM memories WHERE ownerId = :ownerId AND tier = 'core' AND supersededBy = '' ORDER BY importance DESC LIMIT 10")
+    suspend fun getCoreMemoriesForOwner(ownerId: Int): List<MemoryEntity>
 
     @Query("SELECT * FROM memories ORDER BY updatedAt DESC LIMIT :limit")
     suspend fun getRecentMemories(limit: Int): List<MemoryEntity>
@@ -132,6 +164,16 @@ interface MemoryDao {
         ORDER BY updatedAt DESC
     """)
     suspend fun searchByType(query: String, typeStr: String?): List<MemoryEntity>
+
+    @Query("""
+        SELECT * FROM memories
+        WHERE supersededBy = ''
+          AND ownerId = :ownerId
+          AND (:typeStr IS NULL OR :typeStr = '' OR type = :typeStr)
+          AND (:query = '' OR `key` LIKE '%' || :query || '%' OR `value` LIKE '%' || :query || '%')
+        ORDER BY updatedAt DESC
+    """)
+    suspend fun searchByTypeForOwner(query: String, typeStr: String?, ownerId: Int): List<MemoryEntity>
 
     @Query("""
         SELECT * FROM memories

@@ -5,6 +5,21 @@ enum class VerificationDecision {
     PUBLIC_ONLY
 }
 
+enum class VerificationReason {
+    OWNER_MATCH,
+    BELOW_THRESHOLD,
+    TOO_SHORT,
+    WIND,
+    RMS_LOW,
+    VOICED_RATIO_LOW,
+    SNR_LOW,
+    NO_TEMPLATES,
+    NO_COMPATIBLE_TEMPLATE,
+    EMBEDDING_EMPTY,
+    TIMEOUT,
+    UNKNOWN
+}
+
 data class VerificationResult(
     val ownerId: Int? = null,
     val name: String? = null,
@@ -14,7 +29,21 @@ data class VerificationResult(
     val noiseFloorRms: Double = 0.0,
     val decision: VerificationDecision = VerificationDecision.PUBLIC_ONLY,
     val isTimedOut: Boolean = false,
-    val isTooShort: Boolean = false
+    val isTooShort: Boolean = false,
+    // Observability only: callers must continue to authorize on `decision`, not on these fields.
+    val reason: VerificationReason = VerificationReason.UNKNOWN,
+    val audioBytes: Int = 0,
+    val audioDurationMs: Long = 0L,
+    val maxRms: Double = 0.0,
+    val voicedRatio: Double = 0.0,
+    val snrDb: Double = 0.0,
+    val speechFrameCount: Int = 0,
+    val activeFrameCount: Int = 0,
+    val templateCount: Int = 0,
+    val compatibleTemplateCount: Int = 0,
+    val skippedTemplateCount: Int = 0,
+    val backend: String? = null,
+    val embeddingDimension: Int = 0
 ) {
     val isOwner: Boolean get() = decision == VerificationDecision.OWNER
     val similarityScore: Float get() = score

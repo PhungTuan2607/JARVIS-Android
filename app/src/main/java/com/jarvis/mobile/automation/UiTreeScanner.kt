@@ -36,23 +36,20 @@ object UiTreeScanner {
             null
         }
 
-        var windowPackage = ""
-        if (service is JarvisAccessibilityService) {
-            windowPackage = service.lastPackageName
-        }
-
-        if (root != null && windowPackage.isBlank()) {
-            windowPackage = root.packageName?.toString().orEmpty()
-        }
-
         if (root == null) {
             return ScanResult(
                 snapshotText = "<empty_ui_tree message=\"Màn hình rỗng hoặc không lấy được rootInActiveWindow\" />",
                 nodes = emptyList(),
-                windowPackage = windowPackage
+                windowPackage = ""
             )
         }
 
+        // rootInActiveWindow.packageName is authoritative. lastPackageName is only a fallback
+        // when the root does not expose a package, never an override for another app's window.
+        val rootPackage = root.packageName?.toString().orEmpty().trim()
+        val windowPackage = rootPackage.ifBlank {
+            if (service is JarvisAccessibilityService) service.lastPackageName.trim() else ""
+        }
         return scanNode(root, windowPackage)
     }
 
@@ -60,7 +57,7 @@ object UiTreeScanner {
         val rawList = mutableListOf<RawNodeHolder>()
         collectNodes(root, rawList)
 
-        val pkg = if (windowPackage.isNotBlank()) windowPackage else root.packageName?.toString().orEmpty()
+        val pkg = root.packageName?.toString().orEmpty().trim().ifBlank { windowPackage.trim() }
 
         val filteredHolders = rawList.filter { isImportantNode(it) }.take(MAX_NODES)
 

@@ -42,7 +42,7 @@ class ONNXSpeakerVerifier(
         const val HIGH_NOISE_FLOOR_RMS = 400.0
         const val LOW_NOISE_FLOOR_RMS = 120.0
         const val NOISE_THRESHOLD_DELTA = 0.05f
-        private const val MIN_PCM_BYTES_FOR_VERIFY = 32000 // 1 second at 16kHz 16-bit mono PCM
+        private const val MIN_PCM_BYTES_FOR_VERIFY = 16000 // 0.5 second at 16kHz 16-bit mono PCM (allows short "Jarvis" utterances)
 
         private fun createEmbeddingEngine(context: Context?): SpeakerEmbedding {
             if (context != null) {
@@ -88,8 +88,10 @@ class ONNXSpeakerVerifier(
 
     fun computeAdaptiveThreshold(noiseFloorRms: Double, baseThreshold: Float = ownerThresholdScore): Float {
         val adjusted = when {
-            noiseFloorRms >= HIGH_NOISE_FLOOR_RMS -> baseThreshold + NOISE_THRESHOLD_DELTA
             noiseFloorRms <= LOW_NOISE_FLOOR_RMS -> baseThreshold - NOISE_THRESHOLD_DELTA
+            // Do not raise above the calibrated owner threshold in noise: real owner attempts at
+            // noiseFloor 436 scored 0.898 vs base 0.897 but were rejected by a 0.948 raised bar.
+            // The speech/wind gate and channel SNR checks still reject low-quality audio upstream.
             else -> baseThreshold
         }
         return adjusted.coerceIn(MIN_ADAPTIVE_THRESHOLD, MAX_ADAPTIVE_THRESHOLD)
@@ -100,12 +102,13 @@ class ONNXSpeakerVerifier(
         eosTimestampMs: Long
     ): VerificationResult = withContext(Dispatchers.IO) {
         val totalBytes = pcmChunks.sumOf { it.size }
+        val lenMs = (totalBytes * 1000L) / 32000L
         val noiseFloorRms = noiseFloorProvider?.invoke() ?: 0.0
         val defaultAdaptiveThreshold = computeAdaptiveThreshold(noiseFloorRms, ownerThresholdScore)
 
         // 1. Audio too short check (< 1s)
         if (totalBytes < MIN_PCM_BYTES_FOR_VERIFY) {
-            Log.w(TAG, "Audio too short ($totalBytes bytes < $MIN_PCM_BYTES_FOR_VERIFY). Rejecting verification.")
+            Log.w(TAG, "Audio too short ($totalBytes bytes < $MIN_PCM_BYTES_FOR_VERIFY). Rejecting verification. reason=${VerificationReason.TOO_SHORT} lenMs=$lenMs")
             return@withContext VerificationResult(
                 ownerId = null,
                 name = null,
@@ -114,36 +117,51 @@ class ONNXSpeakerVerifier(
                 appliedThreshold = defaultAdaptiveThreshold,
                 noiseFloorRms = noiseFloorRms,
                 decision = VerificationDecision.PUBLIC_ONLY,
-                isTooShort = true
+                isTooShort = true,
+                reason = VerificationReason.TOO_SHORT,
+                audioBytes = totalBytes,
+                audioDurationMs = lenMs,
+                backend = backendName
             )
         }
 
         // 1b. Strict Speech & Wind Gate Check (Voiced/SNR/Speech energy/Wind)
         val safeNoiseFloor = noiseFloorRms.coerceAtLeast(30.0)
-        val lenMs = (totalBytes * 1000L) / 32000L
+        val minSpeechFrames = 3
+        // A fast "Jarvis" can contain only ~6 voiced 20 ms frames (120 ms). The old 160 ms
+        // duration and 25% whole-window ratio rejected real owner wake words before ECAPA.
+        val minSpeechDurationMs = 100L
         val speechCheck = AudioUtils.hasSpeechEnergy(
             chunks = pcmChunks,
             noiseFloorRms = safeNoiseFloor,
-            minRmsThreshold = 250.0,
-            minSpeechFrames = 3
+            minRmsThreshold = 180.0,
+            minSpeechFrames = minSpeechFrames,
+            minSpeechDurationMs = minSpeechDurationMs
         )
-        val hasWindNoise = pcmChunks.any { AudioUtils.isWindOrBlowingNoise(it) }
+        val hasWindNoise = AudioUtils.isWindDominated(pcmChunks, safeNoiseFloor)
         val snrDb = 20.0 * log10(maxOf(speechCheck.maxRms, 1.0) / maxOf(safeNoiseFloor, 1.0))
 
-        val rejectReason = when {
-            hasWindNoise -> "reason=wind"
-            !speechCheck.hasSpeech -> "reason=rms (maxRms=${speechCheck.maxRms} < 250)"
-            speechCheck.voicedRatio < 0.25 -> "reason=voiced (voicedRatio=${speechCheck.voicedRatio} < 0.25)"
-            snrDb < 2.0 -> "reason=snr (snr=${snrDb}dB < 2.0)"
+        val gateReason = when {
+            hasWindNoise -> VerificationReason.WIND
+            !speechCheck.hasSpeech -> VerificationReason.RMS_LOW
+            speechCheck.voicedRatio < 0.06 -> VerificationReason.VOICED_RATIO_LOW
+            snrDb < 2.0 -> VerificationReason.SNR_LOW
+            else -> null
+        }
+        val rejectReason = when (gateReason) {
+            VerificationReason.WIND -> "reason=wind"
+            VerificationReason.RMS_LOW -> "reason=speech (maxRms=${speechCheck.maxRms}, speechFrames=${speechCheck.speechFrameCount} < $minSpeechFrames or speechMs=${speechCheck.speechDurationMs} < $minSpeechDurationMs)"
+            VerificationReason.VOICED_RATIO_LOW -> "reason=voiced (voicedRatio=${speechCheck.voicedRatio} < 0.06)"
+            VerificationReason.SNR_LOW -> "reason=snr (snr=${snrDb}dB < 2.0)"
             else -> null
         }
 
-        if (rejectReason != null) {
+        if (gateReason != null && rejectReason != null) {
             Log.w(
                 TAG,
                 "Speech/Wind Gate REJECT $rejectReason (lenMs=${lenMs}ms, maxRms=${speechCheck.maxRms}, noiseFloor=$safeNoiseFloor, snr=${String.format(
                     Locale.US, "%.1f", snrDb)}dB, voicedRatio=${String.format(Locale.US, "%.2f", speechCheck.voicedRatio)}, avgZcr=${String.format(
-                    Locale.US, "%.2f", speechCheck.avgZcr)}). Decision=PUBLIC_ONLY (no cosine computed)."
+                    Locale.US, "%.2f", speechCheck.avgZcr)}, bytes=$totalBytes, activeFrames=${speechCheck.activeFrameCount}, speechFrames=${speechCheck.speechFrameCount}). Decision=PUBLIC_ONLY (no cosine computed)."
             )
             return@withContext VerificationResult(
                 ownerId = null,
@@ -152,7 +170,16 @@ class ONNXSpeakerVerifier(
                 matchedTemplateId = null,
                 appliedThreshold = defaultAdaptiveThreshold,
                 noiseFloorRms = safeNoiseFloor,
-                decision = VerificationDecision.PUBLIC_ONLY
+                decision = VerificationDecision.PUBLIC_ONLY,
+                reason = gateReason,
+                audioBytes = totalBytes,
+                audioDurationMs = lenMs,
+                maxRms = speechCheck.maxRms,
+                voicedRatio = speechCheck.voicedRatio,
+                snrDb = snrDb,
+                speechFrameCount = speechCheck.speechFrameCount,
+                activeFrameCount = speechCheck.activeFrameCount,
+                backend = backendName
             )
         }
 
@@ -187,7 +214,10 @@ class ONNXSpeakerVerifier(
                             id = 1,
                             name = legacySpeaker.name,
                             embedding = legacySpeaker.embeddingBlob,
-                            createdAt = legacySpeaker.createdAt
+                            createdAt = legacySpeaker.createdAt,
+                            backend = "UNKNOWN",
+                            dimension = 0,
+                            metadataTrusted = false
                         )
                         speakersDb.ownerTemplateDao().insertTemplate(migrated)
                         templates = listOf(migrated)
@@ -201,7 +231,7 @@ class ONNXSpeakerVerifier(
             if (templates.isEmpty()) {
                 Log.w(
                     TAG,
-                    "VERIFY backend=$backendName score=0.0 threshold=$defaultAdaptiveThreshold base=$ownerThresholdScore noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY (No registered owner templates)"
+                    "VERIFY backend=$backendName score=0.0 threshold=$defaultAdaptiveThreshold base=$ownerThresholdScore noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY reason=${VerificationReason.NO_TEMPLATES} bytes=$totalBytes lenMs=$lenMs maxRms=${speechCheck.maxRms} voicedRatio=${speechCheck.voicedRatio} snrDb=$snrDb (No registered owner templates)"
                 )
                 return@withTimeoutOrNull VerificationResult(
                     ownerId = null,
@@ -210,23 +240,41 @@ class ONNXSpeakerVerifier(
                     matchedTemplateId = null,
                     appliedThreshold = defaultAdaptiveThreshold,
                     noiseFloorRms = noiseFloorRms,
-                    decision = VerificationDecision.PUBLIC_ONLY
+                    decision = VerificationDecision.PUBLIC_ONLY,
+                    reason = VerificationReason.NO_TEMPLATES,
+                    audioBytes = totalBytes,
+                    audioDurationMs = lenMs,
+                    maxRms = speechCheck.maxRms,
+                    voicedRatio = speechCheck.voicedRatio,
+                    snrDb = snrDb,
+                    speechFrameCount = speechCheck.speechFrameCount,
+                    activeFrameCount = speechCheck.activeFrameCount,
+                    backend = backendName
                 )
             }
 
             var bestScore = 0f
             var bestTemplate: OwnerTemplateEntity? = null
+            var compatibleTemplateCount = 0
+            var skippedTemplateCount = 0
 
             for (template in templates) {
+                if (!template.metadataTrusted) {
+                    skippedTemplateCount++
+                    Log.w(TAG, "Skipping untrusted legacy template id=${template.id}: metadataTrusted=false; owner must re-enroll")
+                    continue
+                }
                 try {
                     val decryptedBytes = cipher.decrypt(template.embedding)
                     val templateEmbedding = bytesToFloatArray(decryptedBytes)
 
                     if (template.backend != backendName || template.dimension != currentEmbedding.size || templateEmbedding.size != currentEmbedding.size) {
+                        skippedTemplateCount++
                         Log.w(TAG, "Skipping invalid template id=${template.id}: backend/dimension mismatch (template: ${template.backend}/${template.dimension}, current: $backendName/${currentEmbedding.size})")
                         continue
                     }
 
+                    compatibleTemplateCount++
                     val similarity = calculateCosineSimilarity(currentEmbedding, templateEmbedding)
                     if (similarity > bestScore) {
                         bestScore = similarity
@@ -240,11 +288,31 @@ class ONNXSpeakerVerifier(
             val baseThreshold = bestTemplate?.thresholdOverride ?: ownerThresholdScore
             val effectiveThreshold = computeAdaptiveThreshold(noiseFloorRms, baseThreshold)
             val isMatch = bestScore >= effectiveThreshold && bestTemplate != null
+            val resultReason = when {
+                isMatch && bestTemplate != null -> VerificationReason.OWNER_MATCH
+                bestTemplate == null && currentEmbedding.isEmpty() -> VerificationReason.EMBEDDING_EMPTY
+                bestTemplate == null -> VerificationReason.NO_COMPATIBLE_TEMPLATE
+                else -> VerificationReason.BELOW_THRESHOLD
+            }
+            val commonObservation = arrayOf(
+                "reason=$resultReason",
+                "bytes=$totalBytes",
+                "lenMs=$lenMs",
+                "maxRms=${speechCheck.maxRms}",
+                "voicedRatio=${String.format(Locale.US, "%.3f", speechCheck.voicedRatio)}",
+                "snrDb=${String.format(Locale.US, "%.1f", snrDb)}",
+                "activeFrames=${speechCheck.activeFrameCount}",
+                "speechFrames=${speechCheck.speechFrameCount}",
+                "templates=${templates.size}",
+                "compatibleTemplates=$compatibleTemplateCount",
+                "skippedTemplates=$skippedTemplateCount",
+                "embeddingDim=${currentEmbedding.size}"
+            ).joinToString(" ")
 
             if (isMatch && bestTemplate != null) {
                 Log.i(
                     TAG,
-                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=OWNER owner=${bestTemplate.name} (id=${bestTemplate.id})"
+                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=OWNER owner=${bestTemplate.name} (id=${bestTemplate.id}) $commonObservation"
                 )
                 VerificationResult(
                     ownerId = bestTemplate.id,
@@ -253,12 +321,25 @@ class ONNXSpeakerVerifier(
                     matchedTemplateId = bestTemplate.id,
                     appliedThreshold = effectiveThreshold,
                     noiseFloorRms = noiseFloorRms,
-                    decision = VerificationDecision.OWNER
+                    decision = VerificationDecision.OWNER,
+                    reason = resultReason,
+                    audioBytes = totalBytes,
+                    audioDurationMs = lenMs,
+                    maxRms = speechCheck.maxRms,
+                    voicedRatio = speechCheck.voicedRatio,
+                    snrDb = snrDb,
+                    speechFrameCount = speechCheck.speechFrameCount,
+                    activeFrameCount = speechCheck.activeFrameCount,
+                    templateCount = templates.size,
+                    compatibleTemplateCount = compatibleTemplateCount,
+                    skippedTemplateCount = skippedTemplateCount,
+                    backend = backendName,
+                    embeddingDimension = currentEmbedding.size
                 )
             } else {
                 Log.i(
                     TAG,
-                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY"
+                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY $commonObservation"
                 )
                 VerificationResult(
                     ownerId = null,
@@ -267,7 +348,20 @@ class ONNXSpeakerVerifier(
                     matchedTemplateId = null,
                     appliedThreshold = effectiveThreshold,
                     noiseFloorRms = noiseFloorRms,
-                    decision = VerificationDecision.PUBLIC_ONLY
+                    decision = VerificationDecision.PUBLIC_ONLY,
+                    reason = resultReason,
+                    audioBytes = totalBytes,
+                    audioDurationMs = lenMs,
+                    maxRms = speechCheck.maxRms,
+                    voicedRatio = speechCheck.voicedRatio,
+                    snrDb = snrDb,
+                    speechFrameCount = speechCheck.speechFrameCount,
+                    activeFrameCount = speechCheck.activeFrameCount,
+                    templateCount = templates.size,
+                    compatibleTemplateCount = compatibleTemplateCount,
+                    skippedTemplateCount = skippedTemplateCount,
+                    backend = backendName,
+                    embeddingDimension = currentEmbedding.size
                 )
             }
         }
@@ -280,7 +374,16 @@ class ONNXSpeakerVerifier(
             appliedThreshold = defaultAdaptiveThreshold,
             noiseFloorRms = noiseFloorRms,
             decision = VerificationDecision.PUBLIC_ONLY,
-            isTimedOut = true
+            isTimedOut = true,
+            reason = VerificationReason.TIMEOUT,
+            audioBytes = totalBytes,
+            audioDurationMs = lenMs,
+            maxRms = speechCheck.maxRms,
+            voicedRatio = speechCheck.voicedRatio,
+            snrDb = snrDb,
+            speechFrameCount = speechCheck.speechFrameCount,
+            activeFrameCount = speechCheck.activeFrameCount,
+            backend = backendName
         )
     }
 

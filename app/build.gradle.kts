@@ -63,6 +63,10 @@ android {
         getByName("main") {
             java.directories.addAll(listOf("src/main/java", "src/main/kotlin"))
         }
+        getByName("androidTest") {
+            // Room MigrationTestHelper reads exported schemas from instrumented-test assets.
+            assets.srcDir("$projectDir/schemas")
+        }
     }
 
     androidResources {

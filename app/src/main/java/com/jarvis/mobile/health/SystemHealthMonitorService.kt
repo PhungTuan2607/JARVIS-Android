@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
@@ -69,12 +70,21 @@ class SystemHealthMonitorService : Service() {
         super.onCreate()
         createNotificationChannel()
         val notification = buildNotification("Đang khởi tạo hệ thống theo dõi sức khỏe real-time...")
-        startForeground(NOTIFICATION_ID, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
         startPoller()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "dataSync FGS timeout startId=$startId fgsType=$fgsType; stopping poller")
+        stopSelf(startId)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

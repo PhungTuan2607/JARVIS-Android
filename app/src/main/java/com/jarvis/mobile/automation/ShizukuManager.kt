@@ -465,17 +465,38 @@ object ShizukuManager {
         }
     }
 
-    suspend fun execShell(command: String): ShellResult = withContext(Dispatchers.IO) {
-        Log.i(TAG, "[stage=execShell] execShell called for command '$command'. ${getContextStateSummary()}")
+    /**
+     * Builds a shell invocation whose untrusted arguments are passed as positional parameters,
+     * never concatenated into the shell program text. The only script text is the constant
+     * `exec "$@"`, so metacharacters in [args] cannot become shell operators.
+     */
+    internal fun buildSafeArgvInvocation(args: Array<out String>): Array<String> =
+        arrayOf("sh", "-c", "exec \"\$@\"", "sh", *args)
+
+    suspend fun execShellArgs(vararg args: String): ShellResult {
+        if (args.isEmpty()) return ShellResult(-1, "", "Empty shell command")
+        if (args.any { it.contains('\u0000') }) return ShellResult(-1, "", "Invalid NUL in shell argument")
+        val display = args.joinToString(" ") {
+            if (it.length > 120) it.take(120) + "…" else it
+        }
+        return execProcess(buildSafeArgvInvocation(args), display)
+    }
+
+    suspend fun execShell(command: String): ShellResult {
+        return execProcess(arrayOf("sh", "-c", command), command)
+    }
+
+    private suspend fun execProcess(cmd: Array<String>, displayCommand: String): ShellResult = withContext(Dispatchers.IO) {
+        Log.i(TAG, "[stage=execShell] execProcess called for command '$displayCommand'. ${getContextStateSummary()}")
         if (!hasPermission()) {
             val msg = "Quyền Shizuku chưa được cấp"
-            Log.w(TAG, "[stage=execShell] Cannot execute command '$command': $msg. ${getContextStateSummary()}")
+            Log.w(TAG, "[stage=execShell] Cannot execute command '$displayCommand': $msg. ${getContextStateSummary()}")
             _lastErrorFlow.value = "Không thể thực thi lệnh shell: $msg"
             return@withContext ShellResult(-1, "", msg)
         }
 
         return@withContext try {
-            val process = newShizukuProcess(arrayOf("sh", "-c", command))
+            val process = newShizukuProcess(cmd)
             val stdoutBuilder = StringBuilder()
             val stderrBuilder = StringBuilder()
 
@@ -486,7 +507,7 @@ object ShizukuManager {
                         stdoutBuilder.append(text)
                     }
                 } catch (t: Throwable) {
-                    Log.e(TAG, "[stage=execShell] Exception reading stdout for '$command': ${t.javaClass.name}: ${t.message}", t)
+                    Log.e(TAG, "[stage=execShell] Exception reading stdout for '$displayCommand': ${t.javaClass.name}: ${t.message}", t)
                 }
             }
             val stderrThread = Thread {
@@ -496,7 +517,7 @@ object ShizukuManager {
                         stderrBuilder.append(text)
                     }
                 } catch (t: Throwable) {
-                    Log.e(TAG, "[stage=execShell] Exception reading stderr for '$command': ${t.javaClass.name}: ${t.message}", t)
+                    Log.e(TAG, "[stage=execShell] Exception reading stderr for '$displayCommand': ${t.javaClass.name}: ${t.message}", t)
                 }
             }
 
@@ -511,13 +532,13 @@ object ShizukuManager {
             val outStr = stdoutBuilder.toString().trimEnd()
             val errStr = stderrBuilder.toString().trimEnd()
 
-            Log.i(TAG, "[stage=execShell] Command '$command' completed with exitCode=$exitCode. stdout='$outStr', stderr='$errStr'. ${getContextStateSummary()}")
+            Log.i(TAG, "[stage=execShell] Command '$displayCommand' completed with exitCode=$exitCode. stdout='$outStr', stderr='$errStr'. ${getContextStateSummary()}")
             if (exitCode != 0) {
-                _lastErrorFlow.value = "Lỗi lệnh shell '$command' (code $exitCode): ${errStr.ifBlank { outStr }}"
+                _lastErrorFlow.value = "Lỗi lệnh shell '$displayCommand' (code $exitCode): ${errStr.ifBlank { outStr }}"
             }
             ShellResult(exitCode, outStr, errStr)
         } catch (t: Throwable) {
-            Log.e(TAG, "[stage=execShell] Exception executing command '$command': ${t.javaClass.name}: ${t.message} (cause=${t.cause?.message}). ${getContextStateSummary()}", t)
+            Log.e(TAG, "[stage=execShell] Exception executing command '$displayCommand': ${t.javaClass.name}: ${t.message} (cause=${t.cause?.message}). ${getContextStateSummary()}", t)
             val errText = "Lỗi Shizuku execShell [${t.javaClass.simpleName}]: ${t.message}"
             _lastErrorFlow.value = errText
             ShellResult(-1, "", errText)

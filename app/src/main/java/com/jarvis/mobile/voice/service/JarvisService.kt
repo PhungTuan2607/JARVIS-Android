@@ -16,6 +16,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import com.jarvis.mobile.receiver.BluetoothReceiver
@@ -23,6 +24,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -45,6 +48,7 @@ import androidx.media.session.MediaButtonReceiver
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.MainActivity
 import com.jarvis.mobile.overlay.WakeOverlayManager
+import com.jarvis.mobile.service.JarvisNotificationListener
 import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.core.navigation.LauncherIntentFactory
 import com.jarvis.mobile.brain.LocalBrain
@@ -62,6 +66,7 @@ import com.jarvis.mobile.data.repository.UsageRepositoryImpl
 import com.jarvis.mobile.data.security.SpeakerCipher
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.ChatMessage
+import com.jarvis.mobile.domain.model.SttEngineType
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.domain.repository.ChatRepository
 import com.jarvis.mobile.domain.repository.SettingsRepository
@@ -81,6 +86,7 @@ import com.jarvis.mobile.voice.tts.AndroidTextToSpeech
 import com.jarvis.mobile.voice.tts.TextToSpeechEngine
 import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
 import com.jarvis.mobile.voice.verifier.SpeakerVerifier
+import com.jarvis.mobile.voice.verifier.VerificationReason
 import com.jarvis.mobile.voice.wakeword.ClapDetector
 import com.jarvis.mobile.voice.wakeword.WakeWordDetector
 import com.jarvis.mobile.voice.wakeword.WakeWordDetectorFactory
@@ -98,6 +104,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -114,7 +121,11 @@ enum class WakeSource {
     UI_MIC,
     UNKNOWN;
 
-    fun allowsSpeakerVerification(): Boolean = this == WAKE_WORD || this == UI_MIC
+    // Only WAKE_WORD has a usable pre-roll window containing the spoken wake phrase.
+    // UI_MIC is a button tap (silence before it), so pre-roll verification would always be
+    // inconclusive and the mic button would never reach Listening. UI_MIC starts STT directly
+    // and remains public/guest unless a valid owner session already exists.
+    fun allowsSpeakerVerification(): Boolean = this == WAKE_WORD
 
     companion object {
         fun fromString(raw: String): WakeSource = when (raw.uppercase(Locale.US)) {
@@ -389,6 +400,10 @@ class JarvisService : Service() {
         return if (isOwnerSessionAuthenticated()) ownerVerifiedId else null
     }
 
+    fun getOwnerVerifiedAtElapsedMs(): Long {
+        return if (isOwnerSessionAuthenticated()) ownerVerifiedAtElapsedMs else 0L
+    }
+
     @Volatile
     private var pausedForExternalStt = false
 
@@ -519,6 +534,7 @@ class JarvisService : Service() {
     private var detector: WakeWordDetector? = null
     private var clapDetector: ClapDetector? = null
     private var sttEngine: SttEngine? = null
+    private var currentSttEngineType: SttEngineType = SttEngineType.AUTO
     private var tts: TextToSpeechEngine? = null
     private var wakeOverlayManager: WakeOverlayManager? = null
     private val pendingSentenceQueue = mutableListOf<String>()
@@ -533,8 +549,13 @@ class JarvisService : Service() {
     private var policyEngine: PolicyEngine? = null
     private var silentKeeper: SilentAudioKeeper? = null
     private var audioFocusManager: AudioFocusManager? = null
+    private var pausedExternalMediaForListening = false
+    private val pausedExternalMediaPackages = mutableSetOf<String>()
 
     private var listeningTimeoutRunnable: Runnable? = null
+    private var listeningTimerKind: String = "none"
+    private var listeningSessionSeq: Long = 0L
+    private var listeningSessionId: Long = 0L
     private var thinkingTimeoutRunnable: Runnable? = null
     private var thinkingJob: Job? = null
     private var bargeInJob: Job? = null
@@ -566,6 +587,8 @@ class JarvisService : Service() {
     private var lastSpeakerSource = WakeSource.UNKNOWN.name
     @Volatile
     private var wakeEnabledSetting = false
+    @Volatile
+    private var wakeOwnerOnly = true
     @Volatile
     private var isGuestModeEnabled = false
     private var lastGuestRejectTimeMs = 0L
@@ -759,7 +782,9 @@ class JarvisService : Service() {
         )
         chatRepo = db?.let { ChatRepositoryImpl(it) }
 
-        val speakersDb = SpeakersDatabase.getInstance(this)
+        val speakersDb = runCatching { SpeakersDatabase.getInstance(this) }
+            .onFailure { Log.e("DatabaseInit", "Unable to open speakers.db; owner verification will fail closed", it) }
+            .getOrNull()
         val cipher = SpeakerCipher()
         verifier = ONNXSpeakerVerifier(
             context = this,
@@ -773,6 +798,7 @@ class JarvisService : Service() {
         val initialWake = runBlocking(Dispatchers.IO) {
             withTimeoutOrNull(1000L) { repo.wakeSettingsFlow.first() }
         }
+        val wakeSensitivity = initialWake?.sensitivity ?: 0.55f
         val initialMuted = runBlocking(Dispatchers.IO) {
             withTimeoutOrNull(1000L) { repo.isUserMuted() }
         } ?: false
@@ -790,6 +816,7 @@ class JarvisService : Service() {
         } ?: false
 
         wakeEnabledSetting = initialWake?.enabled ?: false
+        wakeOwnerOnly = initialWake?.ownerOnly ?: true
         alwaysOnBackground = initialWake?.alwaysOnBackground ?: false
         userMutedSetting = initialMuted
         _wakeWordOn.value = wakeEnabledSetting && !userMutedSetting
@@ -806,10 +833,17 @@ class JarvisService : Service() {
             ""
         }
 
+        val audioManager = getSystemService(AUDIO_SERVICE) as? AudioManager
         detector = WakeWordDetectorFactory.create(
             context = this,
             porcupineKey = accessKey,
-            threshold = currentThreshold,
+            // "hey jarvis" scored ~0.25 in live tests but the old 0.35 floor never fired.
+            // Keep the two-word phrase responsive; owner verification still gates access.
+            threshold = minOf(currentThreshold, 0.25f),
+            thresholdJarvis = minOf(currentThreshold, 0.35f),
+            thresholdAssistant = maxOf(0.55f, currentThreshold),
+            sensitivity = wakeSensitivity,
+            isMediaPlayingProvider = { audioManager?.isMusicActive == true },
             onScore = { score ->
                 _kwsScore.value = score
             }
@@ -879,6 +913,7 @@ class JarvisService : Service() {
             repo.wakeSettingsFlow.collect { wakeSettings ->
                 wakeEnabledSetting = wakeSettings.enabled
                 alwaysOnBackground = wakeSettings.alwaysOnBackground
+                wakeOwnerOnly = wakeSettings.ownerOnly
             }
         }
         scope.launch {
@@ -904,9 +939,15 @@ class JarvisService : Service() {
         }
         sttEngine = ServiceSttEngine(this)
         scope.launch {
-            repo.sttEngineFlow.collect { type ->
+            repo.sttEngineFlow.distinctUntilChanged().collect { type ->
+                if (type == currentSttEngineType) return@collect
+                if (_state.value is JarvisState.Listening || isListeningForConfirmation) {
+                    Log.w(TAG, "STT engine change to $type ignored while Listening; keeping current engine")
+                    return@collect
+                }
                 sttEngine?.destroy()
                 sttEngine = ServiceSttEngine(this@JarvisService, sttEngineType = type)
+                currentSttEngineType = type
                 Log.i(TAG, "Updated STT Engine type: $type")
             }
         }
@@ -1049,9 +1090,18 @@ class JarvisService : Service() {
         val isUserMuted = userMutedSetting
         val isWakeEnabled = wakeEnabledSetting
 
+        if (intent?.action == ACTION_STOP) {
+            transitionToMuted(fromUserAction = false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // FGS promotion is mandatory before any recording/notification work. If it fails, stop
+        // cleanly instead of continuing as a non-foreground service.
+        if (!startForegroundNotification()) return START_NOT_STICKY
+
         when (intent?.action) {
             ACTION_START -> {
-                startForegroundNotification()
                 if (isUserMuted || !isWakeEnabled) {
                     transitionToMuted(fromUserAction = false)
                 } else {
@@ -1059,12 +1109,10 @@ class JarvisService : Service() {
                 }
             }
             ACTION_TOGGLE_WAKE -> {
-                startForegroundNotification()
                 val newWake = !_wakeWordOn.value
                 setWakeWordEnabled(newWake)
             }
             ACTION_TOGGLE_LIVE_MODE -> {
-                startForegroundNotification()
                 isLiveModeEnabled = !isLiveModeEnabled
                 if (isLiveModeEnabled) {
                     _wakeWordOn.value = false
@@ -1076,7 +1124,6 @@ class JarvisService : Service() {
                 }
             }
             ACTION_TOGGLE_MUTE -> {
-                startForegroundNotification()
                 if (_state.value is JarvisState.Muted) {
                     userMutedSetting = false
                     scope.launch(Dispatchers.IO) {
@@ -1087,27 +1134,19 @@ class JarvisService : Service() {
                     transitionToMuted(fromUserAction = true)
                 }
             }
-            ACTION_STOP -> {
-                transitionToMuted(fromUserAction = false)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
             ACTION_SPEAK -> {
-                startForegroundNotification()
                 val speakText = intent.getStringExtra(EXTRA_SPEAK_TEXT) ?: ""
                 if (speakText.isNotBlank()) {
                     transitionToSpeaking(speakText)
                 }
             }
             ACTION_SPEAK_PROACTIVE -> {
-                startForegroundNotification()
                 val proactiveText = intent.getStringExtra(EXTRA_PROACTIVE_TEXT) ?: ""
                 if (proactiveText.isNotBlank()) {
                     speakProactiveMessage(proactiveText)
                 }
             }
             else -> {
-                startForegroundNotification()
                 if (isUserMuted || !isWakeEnabled) {
                     transitionToMuted(fromUserAction = false)
                 } else {
@@ -1152,14 +1191,18 @@ class JarvisService : Service() {
             override fun onLiveToolCallReceived(callId: String, toolName: String, args: JSONObject) {
                 scope.launch(Dispatchers.IO) {
                     val task = args.optString("task", args.toString())
+                    val liveOwnerId = getVerifiedOwnerId()
+                    val liveOwnerVerifiedAt = getOwnerVerifiedAtElapsedMs()
                     val responseJson = try {
                         val reply = withTimeout(90_000L) {
                             brain?.ask(
                                 UserInput(
                                     text = task,
                                     speakerScore = lastSpeakerVerifyScore,
-                                    isOwner = isOwnerSessionAuthenticated(),
-                                    source = "LIVE"
+                                    isOwner = liveOwnerId != null,
+                                    ownerId = liveOwnerId,
+                                    source = "LIVE",
+                                    ownerVerifiedAtElapsedMs = liveOwnerVerifiedAt
                                 )
                             )
                         }
@@ -1224,14 +1267,14 @@ class JarvisService : Service() {
      * Lưu ý: Nếu đang trong tiến trình phê duyệt giọng nói (awaitingConfirmation hoặc isListeningForConfirmation),
      * giữ nguyên cờ Voice Mode (_isVoiceMode = true) để tránh UI tự động bật Popup.
      */
-    private fun transitionToStandby() {
+    private fun transitionToStandby(hapticOnListeningEnd: Boolean = true) {
         val wasListening = _state.value is JarvisState.Listening
         if (!awaitingConfirmation && !isListeningForConfirmation) {
             _isInteractingViaVoice.value = false
             _isVoiceMode.value = false
             _isWaitingForVoiceConfirm.value = false
         }
-        if (wasListening) {
+        if (wasListening && hapticOnListeningEnd) {
             triggerHapticFeedback(HapticPattern.TICK)
         }
         bargeInJob?.cancel()
@@ -1242,6 +1285,7 @@ class JarvisService : Service() {
         _audioLevel.value = 0f
         audioRouteManager?.applyForState(AudioRouteState.STANDBY)
         audioFocusManager?.abandonFocus()
+        resumeExternalMediaIfPaused()
         tts?.stop()
         sttEngine?.stopListening()
         silentKeeper?.start()
@@ -1283,7 +1327,9 @@ class JarvisService : Service() {
                                 chunks = preRollChunks,
                                 noiseFloorRms = noiseFloor,
                                 minRmsThreshold = 300.0,
-                                minSpeechFrames = 3
+                                minSpeechFrames = 3,
+                                // Short spoken wake words can be ~120 ms of voiced frames.
+                                minSpeechDurationMs = 100L
                             )
 
                             if (!speechCheck.hasSpeech) {
@@ -1405,8 +1451,16 @@ class JarvisService : Service() {
             audioPipeline?.stop()
         } catch (e: Exception) {}
 
-        updateState(JarvisState.Handoff)
-        triggerHapticFeedback(HapticPattern.TICK)
+        if (wakeSource == WakeSource.WAKE_WORD) {
+            // Do not surface Handoff/haptic to the user until speaker verification succeeds.
+            // A rejected/inconclusive OWW hit during wind or TikTok/YouTube playback otherwise
+            // flashes the wake overlay and ticks even though no listening session starts.
+            _state.value = JarvisState.Handoff
+            updateNotificationContent(JarvisState.Handoff)
+        } else {
+            updateState(JarvisState.Handoff)
+            triggerHapticFeedback(HapticPattern.TICK)
+        }
 
         scope.launch {
             lastSpeakerSource = wakeSource.name
@@ -1420,17 +1474,15 @@ class JarvisService : Service() {
                 lastSpeakerName = null
                 cancelOwnerNotificationRefresh()
                 updateNotificationContent(_state.value)
-                Log.i(TAG, "VERIFY skipped source=${wakeSource.name} decision=PUBLIC_ONLY")
+                Log.i(TAG, "VERIFY skipped source=${wakeSource.name} decision=PUBLIC_ONLY reason=SKIPPED_NON_SPEECH_SOURCE triggerTimestamp=$detectedMs")
             } else {
                 isVerifyingSpeaker = true
-                wakeOverlayManager?.updateState(_state.value, isVerifying = true, isOwnerActive = isOwnerSessionAuthenticated())
                 updateNotificationContent(JarvisState.Handoff)
                 val startTime = System.currentTimeMillis()
                 val preRollChunks = audioPipeline?.readPcmSince(keywordStartMs).orEmpty()
                 val result = verifier?.verifySpeaker(preRollChunks, detectedMs)
                 val verifyTimeMs = System.currentTimeMillis() - startTime
                 isVerifyingSpeaker = false
-                wakeOverlayManager?.updateState(_state.value, isVerifying = false, isOwnerActive = isOwnerSessionAuthenticated())
 
                 val verifyScore = result?.similarityScore ?: 0f
                 val threshold = result?.appliedThreshold ?: ONNXSpeakerVerifier.DEFAULT_OWNER_THRESHOLD
@@ -1438,12 +1490,41 @@ class JarvisService : Service() {
                 val isOwner = result?.isOwner ?: false // Fail-closed
                 val ownerId = result?.ownerId
                 val ownerName = result?.speakerName ?: (if (isOwner && ownerId != null) "Chủ nhân (id=$ownerId)" else "Người lạ")
+                val verifyReason = result?.reason?.name ?: "NULL_RESULT"
+                val ownerLogInfo = if (isOwner && ownerId != null) "owner=$ownerName (id=$ownerId)" else "owner=Người lạ"
+                Log.i(
+                    TAG,
+                    "VERIFY source=${wakeSource.name} score=$verifyScore threshold=$threshold noiseFloor=$noiseFloor time=${verifyTimeMs}ms " +
+                        "decision=${if (isOwner) "ALLOW" else "PUBLIC_ONLY"} $ownerLogInfo triggerTimestamp=$detectedMs reason=$verifyReason " +
+                        "bytes=${result?.audioBytes ?: 0} lenMs=${result?.audioDurationMs ?: 0L} maxRms=${result?.maxRms ?: 0.0} " +
+                        "voicedRatio=${result?.voicedRatio ?: 0.0} snrDb=${result?.snrDb ?: 0.0} " +
+                        "speechFrames=${result?.speechFrameCount ?: 0} activeFrames=${result?.activeFrameCount ?: 0} " +
+                        "templates=${result?.templateCount ?: 0} compatibleTemplates=${result?.compatibleTemplateCount ?: 0} " +
+                        "skippedTemplates=${result?.skippedTemplateCount ?: 0} backend=${result?.backend ?: "null"} dim=${result?.embeddingDimension ?: 0}"
+                )
+
+                // A gate failure/null/timeout is INCONCLUSIVE: it is not evidence that a different
+                // person spoke. Keep an existing owner session intact, do not open STT, and do not
+                // emit failure TTS/haptic; this is the upstream brake for the wind false-wake loop.
+                val inconclusive = result == null ||
+                    result.reason == VerificationReason.TOO_SHORT ||
+                    result.reason == VerificationReason.WIND ||
+                    result.reason == VerificationReason.RMS_LOW ||
+                    result.reason == VerificationReason.VOICED_RATIO_LOW ||
+                    result.reason == VerificationReason.SNR_LOW ||
+                    result.reason == VerificationReason.TIMEOUT
+                if (inconclusive) {
+                    Log.w(TAG, "VERIFY inconclusive reason=$verifyReason -> no STT, no session downgrade")
+                    mainHandler.post {
+                        if (_state.value is JarvisState.Handoff) transitionToStandby(hapticOnListeningEnd = false)
+                    }
+                    return@launch
+                }
 
                 lastSpeakerVerifyScore = verifyScore
                 lastSpeakerIsOwner = isOwner
                 lastSpeakerOwnerId = ownerId
                 lastSpeakerName = ownerName
-
                 if (isOwner && ownerId != null) {
                     ownerVerifiedAtElapsedMs = SystemClock.elapsedRealtime()
                     ownerVerifiedId = ownerId
@@ -1459,11 +1540,17 @@ class JarvisService : Service() {
                 }
                 updateNotificationContent(_state.value)
 
-                val ownerLogInfo = if (isOwner && ownerId != null) "owner=$ownerName (id=$ownerId)" else "owner=Người lạ"
-                Log.i(TAG, "VERIFY source=${wakeSource.name} score=$verifyScore threshold=$threshold noiseFloor=$noiseFloor time=${verifyTimeMs}ms decision=${if (isOwner) "ALLOW" else "PUBLIC_ONLY"} $ownerLogInfo")
+                if (wakeOwnerOnly && wakeSource == WakeSource.WAKE_WORD && !isOwner) {
+                    Log.i(TAG, "WAKE ignored: ownerOnly=true and source=WAKE_WORD reason=$verifyReason")
+                    mainHandler.post {
+                        if (_state.value is JarvisState.Handoff) transitionToStandby(hapticOnListeningEnd = false)
+                    }
+                    return@launch
+                }
             }
 
-            // Session Lock: Nếu là người lạ hoặc non-speech wake, vẫn cho nghe nhưng chỉ PUBLIC_ONLY ở transitionToThinking
+            // Manual UI_MIC, CLAP/MEDIA and verified/public guests may continue to Listening;
+            // wind/gate-inconclusive wakes returned above before reaching this point.
             mainHandler.postDelayed({
                 transitionToListening(detectedMs)
             }, 100L)
@@ -1503,16 +1590,23 @@ class JarvisService : Service() {
             Log.w(TAG, "Lỗi nhả AudioPipeline trước khi bật STT: ${e.message}")
         }
 
-        audioFocusManager?.requestFocus()
+        // Exclusive transient focus is the Android-recommended mode for speech recognition: it
+        // pauses YouTube/TikTok instead of ducking them underneath the microphone.
+        pauseExternalMediaForListening()
+        val listeningFocusGranted = audioFocusManager?.requestFocus(
+            focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+        ) == true
+        Log.i(TAG, "Listening audio focus (transient exclusive) granted=$listeningFocusGranted")
         _isInteractingViaVoice.value = true
         _isVoiceMode.value = true
         _isWaitingForVoiceConfirm.value = isListeningForConfirmation
         updateState(JarvisState.Listening(partialText = ""))
-        Log.i(TAG, "STT start: listening session initiated (confirmMode=$isListeningForConfirmation)")
+        Log.i(TAG, "STT start: listening session initiated (confirmMode=$isListeningForConfirmation triggerTimestamp=$startTimestampMs)")
 
+        listeningSessionId = ++listeningSessionSeq
         val timeoutMs = if (isListeningForConfirmation) 20_000L else TIMEOUT_LISTENING_NO_SPEECH_MS
-        listeningTimeoutRunnable = Runnable {
-            Log.w(TAG, "STT error: Speech timeout (${timeoutMs / 1000}s no speech heard)")
+        armListeningTimeout("initial_no_speech", timeoutMs, startTimestampMs) {
+            Log.w(TAG, "STT error: Speech timeout (${timeoutMs / 1000}s no speech heard) timer=initial_no_speech triggerTimestamp=$startTimestampMs")
             _audioLevel.value = 0f
             if (isListeningForConfirmation) {
                 onConfirmationTimeout()
@@ -1524,7 +1618,6 @@ class JarvisService : Service() {
                 )
             }
         }
-        mainHandler.postDelayed(listeningTimeoutRunnable!!, timeoutMs)
 
         listeningSetupJob = scope.launch {
             val routeManager = audioRouteManager ?: AudioRouteManager.getInstance(this@JarvisService).also {
@@ -1563,22 +1656,20 @@ class JarvisService : Service() {
                     }
 
                     override fun onBeginningOfSpeech() {
-                        Log.i(TAG, "STT onBeginningOfSpeech: speech started by user. Resetting initial timeout timer.")
-                        cancelListeningTimeout()
-                        listeningTimeoutRunnable = Runnable {
-                            Log.w(TAG, "STT error: Post-speech silence timeout (8s silence after speech started)")
+                        Log.i(TAG, "STT onBeginningOfSpeech: speech started by user. Resetting initial timeout timer. triggerTimestamp=$startTimestampMs")
+                        armListeningTimeout("awaiting_final_after_speech", 8000L, startTimestampMs) {
+                            Log.w(TAG, "STT error: Speech started but no final result (8s) timer=awaiting_final_after_speech triggerTimestamp=$startTimestampMs")
                             _audioLevel.value = 0f
                             if (isListeningForConfirmation) {
                                 onConfirmationTimeout()
                             } else {
                                 val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
                                 handleVoiceError(
-                                    hudMessage = "Không nghe rõ câu lệnh",
-                                    speakText = "Thưa ${title}, tôi không nghe rõ câu lệnh, vui lòng thử lại."
+                                    hudMessage = "Không nhận được kết quả nhận dạng",
+                                    speakText = "Thưa ${title}, tôi đã nghe thấy giọng nói nhưng chưa nhận được câu lệnh, vui lòng thử lại."
                                 )
                             }
                         }
-                        mainHandler.postDelayed(listeningTimeoutRunnable!!, 8000L)
                     }
 
                     override fun onLevel(level: Float) {
@@ -1590,11 +1681,9 @@ class JarvisService : Service() {
                         if (_state.value is JarvisState.Listening) {
                             updateState(JarvisState.Listening(partialText = text))
                         }
-                        // Reset post-partial silence timeout timer (7s silence) so listening is not cut short while speaking
-                        cancelListeningTimeout()
                         if (text.isNotBlank()) {
-                            listeningTimeoutRunnable = Runnable {
-                                Log.i(TAG, "STT post-partial 7s silence elapsed -> auto-finalizing partial text: '$text'")
+                            armListeningTimeout("post_partial_finalize", 7000L, startTimestampMs) {
+                                Log.i(TAG, "STT post-partial 7s silence elapsed -> auto-finalizing partial text: '$text' timer=post_partial triggerTimestamp=$startTimestampMs")
                                 _audioLevel.value = 0f
                                 if (isListeningForConfirmation) {
                                     onConfirmationResult(text)
@@ -1602,15 +1691,23 @@ class JarvisService : Service() {
                                     transitionToThinking(text)
                                 }
                             }
-                            mainHandler.postDelayed(listeningTimeoutRunnable!!, 7000L)
                         }
                     }
 
                     override fun onEndOfSpeech() {
-                        Log.i(TAG, "STT endOfSpeech")
+                        Log.i(TAG, "STT endOfSpeech triggerTimestamp=$startTimestampMs timerActive=${listeningTimeoutRunnable != null}")
                         _audioLevel.value = 0f
-                        if (_state.value is JarvisState.Listening) {
-                            updateState(JarvisState.Thinking(prompt = "Đang xử lý âm thanh..."))
+                        armListeningTimeout("awaiting_final_after_eos", 5000L, startTimestampMs) {
+                            Log.w(TAG, "STT error: No final result after endOfSpeech (5s) timer=awaiting_final_after_eos triggerTimestamp=$startTimestampMs")
+                            _audioLevel.value = 0f
+                            if (isListeningForConfirmation) {
+                                onConfirmationTimeout()
+                            } else {
+                                handleVoiceError(
+                                    hudMessage = "Không nhận được kết quả nhận dạng",
+                                    speakText = "Tôi chưa nhận được kết quả nhận dạng giọng nói, vui lòng thử lại."
+                                )
+                            }
                         }
                     }
 
@@ -1673,6 +1770,35 @@ class JarvisService : Service() {
                             onConfirmationTimeout()
                         } else {
                             handleVoiceError(
+                                hudMessage = message,
+                                speakText = "Tôi không nghe rõ câu lệnh, vui lòng thử lại."
+                            )
+                        }
+                    }
+
+                    override fun onError(code: Int, message: String) {
+                        cancelListeningTimeout()
+                        Log.e(TAG, "STT error: code=$code message=$message")
+                        if (isListeningForConfirmation) {
+                            onConfirmationTimeout()
+                            return
+                        }
+                        when (code) {
+                            android.speech.SpeechRecognizer.ERROR_NO_MATCH,
+                            android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                                Log.i(TAG, "STT no-match code=$code -> silent re-arm without error TTS")
+                                _audioLevel.value = 0f
+                                sttEngine?.stopListening()
+                                transitionToStandby(hapticOnListeningEnd = false)
+                            }
+                            android.speech.SpeechRecognizer.ERROR_CLIENT -> {
+                                Log.w(TAG, "STT client error code=5 -> reset recognizer and silent re-arm")
+                                _audioLevel.value = 0f
+                                sttEngine?.stopListening()
+                                sttEngine?.resetRecognizer()
+                                transitionToStandby(hapticOnListeningEnd = false)
+                            }
+                            else -> handleVoiceError(
                                 hudMessage = message,
                                 speakText = "Tôi không nghe rõ câu lệnh, vui lòng thử lại."
                             )
@@ -1797,15 +1923,17 @@ class JarvisService : Service() {
                     withTimeout(90_000L) {
                         withContext(Dispatchers.IO) {
                             Log.d("BRAIN_DEBUG", "1. Bắt đầu gọi ask")
+                            val scopedOwnerId = getVerifiedOwnerId()
                             currentBrain.ask(
                                 UserInput(
                                     text = prompt,
                                     history = currentHistory,
                                     speakerScore = lastSpeakerVerifyScore,
-                                    isOwner = isOwnerSessionAuthenticated(),
-                                    ownerId = getVerifiedOwnerId(),
+                                    isOwner = scopedOwnerId != null,
+                                    ownerId = scopedOwnerId,
                                     source = lastSpeakerSource,
-                                    channel = "voice"
+                                    channel = "voice",
+                                    ownerVerifiedAtElapsedMs = if (scopedOwnerId != null) ownerVerifiedAtElapsedMs else 0L
                                 )
                             )
                         }
@@ -1954,7 +2082,8 @@ class JarvisService : Service() {
                                 isOwner = isOwnerSessionAuthenticated(),
                                 isSessionApproved = true,
                                 isVoiceInput = true,
-                                ownerVerifiedAtElapsedMs = ownerVerifiedAtElapsedMs
+                                ownerVerifiedAtElapsedMs = ownerVerifiedAtElapsedMs,
+                                ownerId = getVerifiedOwnerId()
                             )
                         }
                         _conversationVersion.value += 1
@@ -2061,18 +2190,23 @@ class JarvisService : Service() {
 
         val engine = sttEngine
         val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (engine != null && hasMic) {
-            runCatching { engine.startListening(listener) }
-            val confirmed = withTimeoutOrNull(5000L) {
-                deferred.await()
-            } ?: false
-            runCatching { engine.stopListening() }
-            if (!confirmed) {
-                transitionToSpeaking("Đã hủy thao tác.")
-            }
-            return confirmed
+        if (engine == null || !hasMic) {
+            Log.w(TAG, "Automation confirmation denied: engine=${engine != null} hasMic=$hasMic")
+            return false
         }
-        return true
+        val started = runCatching { engine.startListening(listener) }.isSuccess && engine.isListening()
+        if (!started) {
+            Log.w(TAG, "Automation confirmation denied: STT could not start")
+            return false
+        }
+        val confirmed = withTimeoutOrNull(5000L) {
+            deferred.await()
+        } ?: false
+        runCatching { engine.stopListening() }
+        if (!confirmed) {
+            transitionToSpeaking("Đã hủy thao tác.")
+        }
+        return confirmed
     }
 
     private fun enqueueTtsSentence(sentence: String) {
@@ -2189,12 +2323,17 @@ class JarvisService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun triggerHapticFeedback(pattern: HapticPattern = HapticPattern.TICK) {
-        if (!hapticFeedbackEnabled) return
+        if (!hapticFeedbackEnabled) {
+            Log.d(TAG, "HAPTIC pattern=$pattern suppressed=disabled")
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         if (now - lastHapticTimeMs < 2000L) {
+            Log.d(TAG, "HAPTIC pattern=$pattern suppressed=throttle elapsedMs=${now - lastHapticTimeMs}")
             return
         }
         lastHapticTimeMs = now
+        Log.i(TAG, "HAPTIC pattern=$pattern dispatch=1 elapsedMs=$now")
         try {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
@@ -2285,6 +2424,59 @@ class JarvisService : Service() {
         }
     }
 
+    /**
+     * Media apps such as TikTok/YouTube on this device keep rendering after both
+     * GAIN_TRANSIENT_MAY_DUCK and GAIN_TRANSIENT_EXCLUSIVE focus requests, so SpeechRecognizer
+     * hears the video instead of the owner and never produces a partial/final command.
+     * Pause only the other playing media session controllers directly. Do NOT dispatch a
+     * MEDIA_PAUSE/MEDIA_PLAY key event: JARVIS's own active MediaSession claimed it and
+     * turn it into a MEDIA_BUTTON wake, causing an endless wake/STT loop.
+     */
+    private fun pauseExternalMediaForListening() {
+        if (pausedExternalMediaForListening) return
+        val manager = getSystemService(MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+        val sessions = runCatching {
+            manager.getActiveSessions(ComponentName(this, JarvisNotificationListener::class.java))
+        }.getOrElse {
+            Log.w(TAG, "Cannot query active media sessions (notification listener access?): ${it.message}")
+            return
+        }
+        var pausedAny = false
+        for (controller in sessions) {
+            if (controller.packageName == packageName) continue
+            val state = controller.playbackState?.state
+            if (state != PlaybackState.STATE_PLAYING && state != PlaybackState.STATE_BUFFERING) continue
+            runCatching { controller.transportControls.pause() }
+                .onSuccess {
+                    pausedExternalMediaPackages.add(controller.packageName)
+                    pausedAny = true
+                    Log.i(TAG, "MEDIA_SESSION paused external playback package=${controller.packageName} state=$state")
+                }
+                .onFailure { Log.w(TAG, "MEDIA_SESSION pause failed package=${controller.packageName}: ${it.message}") }
+        }
+        pausedExternalMediaForListening = pausedAny
+    }
+
+    private fun resumeExternalMediaIfPaused() {
+        if (!pausedExternalMediaForListening) return
+        pausedExternalMediaForListening = false
+        val packages = pausedExternalMediaPackages.toSet()
+        pausedExternalMediaPackages.clear()
+        if (packages.isEmpty()) return
+        val manager = getSystemService(MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+        val sessions = runCatching {
+            manager.getActiveSessions(ComponentName(this, JarvisNotificationListener::class.java))
+        }.getOrNull() ?: return
+        for (controller in sessions) {
+            if (controller.packageName !in packages) continue
+            val state = controller.playbackState?.state
+            if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) continue
+            runCatching { controller.transportControls.play() }
+                .onSuccess { Log.i(TAG, "MEDIA_SESSION resumed package=${controller.packageName} stateBefore=$state") }
+                .onFailure { Log.w(TAG, "MEDIA_SESSION resume failed package=${controller.packageName}: ${it.message}") }
+        }
+    }
+
     private fun transitionToMuted(fromUserAction: Boolean = false) {
         awaitingConfirmation = false
         isListeningForConfirmation = false
@@ -2304,6 +2496,7 @@ class JarvisService : Service() {
         cancelTimeouts()
         audioRouteManager?.applyForState(AudioRouteState.MUTED)
         audioFocusManager?.abandonFocus()
+        resumeExternalMediaIfPaused()
         _audioLevel.value = 0f
         silentKeeper?.stop()
         detector?.stopListening()
@@ -2318,8 +2511,33 @@ class JarvisService : Service() {
     }
 
     private fun cancelListeningTimeout() {
+        if (listeningTimeoutRunnable != null || listeningTimerKind != "none") {
+            Log.d(TAG, "STT timer cleared kind=$listeningTimerKind sessionId=$listeningSessionId")
+        }
         listeningTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         listeningTimeoutRunnable = null
+        listeningTimerKind = "none"
+    }
+
+    private fun armListeningTimeout(
+        kind: String,
+        timeoutMs: Long,
+        triggerTimestampMs: Long,
+        onTimeout: () -> Unit
+    ) {
+        cancelListeningTimeout()
+        val sessionId = listeningSessionId
+        listeningTimerKind = kind
+        val runnable = Runnable {
+            if (sessionId != listeningSessionId || listeningTimerKind != kind) return@Runnable
+            listeningTimerKind = "none"
+            listeningTimeoutRunnable = null
+            Log.w(TAG, "STT timer fired kind=$kind timeoutMs=$timeoutMs triggerTimestamp=$triggerTimestampMs sessionId=$sessionId")
+            onTimeout()
+        }
+        listeningTimeoutRunnable = runnable
+        mainHandler.postDelayed(runnable, timeoutMs)
+        Log.d(TAG, "STT timer armed kind=$kind timeoutMs=$timeoutMs triggerTimestamp=$triggerTimestampMs sessionId=$sessionId")
     }
 
     private fun handleEmergencyStopCommand(text: String) {
@@ -2425,12 +2643,12 @@ class JarvisService : Service() {
     }
 
     @SuppressLint("InlinedApi")
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(): Boolean {
         val hasMicPermission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!hasMicPermission) {
             Log.w(TAG, "RECORD_AUDIO not granted. Cannot start FGS microphone. Stopping service.")
             stopSelf()
-            return
+            return false
         }
         val notification = buildNotification(JarvisState.Standby)
         try {
@@ -2443,9 +2661,12 @@ class JarvisService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            return true
         } catch (e: Exception) {
             Log.e(TAG, "startForeground MICROPHONE failed (Android 14/15 FGS restriction): ${e.message}", e)
             postProactiveNotification(this, "J.A.R.V.I.S đang chạy ngầm ở chế độ chờ.")
+            stopSelf()
+            return false
         }
     }
 

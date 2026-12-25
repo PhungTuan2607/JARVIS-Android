@@ -34,6 +34,9 @@ class AndroidSpeechToText(
 
     private var recognizer: SpeechRecognizer? = null
     private var listener: SttEngine.Listener? = null
+    private var sessionGeneration = 0L
+    private var acceptingCallbacks = false
+    private var recognitionActive = false
 
     override fun startListening(
         audioPipeline: AudioPipeline,
@@ -46,6 +49,9 @@ class AndroidSpeechToText(
 
     override fun startListening(listener: SttEngine.Listener) {
         this.listener = listener
+        sessionGeneration++
+        acceptingCallbacks = false
+        recognitionActive = false
 
         if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
             Log.e(TAG, "STT start error: Device does not support SpeechRecognizer")
@@ -82,6 +88,7 @@ class AndroidSpeechToText(
                 "STT audioSource=${if (audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) "VOICE_COMMUNICATION" else "VOICE_RECOGNITION"}"
             )
             recognizer?.startListening(intent)
+            recognitionActive = true
 
         } catch (e: SecurityException) {
             Log.e(TAG, "STT start SecurityException: ${e.message}")
@@ -93,17 +100,28 @@ class AndroidSpeechToText(
     }
 
     override fun stopListening() {
-        Log.i(TAG, "STT stopListening requested")
-        recognizer?.stopListening()
+        if (recognitionActive) {
+            Log.i(TAG, "STT stopListening requested")
+            recognizer?.stopListening()
+            recognitionActive = false
+        } else {
+            Log.d(TAG, "STT stopListening ignored: recognition already terminal")
+        }
     }
 
     override fun cancel() {
         Log.i(TAG, "STT cancel requested")
+        acceptingCallbacks = false
+        sessionGeneration++
+        recognitionActive = false
         recognizer?.cancel()
     }
 
     override fun destroy() {
         Log.i(TAG, "STT destroy requested")
+        acceptingCallbacks = false
+        sessionGeneration++
+        recognitionActive = false
         recognizer?.destroy()
         recognizer = null
         listener = null
@@ -111,6 +129,10 @@ class AndroidSpeechToText(
 
     override fun resetRecognizer() {
         Log.i(TAG, "STT resetRecognizer requested")
+        acceptingCallbacks = false
+        sessionGeneration++
+        recognitionActive = false
+        listener = null
         val resetBlock = Runnable {
             try {
                 recognizer?.destroy()
@@ -130,16 +152,19 @@ class AndroidSpeechToText(
     private val recognitionListener = object : RecognitionListener {
 
         override fun onReadyForSpeech(params: Bundle?) {
+            acceptingCallbacks = true
             Log.i(TAG, "STT onReadyForSpeech")
             listener?.onReady()
         }
 
         override fun onBeginningOfSpeech() {
+            if (!acceptingCallbacks) return
             Log.i(TAG, "STT onBeginningOfSpeech")
             listener?.onBeginningOfSpeech()
         }
 
         override fun onRmsChanged(rmsdB: Float) {
+            if (!acceptingCallbacks) return
             val level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
             listener?.onLevel(level)
         }
@@ -147,11 +172,14 @@ class AndroidSpeechToText(
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
         override fun onEndOfSpeech() {
+            if (!acceptingCallbacks) return
             Log.i(TAG, "STT onEndOfSpeech")
             listener?.onEndOfSpeech()
         }
 
         override fun onError(error: Int) {
+            acceptingCallbacks = false
+            recognitionActive = false
             val errorMsg = when (error) {
                 SpeechRecognizer.ERROR_AUDIO -> "Lỗi âm thanh (code 3)"
                 SpeechRecognizer.ERROR_CLIENT -> "Lỗi client STT (code 5)"
@@ -165,31 +193,45 @@ class AndroidSpeechToText(
                 else -> "Lỗi STT không xác định (code $error)"
             }
             Log.e(TAG, "STT error: code=$error message=$errorMsg")
-            listener?.onError(errorMsg)
+            listener?.onError(error, errorMsg)
         }
 
         override fun onResults(results: Bundle?) {
+            acceptingCallbacks = false
+            recognitionActive = false
             val text = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 .orEmpty()
 
             Log.i(TAG, "STT final result received (chars=${text.length})")
+            val target = listener
+            val generation = sessionGeneration
 
             if (text.isNotBlank()) {
                 scope.launch(Dispatchers.IO) {
                     val corrector = CustomVocabularyCorrector(JarvisDatabase.getInstance(appContext))
                     val corrected = corrector.correct(text)
                     withContext(Dispatchers.Main) {
-                        listener?.onFinalResult(corrected)
+                        if (generation == sessionGeneration) {
+                            target?.onFinalResult(corrected)
+                        } else {
+                            Log.w(TAG, "STT dropped stale final result from generation=$generation")
+                        }
                     }
                 }
             } else {
-                listener?.onError("Không nhận diện được nội dung câu lệnh")
+                if (generation == sessionGeneration) {
+                    target?.onError(
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        "Không nhận diện được nội dung câu lệnh"
+                    )
+                }
             }
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
+            if (!acceptingCallbacks) return
             val text = partialResults
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()

@@ -96,7 +96,7 @@ import net.sqlcipher.database.SupportFactory
         OwnerMemoryEntity::class,
         OwnerConversationEntity::class
     ],
-    version = 26,
+    version = 27,
     exportSchema = true
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -389,6 +389,13 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_26_27 = object : Migration(26, 27) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Null means legacy/unscoped memory; identified owners only read their own rows.
+                db.execSQL("ALTER TABLE `memories` ADD COLUMN `ownerId` INTEGER DEFAULT NULL")
+            }
+        }
+
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
                 try {
@@ -427,7 +434,8 @@ abstract class JarvisDatabase : RoomDatabase() {
                             MIGRATION_22_23,
                             MIGRATION_23_24,
                             MIGRATION_24_25,
-                            MIGRATION_25_26
+                            MIGRATION_25_26,
+                            MIGRATION_26_27
                         )
                         .build()
                     runCatching {

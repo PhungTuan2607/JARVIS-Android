@@ -11,8 +11,38 @@ object ShizukuUiTreeScanner {
     private const val TAG = "ShizukuUiTreeScanner"
     private const val MAX_NODES = 80
     private const val DUMP_CMD = "uiautomator dump /data/local/tmp/jarvis_ui.xml && cat /data/local/tmp/jarvis_ui.xml"
+    private val TOP_RESUMED_REGEX = Regex("""topResumedActivity=.*?\s([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+""")
+    private val CURRENT_FOCUS_REGEX = Regex("""mCurrentFocus=.*?\s([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+""")
+    private val FOCUSED_APP_REGEX = Regex("""mFocusedApp=.*?\s([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+""")
+
+    internal fun parseForegroundPackage(dumpsysOutput: String): String {
+        val candidates = listOf(TOP_RESUMED_REGEX, CURRENT_FOCUS_REGEX, FOCUSED_APP_REGEX)
+        for (regex in candidates) {
+            val match = regex.find(dumpsysOutput) ?: continue
+            val pkg = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (pkg.isNotBlank()) return pkg
+        }
+        return ""
+    }
+
+    private suspend fun resolveForegroundPackage(): String {
+        val activityDump = ShizukuManager.execShellArgs("dumpsys", "activity", "activities")
+        if (activityDump.isSuccess) {
+            val fromActivity = parseForegroundPackage(activityDump.output)
+            if (fromActivity.isNotBlank()) return fromActivity
+        }
+        val windowDump = ShizukuManager.execShellArgs("dumpsys", "window", "windows")
+        if (windowDump.isSuccess) {
+            return parseForegroundPackage(windowDump.output)
+        }
+        return ""
+    }
 
     suspend fun scan(): ScanResult {
+        // Resolve the real foreground package separately from the UI XML. The first node in a
+        // uiautomator dump can belong to SystemUI/IME/a system overlay and must never be trusted
+        // as the app under automation.
+        val foregroundPackage = resolveForegroundPackage()
         val shellRes = ShizukuManager.execShell(DUMP_CMD)
         if (!shellRes.isSuccess && shellRes.output.isBlank()) {
             Log.e(TAG, "Failed to dump UI via Shizuku: ${shellRes.error}")
@@ -36,12 +66,12 @@ object ShizukuUiTreeScanner {
         }
 
         val xmlText = rawOutput.substring(xmlStartIndex)
-        return parseXml(xmlText)
+        return parseXml(xmlText, activePackage = foregroundPackage)
     }
 
-    fun parseXml(xmlText: String): ScanResult {
+    fun parseXml(xmlText: String, activePackage: String? = null): ScanResult {
         val rawNodes = mutableListOf<RawShizukuNode>()
-        var windowPackage = ""
+        var detectedWindowPackage = ""
 
         try {
             val factory = DocumentBuilderFactory.newInstance()
@@ -53,8 +83,8 @@ object ShizukuUiTreeScanner {
             for (i in 0 until nodeList.length) {
                 val element = nodeList.item(i) as? Element ?: continue
                 val pkg = element.getAttribute("package").trim()
-                if (pkg.isNotBlank() && windowPackage.isBlank()) {
-                    windowPackage = pkg
+                if (pkg.isNotBlank() && detectedWindowPackage.isBlank()) {
+                    detectedWindowPackage = pkg
                 }
 
                 val text = element.getAttribute("text").trim()
@@ -135,7 +165,9 @@ object ShizukuUiTreeScanner {
         return ScanResult(
             snapshotText = snapshotText,
             nodes = nodes,
-            windowPackage = windowPackage
+            windowPackage = activePackage?.trim().orEmpty().ifBlank {
+                if (activePackage != null) "" else detectedWindowPackage
+            }
         )
     }
 

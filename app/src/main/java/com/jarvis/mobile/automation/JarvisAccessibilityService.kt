@@ -22,9 +22,6 @@ class JarvisAccessibilityService : AccessibilityService() {
     var lastPackageName: String = ""
         private set
 
-    @Volatile
-    var pausedForBank: Boolean = false
-
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstance = this
@@ -41,31 +38,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                     val pkg = it.toString()
                     if (pkg.isNotBlank()) {
                         lastPackageName = pkg
-                        checkAndHandleBankPackage(pkg)
                     }
-                }
-            }
-        }
-    }
-
-    private fun checkAndHandleBankPackage(packageName: String) {
-        val hasSecureWrite = hasWriteSecureSettings(this)
-        if (AutomationSecurity.isPackageDenied(packageName)) {
-            if (!pausedForBank) {
-                pausedForBank = true
-                Log.w(TAG, "BANK enter pkg=$packageName pausedForBank=true secureWrite=$hasSecureWrite")
-                if (hasSecureWrite) {
-                    disableAccessibilityService(this)
-                } else {
-                    Log.w(TAG, "BANK: WRITE_SECURE_SETTINGS not granted")
-                }
-            }
-        } else {
-            if (pausedForBank) {
-                pausedForBank = false
-                Log.i(TAG, "Left bank/gov app ($packageName). Re-enabling accessibility service.")
-                if (hasSecureWrite) {
-                    enableAccessibilityService(this)
                 }
             }
         }

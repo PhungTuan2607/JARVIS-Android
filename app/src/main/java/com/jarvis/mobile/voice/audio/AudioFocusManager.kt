@@ -30,30 +30,45 @@ class AudioFocusManager private constructor(context: Context) {
 
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var focusRequest: AudioFocusRequest? = null
+    private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var focusGeneration = 0L
     private var hasFocus = false
     private var currentUsage: Int? = null
     private var currentFocusGain: Int? = null
 
-    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        Log.d(TAG, "Audio focus change: $focusChange")
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                hasFocus = false
-                currentUsage = null
-                currentFocusGain = null
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                hasFocus = true
-            }
-        }
-    }
-
     fun requestFocus(
         usage: Int = AudioAttributes.USAGE_ASSISTANT,
-        focusGain: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        // A full transient gain makes YouTube/TikTok pause instead of continuing to duck under
+        // SpeechRecognizer. With MAY_DUCK the media kept playing into the microphone and Google
+        // STT produced onBeginningOfSpeech but no partial/final result while videos were active.
+        focusGain: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
     ): Boolean {
         if (hasFocus && currentUsage == usage && currentFocusGain == focusGain) return true
+
+        // Invalidate callbacks from any previous request, then abandon it before creating a new
+        // request. Keeping the old request alive made its late LOSS_TRANSIENT callback clear
+        // hasFocus for the new request and leaked focus requests across sessions.
+        val generation = ++focusGeneration
+        abandonCurrentRequest()
+
+        val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+            Log.d(TAG, "Audio focus change: $focusChange (generation=$generation)")
+            if (generation != focusGeneration) {
+                Log.d(TAG, "Ignoring stale focus change from generation=$generation")
+                return@OnAudioFocusChangeListener
+            }
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    hasFocus = false
+                    currentUsage = null
+                    currentFocusGain = null
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasFocus = true
+                }
+            }
+        }
 
         val attributes = AudioAttributes.Builder()
             .setUsage(usage)
@@ -65,7 +80,7 @@ class AudioFocusManager private constructor(context: Context) {
                 .setAudioAttributes(attributes)
                 .setAcceptsDelayedFocusGain(false)
                 .setWillPauseWhenDucked(false)
-                .setOnAudioFocusChangeListener(focusChangeListener)
+                .setOnAudioFocusChangeListener(listener)
                 .build()
             focusRequest = request
             audioManager.requestAudioFocus(request)
@@ -75,9 +90,10 @@ class AudioFocusManager private constructor(context: Context) {
             } else {
                 AudioManager.STREAM_MUSIC
             }
+            legacyFocusListener = listener
             @Suppress("DEPRECATION")
             audioManager.requestAudioFocus(
-                focusChangeListener,
+                listener,
                 legacyStream,
                 focusGain
             )
@@ -93,21 +109,22 @@ class AudioFocusManager private constructor(context: Context) {
     }
 
     fun abandonFocus() {
-        if (!hasFocus) return
+        if (!hasFocus && focusRequest == null && legacyFocusListener == null) return
+        focusGeneration++
+        abandonCurrentRequest()
+        Log.i(TAG, "Abandoned Audio Focus (Media apps like YouTube/TikTok can resume)")
+    }
 
+    private fun abandonCurrentRequest() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest?.let {
-                audioManager.abandonAudioFocusRequest(it)
-            }
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
             focusRequest = null
         } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(focusChangeListener)
+            legacyFocusListener?.let { audioManager.abandonAudioFocus(it) }
+            legacyFocusListener = null
         }
-
         hasFocus = false
         currentUsage = null
         currentFocusGain = null
-        Log.i(TAG, "Abandoned Audio Focus (Media apps like YouTube/TikTok can resume)")
     }
 }

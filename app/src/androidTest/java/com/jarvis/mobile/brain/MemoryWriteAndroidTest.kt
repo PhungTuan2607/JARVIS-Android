@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jarvis.mobile.data.local.JarvisDatabase
+import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.BrainReply
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.presentation.HomeViewModel
@@ -39,7 +40,7 @@ class MemoryWriteAndroidTest {
             vm.onSend("Tên tôi là Tuan")
             withTimeout(10_000L) { brain.completed.await() }
 
-            val saved = db.memoryDao().getByKey("user_name")
+            val saved = db.memoryDao().getByKey("owner:1:user_name")
             assertNotNull(saved)
             assertEquals("Tuan", saved?.value)
             assertEquals(1, db.memoryDao().getAll().size)
@@ -89,6 +90,7 @@ class MemoryWriteAndroidTest {
         ioDispatcher = Dispatchers.IO,
         mainDispatcher = Dispatchers.Main,
         ownerSessionOverride = ownerSession,
+        ownerIdOverride = { 1 },
         bindServiceToViewModel = false
     )
 
@@ -103,7 +105,9 @@ class MemoryWriteAndroidTest {
                     .put("key", "user_name")
                     .put("value", "Tuan")
                     .put("type", "fact"),
-                isOwner = input.isOwner
+                isOwner = input.isOwner,
+                ownerId = input.ownerId,
+                ownerVerifiedAtElapsedMs = input.ownerVerifiedAtElapsedMs
             )
             completed.complete(Unit)
             return BrainReply(lastToolResult?.data?.optString("message").orEmpty())

@@ -264,7 +264,10 @@ class AgentLoopTest {
             ioDispatcher = Dispatchers.Unconfined
         )
 
-        val reply = brain.executeAgentLoop("Thêm việc cần làm mua sữa")
+        val reply = brain.executeAgentLoop(
+            goal = "Thêm việc cần làm mua sữa",
+            input = UserInput(text = "Thêm việc cần làm mua sữa", isOwner = true, speakerScore = 1.0f)
+        )
         assertTrue(!reply.isError)
         assertTrue(!verifierCalled)
         assertTrue(reply.executedTools.contains("add_todo"))
