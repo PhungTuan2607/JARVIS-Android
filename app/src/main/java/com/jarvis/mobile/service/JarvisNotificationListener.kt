@@ -112,6 +112,12 @@ class JarvisNotificationListener : NotificationListenerService() {
             return
         }
 
+        // 3b. Skip Android promo / recommendation categories
+        if (notif.category == Notification.CATEGORY_PROMO || notif.category == Notification.CATEGORY_RECOMMENDATION) {
+            Log.i(TAG, "NOTIF_RECEIVED pkg=$pkg category=${notif.category} decision=SKIP reason=System promo category")
+            return
+        }
+
         val title = rawTitle
         var text = rawText
 

@@ -14,7 +14,9 @@ class NotificationClassifier {
             "khuyến mãi", "ưu đãi", "lãi suất", "vay vốn", "vay tiền", "tri ân",
             "quà tặng", "nhận quà", "voucher", "vouchers", "chiết khấu", "mở thẻ ngay",
             "trúng thưởng", "hoàn tiền ngay", "đăng ký ngay", "đăng nhập nhận",
-            "nhận ngay", "giảm giá", "hoàn tiền", "miễn phí"
+            "nhận ngay", "giảm giá", "hoàn tiền", "miễn phí", "flash sale", "freeship",
+            "mã giảm giá", "mã ưu đãi", "quảng cáo", "khai trương", "cơ hội cuối",
+            "săn deal", "deal hời", "đặt ngay", "mua ngay", "qc", "ad"
         )
 
         private val TRANS_IN_KEYWORDS = listOf(

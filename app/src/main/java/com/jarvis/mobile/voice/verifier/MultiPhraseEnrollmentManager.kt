@@ -60,28 +60,60 @@ class MultiPhraseEnrollmentManager(
         return meanVector
     }
 
+    data class CalibrationPreview(
+        val meanEmbedding: FloatArray,
+        val wakeSimilarity: Float,
+        val recommendedThreshold: Float,
+        val backend: String,
+        val dimension: Int
+    )
+
+    suspend fun previewCalibration(
+        phrasesPcmList: List<List<ByteArray>>,
+        testWakePcm: List<ByteArray>
+    ): CalibrationPreview? = withContext(Dispatchers.IO) {
+        val embeddings = phrasesPcmList.mapNotNull { chunks ->
+            val emb = verifier.extractEmbedding(chunks)
+            emb.takeIf { it.isNotEmpty() && it.any { v -> v != 0f } }
+        }
+        if (embeddings.isEmpty()) return@withContext null
+        val mean = computeMeanEmbedding(embeddings)
+        val testEmb = verifier.extractEmbedding(testWakePcm)
+        if (testEmb.isEmpty() || testEmb.all { it == 0f }) return@withContext null
+        val sim = verifier.calculateCosineSimilarity(testEmb, mean)
+        val recommended = EnrollmentQualityEvaluator.computeRealWorldThreshold(sim, verifier.backendName)
+        CalibrationPreview(
+            meanEmbedding = mean,
+            wakeSimilarity = sim,
+            recommendedThreshold = recommended,
+            backend = verifier.backendName,
+            dimension = mean.size
+        )
+    }
+
     suspend fun enrollOwnerMultiPhrase(
         context: Context,
         speakersDb: SpeakersDatabase,
         phrasesPcmList: List<List<ByteArray>>,
         speakerName: String = "Chủ nhân 1",
         ownerId: Int = 1,
-        qaAnswers: List<String> = emptyList()
+        qaAnswers: List<String> = emptyList(),
+        thresholdOverride: Float? = null,
+        noiseFloorRms: Double = 50.0
     ): Boolean = withContext(Dispatchers.IO) {
         if (phrasesPcmList.isEmpty() || ownerId !in 1..2) return@withContext false
 
         val phraseEmbeddings = mutableListOf<FloatArray>()
         for ((idx, phrasePcm) in phrasesPcmList.withIndex()) {
-            val totalBytes = phrasePcm.sumOf { it.size }
-            val speechCheck = AudioUtils.hasSpeechEnergy(
-                chunks = phrasePcm,
-                minRmsThreshold = 250.0,
-                minSpeechFrames = 3,
-                minSpeechDurationMs = 160L
-            )
-
-            if (totalBytes < 38400 || !speechCheck.hasSpeech || speechCheck.maxRms < 300.0) {
-                Log.w("EnrollmentManager", "Rejected enrollment phrase $idx: audio quality poor (bytes=$totalBytes, maxRms=${speechCheck.maxRms}, speechFrames=${speechCheck.speechFrameCount}, voicedRatio=${speechCheck.voicedRatio})")
+            val quality = EnrollmentQualityEvaluator.evaluatePhraseAudio(phrasePcm, noiseFloorRms)
+            if (!quality.accepted) {
+                Log.w(
+                    "EnrollmentManager",
+                    "Rejected enrollment phrase $idx: issue=${quality.issue} bytes=${quality.totalBytes} " +
+                        "avgDbfs=${String.format("%.1f", quality.avgDbfs)} peakDbfs=${String.format("%.1f", quality.peakDbfs)} " +
+                        "snrDb=${String.format("%.1f", quality.snrDb)} speechMs=${quality.speechDurationMs} " +
+                        "voicedRatio=${String.format("%.2f", quality.voicedRatio)} clipping=${quality.isClipping}"
+                )
                 return@withContext false
             }
 
@@ -95,13 +127,16 @@ class MultiPhraseEnrollmentManager(
 
         if (phraseEmbeddings.size < phrasesPcmList.size) return@withContext false
 
-        // Pairwise similarity check among phrase embeddings
+        // Pairwise similarity check among phrase embeddings.
+        // CAM++ cross-lingual embeddings (Vietnamese Q&A vs short English "hey jarvis")
+        // naturally drop into the 0.35..0.55 range, so keep the floor realistic.
+        val minPairwise = if (verifier.backendName == "CAMPP") 0.30f else 0.50f
         if (phraseEmbeddings.size > 1) {
             for (i in 0 until phraseEmbeddings.size) {
                 for (j in i + 1 until phraseEmbeddings.size) {
                     val sim = verifier.calculateCosineSimilarity(phraseEmbeddings[i], phraseEmbeddings[j])
-                    if (sim < 0.50f) {
-                        Log.w("EnrollmentManager", "Rejected enrollment: pairwise similarity between sample $i and $j too low ($sim < 0.50)")
+                    if (sim < minPairwise) {
+                        Log.w("EnrollmentManager", "Rejected enrollment: pairwise similarity between sample $i and $j too low ($sim < $minPairwise)")
                         return@withContext false
                     }
                 }
@@ -115,7 +150,11 @@ class MultiPhraseEnrollmentManager(
             verifier.calculateCosineSimilarity(emb, meanEmbedding)
         }
         val minSampleScore = sampleScores.minOrNull() ?: 1.0f
-        val baselineThreshold = (minSampleScore - 0.10f).coerceIn(0.75f, 0.90f)
+        val baselineThreshold = thresholdOverride ?: if (verifier.backendName == "CAMPP") {
+            (minSampleScore - 0.12f).coerceIn(0.32f, 0.72f)
+        } else {
+            (minSampleScore - 0.10f).coerceIn(0.60f, 0.90f)
+        }
 
         Log.i(
             "EnrollmentManager",

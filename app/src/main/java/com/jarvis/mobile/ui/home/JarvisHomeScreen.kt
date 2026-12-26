@@ -157,7 +157,8 @@ fun JarvisHomeScreen(
     isOwnerSessionActive: Boolean,
     enrollmentState: HomeViewModel.EnrollmentUiState,
     isOwnerVoiceEnrolled: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    wizardState: EnrollmentWizardUiState = EnrollmentWizardUiState()
 ) {
     val orbState = ui.state.toOrbState()
     val tint by animateColorAsState(stateColor(orbState), tween(400), label = "stateTint")
@@ -524,7 +525,15 @@ fun JarvisHomeScreen(
                         onCancelOwnerEnrollment = actions::onCancelOwnerEnrollment,
                         enrollmentState = enrollmentState,
                         isOwnerVoiceEnrolled = isOwnerVoiceEnrolled,
-                        ownerList = ui.ownerList
+                        ownerList = ui.ownerList,
+                        wizardState = wizardState,
+                        onOpenEnrollmentWizard = actions::onOpenEnrollmentWizard,
+                        onMeasureEnrollmentNoise = actions::onMeasureEnrollmentNoise,
+                        onProceedToEnrollmentSamples = actions::onProceedToEnrollmentSamples,
+                        onRecordEnrollmentSample = actions::onRecordEnrollmentSample,
+                        onNextEnrollmentSampleOrCalibrate = actions::onNextEnrollmentSampleOrCalibrate,
+                        onRunEnrollmentCalibrationTest = actions::onRunEnrollmentCalibrationTest,
+                        onConfirmSaveEnrollment = actions::onConfirmSaveEnrollment
                     )
                     HomePanel.Keyboard -> KeyboardPanel(ui, actions)
                     HomePanel.NewChat -> NewChatPanel(ui.currentSession, ui.messages.size) { actions.onNewSession(); closeAll() }

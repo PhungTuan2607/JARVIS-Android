@@ -1,7 +1,10 @@
 package com.jarvis.mobile.overlay
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -13,59 +16,78 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.TextView
 import com.jarvis.mobile.R
 import com.jarvis.mobile.voice.service.JarvisState
 
 /**
- * Manages SYSTEM_ALERT_WINDOW overlays:
- * 1. Wake Popup Overlay: floating banner showing live user/Jarvis subtitles & state indicator.
- * 2. Corner Dot Overlay: 12dp dot on top-right corner indicating session state
- *    (Green = Owner, White = Public, Red = Verifying).
+ * Manages SYSTEM_ALERT_WINDOW overlays using a Dynamic Island design
+ * synchronized with the 4 canonical VoiceOrbPreview.kt colors:
+ * - Blue   (#3FA9FF): Standby / Handoff / Cloud API
+ * - Purple (#9B5AFF): Listening
+ * - Orange (#FF8A3D): Thinking / WaitingApproval
+ * - Teal   (#00E0B0): Speaking / Local LLM
  */
 class WakeOverlayManager(private val context: Context) {
 
     companion object {
         private const val TAG = "WakeOverlayManager"
-        private const val AUTO_HIDE_DELAY_MS = 3000L
+        private const val AUTO_HIDE_DELAY_MS = 2800L
+        private const val SWITCH_NOTICE_MS = 2400L
 
-        // Colors for Corner Dot
-        const val COLOR_GREEN = 0xFF22C55E.toInt() // Owner active
+        // Exact palette from VoiceOrbPreview.kt / HomeColors.kt
+        const val COLOR_BLUE = 0xFF3FA9FF.toInt()
+        const val COLOR_PURPLE = 0xFF9B5AFF.toInt()
+        const val COLOR_TEAL = 0xFF00E0B0.toInt()
+        const val COLOR_ORANGE = 0xFFFF8A3D.toInt()
+        const val COLOR_MUTED = 0xFF3A5470.toInt()
+        const val COLOR_ERROR = 0xFFFF5A5F.toInt()
+        const val COLOR_OFFLINE = 0xFF6B7280.toInt()
+
+        // Corner Dot colors
+        const val COLOR_GREEN = 0xFF36C99A.toInt() // Owner active
         const val COLOR_WHITE = 0xFFFFFFFF.toInt() // Public
-        const val COLOR_RED = 0xFFEF4444.toInt()   // Verifying
+        const val COLOR_RED = 0xFFFF5A5F.toInt()   // Verifying
+
+        private const val SURFACE_DARK = 0xF0071220.toInt()
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val handler = Handler(Looper.getMainLooper())
 
-    // Popup View & Views
-    private var popupView: View? = null
+    // Dynamic Island views
+    private var popupWrapper: View? = null
+    private var popupRoot: View? = null
+    private var viewOrbDot: View? = null
     private var tvStatusIndicator: TextView? = null
+    private var tvLlmBadge: TextView? = null
+    private var tvRoleBadge: TextView? = null
+    private var waveformView: JarvisWaveformView? = null
+    private var tvLlmSwitchNotice: TextView? = null
+    private var dividerSubtitle: View? = null
     private var tvUserSubtitle: TextView? = null
     private var tvJarvisSubtitle: TextView? = null
     private var btnClosePopup: View? = null
+
+    private var orbPulseAnimator: ObjectAnimator? = null
     private var isPopupShowing = false
+    private var isLocalLlm = false
+    private var lastShownLocalLlm: Boolean? = null
 
     // Corner Dot View
     private var cornerDotView: View? = null
     private var isDotShowing = false
     private var currentDotColor = COLOR_WHITE
 
-    // Auto-hide Runnable for Popup
-    private val autoHideRunnable = Runnable {
-        hidePopup()
+    private val autoHideRunnable = Runnable { hidePopup() }
+    private val hideSwitchNoticeRunnable = Runnable {
+        tvLlmSwitchNotice?.visibility = View.GONE
     }
 
-    /**
-     * Checks if SYSTEM_ALERT_WINDOW permission is granted.
-     */
-    fun hasOverlayPermission(): Boolean {
-        return Settings.canDrawOverlays(context)
-    }
+    fun hasOverlayPermission(): Boolean = Settings.canDrawOverlays(context)
 
-    /**
-     * Requests SYSTEM_ALERT_WINDOW permission if not granted.
-     */
     fun checkAndRequestPermission() {
         if (!hasOverlayPermission()) {
             try {
@@ -83,20 +105,39 @@ class WakeOverlayManager(private val context: Context) {
         }
     }
 
-    /**
-     * Updates overlay state based on JarvisState and session verification parameters.
-     */
+    fun updateAudioLevel(level: Float) {
+        if (!isPopupShowing) return
+        handler.post {
+            waveformView?.setAudioLevel(level)
+        }
+    }
+
+    fun updateLlmMode(localActive: Boolean) {
+        val changed = lastShownLocalLlm != null && lastShownLocalLlm != localActive
+        isLocalLlm = localActive
+        lastShownLocalLlm = localActive
+        if (!hasOverlayPermission()) return
+        handler.post {
+            applyLlmBadge()
+            if (changed && isPopupShowing) {
+                showLlmSwitchNotice(localActive)
+            }
+        }
+    }
+
     fun updateState(
         state: JarvisState,
         isVerifying: Boolean,
-        isOwnerActive: Boolean
+        isOwnerActive: Boolean,
+        localLlmActive: Boolean = isLocalLlm
     ) {
-        if (!hasOverlayPermission()) {
-            return
+        if (!hasOverlayPermission()) return
+
+        if (lastShownLocalLlm != localLlmActive) {
+            updateLlmMode(localLlmActive)
         }
 
         handler.post {
-            // 1. Calculate Corner Dot Color
             val newDotColor = when {
                 isVerifying -> COLOR_RED
                 isOwnerActive -> COLOR_GREEN
@@ -104,60 +145,78 @@ class WakeOverlayManager(private val context: Context) {
             }
             updateCornerDotColor(newDotColor)
 
-            // 2. Handle Popup State
+            val accent = colorForState(state)
             when (state) {
                 is JarvisState.Listening -> {
                     handler.removeCallbacks(autoHideRunnable)
                     showPopup()
-                    setStatusIndicator("🎤 Đang nghe...")
+                    applyIslandTheme(accent, "LISTENING", isOwnerActive, pulseOrb = true)
+                    waveformView?.visibility = View.VISIBLE
+                    waveformView?.setBarColor(accent)
+                    waveformView?.setMode(active = true, synthetic = false)
                     val userText = state.partialText
-                    setUserSubtitle(if (userText.isNotBlank()) "Bạn: $userText" else "Bạn: ...")
+                    setSubtitleViews(
+                        user = if (userText.isNotBlank()) "Bạn: $userText" else "Bạn: ...",
+                        jarvis = ""
+                    )
                 }
 
                 is JarvisState.Thinking -> {
                     handler.removeCallbacks(autoHideRunnable)
                     showPopup()
-                    setStatusIndicator("💭 Đang suy nghĩ...")
-                    val promptText = state.prompt
-                    if (promptText.isNotBlank()) {
-                        setJarvisSubtitle("JARVIS: $promptText")
-                    }
+                    applyIslandTheme(accent, "THINKING", isOwnerActive, pulseOrb = true)
+                    waveformView?.setMode(active = false)
+                    waveformView?.visibility = View.GONE
+                    setSubtitleViews(user = "", jarvis = state.prompt)
                 }
 
                 is JarvisState.Speaking -> {
                     handler.removeCallbacks(autoHideRunnable)
                     showPopup()
-                    setStatusIndicator("🔊 Đang trả lời...")
-                    if (state.text.isNotBlank()) {
-                        setJarvisSubtitle("JARVIS: ${state.text}")
-                    }
+                    applyIslandTheme(accent, "SPEAKING", isOwnerActive, pulseOrb = true)
+                    waveformView?.visibility = View.VISIBLE
+                    waveformView?.setBarColor(accent)
+                    waveformView?.setMode(active = true, synthetic = true)
+                    setSubtitleViews(user = "", jarvis = state.text)
                 }
 
                 is JarvisState.Handoff -> {
                     handler.removeCallbacks(autoHideRunnable)
                     showPopup()
-                    setStatusIndicator("⚡ J.A.R.V.I.S")
-                    setUserSubtitle("Bạn: ...")
-                    setJarvisSubtitle("")
+                    applyIslandTheme(accent, "J.A.R.V.I.S", isOwnerActive, pulseOrb = true)
+                    waveformView?.setMode(active = false)
+                    waveformView?.visibility = View.GONE
+                    setSubtitleViews(user = "Bạn: ...", jarvis = "")
                 }
 
                 is JarvisState.WaitingApproval -> {
                     handler.removeCallbacks(autoHideRunnable)
                     showPopup()
-                    setStatusIndicator("⚠️ Chờ xác nhận")
-                    setJarvisSubtitle(state.message.ifBlank { state.pendingActionName })
+                    applyIslandTheme(accent, "APPROVAL", isOwnerActive, pulseOrb = true)
+                    waveformView?.setMode(active = false)
+                    waveformView?.visibility = View.GONE
+                    setSubtitleViews(user = "", jarvis = state.message.ifBlank { state.pendingActionName })
                 }
 
                 is JarvisState.Error -> {
                     showPopup()
-                    setStatusIndicator("⚠️ Lỗi")
-                    setJarvisSubtitle(state.message)
+                    applyIslandTheme(accent, "ERROR", isOwnerActive, pulseOrb = false)
+                    waveformView?.setMode(active = false)
+                    waveformView?.visibility = View.GONE
+                    setSubtitleViews(user = "", jarvis = state.message)
                     scheduleAutoHide()
                 }
 
                 is JarvisState.Standby, is JarvisState.Muted -> {
+                    waveformView?.setMode(active = false)
+                    waveformView?.visibility = View.GONE
                     if (isPopupShowing) {
-                        setStatusIndicator("✓ Hoàn thành")
+                        applyIslandTheme(
+                            if (state is JarvisState.Muted) COLOR_MUTED else COLOR_BLUE,
+                            if (state is JarvisState.Muted) "MUTED" else "STANDBY",
+                            isOwnerActive,
+                            pulseOrb = false
+                        )
                         scheduleAutoHide()
                     } else {
                         updateCornerDotVisibility()
@@ -165,6 +224,8 @@ class WakeOverlayManager(private val context: Context) {
                 }
 
                 else -> {
+                    waveformView?.setMode(active = false)
+                    waveformView?.visibility = View.GONE
                     if (isPopupShowing) {
                         scheduleAutoHide()
                     } else {
@@ -175,17 +236,129 @@ class WakeOverlayManager(private val context: Context) {
         }
     }
 
-    private fun setStatusIndicator(status: String) {
-        tvStatusIndicator?.text = status
+    private fun colorForState(state: JarvisState): Int = when (state) {
+        is JarvisState.Standby, is JarvisState.Handoff -> COLOR_BLUE
+        is JarvisState.Listening -> COLOR_PURPLE
+        is JarvisState.Thinking, is JarvisState.WaitingApproval -> COLOR_ORANGE
+        is JarvisState.Speaking, is JarvisState.LocalOnly -> COLOR_TEAL
+        is JarvisState.Muted -> COLOR_MUTED
+        is JarvisState.Error -> COLOR_ERROR
+        is JarvisState.Offline -> COLOR_OFFLINE
+    }
+
+    private fun applyIslandTheme(accent: Int, label: String, isOwnerActive: Boolean, pulseOrb: Boolean) {
+        val density = context.resources.displayMetrics.density
+        popupRoot?.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 26f * density
+            setColor(SURFACE_DARK)
+            setStroke((1.5f * density).toInt().coerceAtLeast(1), withAlpha(accent, 210))
+        }
+
+        viewOrbDot?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(accent)
+        }
+        startOrbPulse(pulseOrb)
+
+        tvStatusIndicator?.apply {
+            text = label
+            setTextColor(accent)
+        }
+
+        applyLlmBadge()
+
+        tvRoleBadge?.apply {
+            text = if (isOwnerActive) "OWNER" else "PUBLIC"
+            val roleColor = if (isOwnerActive) COLOR_GREEN else 0xFF94A3B8.toInt()
+            setTextColor(roleColor)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 99f * density
+                setColor(withAlpha(roleColor, 40))
+                setStroke((1f * density).toInt().coerceAtLeast(1), withAlpha(roleColor, 120))
+            }
+        }
+    }
+
+    private fun applyLlmBadge() {
+        val density = context.resources.displayMetrics.density
+        val color = if (isLocalLlm) COLOR_TEAL else COLOR_BLUE
+        tvLlmBadge?.apply {
+            text = if (isLocalLlm) "LOCAL" else "CLOUD"
+            setTextColor(color)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 99f * density
+                setColor(withAlpha(color, 42))
+                setStroke((1f * density).toInt().coerceAtLeast(1), withAlpha(color, 130))
+            }
+        }
+    }
+
+    private fun showLlmSwitchNotice(localActive: Boolean) {
+        val density = context.resources.displayMetrics.density
+        val color = if (localActive) COLOR_TEAL else COLOR_BLUE
+        tvLlmSwitchNotice?.apply {
+            text = if (localActive) {
+                "Đã chuyển sang LOCAL LLM (xử lý ngoại tuyến)"
+            } else {
+                "Đã chuyển sang CLOUD API (Gemini)"
+            }
+            setTextColor(color)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 10f * density
+                setColor(withAlpha(color, 30))
+                setStroke((1f * density).toInt().coerceAtLeast(1), withAlpha(color, 90))
+            }
+            visibility = View.VISIBLE
+        }
+        handler.removeCallbacks(hideSwitchNoticeRunnable)
+        handler.postDelayed(hideSwitchNoticeRunnable, SWITCH_NOTICE_MS)
+    }
+
+    private fun setSubtitleViews(user: String, jarvis: String) {
+        val hasUser = user.isNotBlank()
+        val hasJarvis = jarvis.isNotBlank()
+        dividerSubtitle?.visibility = if (hasUser || hasJarvis) View.VISIBLE else View.GONE
+        tvUserSubtitle?.apply {
+            text = user
+            visibility = if (hasUser) View.VISIBLE else View.GONE
+        }
+        tvJarvisSubtitle?.apply {
+            text = jarvis
+            visibility = if (hasJarvis) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun startOrbPulse(enable: Boolean) {
+        if (enable) {
+            val dot = viewOrbDot ?: return
+            if (orbPulseAnimator?.isRunning == true) return
+            orbPulseAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.35f).apply {
+                duration = 650L
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                start()
+            }
+        } else {
+            orbPulseAnimator?.cancel()
+            orbPulseAnimator = null
+            viewOrbDot?.alpha = 1f
+        }
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int {
+        return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
     }
 
     fun setUserSubtitle(text: String) {
         if (!hasOverlayPermission()) return
         handler.post {
             tvUserSubtitle?.text = text
-            if (text.isNotBlank() && !isPopupShowing) {
-                showPopup()
-            }
+            tvUserSubtitle?.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
+            if (text.isNotBlank() && !isPopupShowing) showPopup()
         }
     }
 
@@ -193,9 +366,8 @@ class WakeOverlayManager(private val context: Context) {
         if (!hasOverlayPermission()) return
         handler.post {
             tvJarvisSubtitle?.text = text
-            if (text.isNotBlank() && !isPopupShowing) {
-                showPopup()
-            }
+            tvJarvisSubtitle?.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
+            if (text.isNotBlank() && !isPopupShowing) showPopup()
         }
     }
 
@@ -204,17 +376,15 @@ class WakeOverlayManager(private val context: Context) {
         handler.postDelayed(autoHideRunnable, AUTO_HIDE_DELAY_MS)
     }
 
-    /**
-     * Shows the Wake Popup Overlay and hides the Corner Dot.
-     */
     fun showPopup() {
         if (!hasOverlayPermission()) return
         handler.post {
-            if (popupView == null) {
+            if (popupWrapper == null) {
                 createPopupView()
             }
 
-            if (!isPopupShowing && popupView != null) {
+            val view = popupWrapper
+            if (!isPopupShowing && view != null) {
                 try {
                     val density = context.resources.displayMetrics.density
                     val params = WindowManager.LayoutParams(
@@ -225,41 +395,80 @@ class WakeOverlayManager(private val context: Context) {
                         PixelFormat.TRANSLUCENT
                     ).apply {
                         gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                        y = (40 * density).toInt()
+                        y = (32 * density).toInt()
                     }
 
-                    windowManager.addView(popupView, params)
+                    popupRoot?.apply {
+                        alpha = 0f
+                        scaleX = 0.88f
+                        scaleY = 0.88f
+                        translationY = -20f * density
+                    }
+
+                    windowManager.addView(view, params)
                     isPopupShowing = true
-                    Log.i(TAG, "Wake popup overlay shown")
+
+                    popupRoot?.animate()
+                        ?.alpha(1f)
+                        ?.scaleX(1f)
+                        ?.scaleY(1f)
+                        ?.translationY(0f)
+                        ?.setDuration(220L)
+                        ?.setInterpolator(OvershootInterpolator(1.05f))
+                        ?.start()
+
+                    Log.i(TAG, "Dynamic Island overlay shown")
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to show popup overlay: ${e.message}")
                 }
             }
 
-            // Hide Corner Dot when popup is visible
             hideCornerDot()
         }
     }
 
-    /**
-     * Hides the Wake Popup Overlay and restores the Corner Dot.
-     */
     fun hidePopup() {
         handler.post {
             handler.removeCallbacks(autoHideRunnable)
-            if (isPopupShowing && popupView != null) {
-                try {
-                    windowManager.removeView(popupView)
-                    Log.i(TAG, "Wake popup overlay hidden")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to hide popup overlay: ${e.message}")
-                } finally {
-                    isPopupShowing = false
+            handler.removeCallbacks(hideSwitchNoticeRunnable)
+            startOrbPulse(false)
+            waveformView?.setMode(active = false)
+            val view = popupWrapper
+            if (isPopupShowing && view != null) {
+                val root = popupRoot
+                if (root != null) {
+                    val density = context.resources.displayMetrics.density
+                    root.animate()
+                        .alpha(0f)
+                        .scaleX(0.9f)
+                        .scaleY(0.9f)
+                        .translationY(-18f * density)
+                        .setDuration(170L)
+                        .setInterpolator(AccelerateInterpolator())
+                        .withEndAction {
+                            removePopupViewNow(view)
+                        }
+                        .start()
+                } else {
+                    removePopupViewNow(view)
                 }
+            } else {
+                popupWrapper = null
+                updateCornerDotVisibility()
             }
-            popupView = null
+        }
+    }
 
-            // Show Corner Dot when popup is hidden
+    private fun removePopupViewNow(view: View) {
+        try {
+            windowManager.removeView(view)
+            Log.i(TAG, "Dynamic Island overlay hidden")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to hide popup overlay: ${e.message}")
+        } finally {
+            isPopupShowing = false
+            popupWrapper = null
+            popupRoot = null
             updateCornerDotVisibility()
         }
     }
@@ -267,23 +476,27 @@ class WakeOverlayManager(private val context: Context) {
     private fun createPopupView() {
         try {
             val inflater = LayoutInflater.from(context)
-            popupView = inflater.inflate(R.layout.overlay_wake_popup, null)
-            tvStatusIndicator = popupView?.findViewById(R.id.tvStatusIndicator)
-            tvUserSubtitle = popupView?.findViewById(R.id.tvUserSubtitle)
-            tvJarvisSubtitle = popupView?.findViewById(R.id.tvJarvisSubtitle)
-            btnClosePopup = popupView?.findViewById(R.id.btnClosePopup)
+            val root = inflater.inflate(R.layout.overlay_wake_popup, null)
+            popupWrapper = root
+            popupRoot = root.findViewById(R.id.popupRoot)
+            viewOrbDot = root.findViewById(R.id.viewOrbDot)
+            tvStatusIndicator = root.findViewById(R.id.tvStatusIndicator)
+            tvLlmBadge = root.findViewById(R.id.tvLlmBadge)
+            tvRoleBadge = root.findViewById(R.id.tvRoleBadge)
+            waveformView = root.findViewById(R.id.waveformView)
+            tvLlmSwitchNotice = root.findViewById(R.id.tvLlmSwitchNotice)
+            dividerSubtitle = root.findViewById(R.id.dividerSubtitle)
+            tvUserSubtitle = root.findViewById(R.id.tvUserSubtitle)
+            tvJarvisSubtitle = root.findViewById(R.id.tvJarvisSubtitle)
+            btnClosePopup = root.findViewById(R.id.btnClosePopup)
 
-            btnClosePopup?.setOnClickListener {
-                hidePopup()
-            }
+            btnClosePopup?.setOnClickListener { hidePopup() }
+            applyLlmBadge()
         } catch (e: Exception) {
             Log.e(TAG, "Error inflating overlay_wake_popup layout: ${e.message}")
         }
     }
 
-    /**
-     * Corner Dot Overlay Implementation
-     */
     private fun updateCornerDotColor(color: Int) {
         currentDotColor = color
         cornerDotView?.let { dot ->
@@ -299,11 +512,7 @@ class WakeOverlayManager(private val context: Context) {
     private fun updateCornerDotVisibility() {
         if (!hasOverlayPermission()) return
         handler.post {
-            if (!isPopupShowing) {
-                showCornerDot()
-            } else {
-                hideCornerDot()
-            }
+            if (!isPopupShowing) showCornerDot() else hideCornerDot()
         }
     }
 
@@ -313,15 +522,12 @@ class WakeOverlayManager(private val context: Context) {
         if (cornerDotView == null) {
             val density = context.resources.displayMetrics.density
             val sizePx = (12 * density).toInt()
-
             cornerDotView = View(context).apply {
-                val bg = GradientDrawable().apply {
+                background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(currentDotColor)
                 }
-                background = bg
             }
-
             val marginPx = (16 * density).toInt()
             val params = WindowManager.LayoutParams(
                 sizePx,
@@ -334,17 +540,14 @@ class WakeOverlayManager(private val context: Context) {
                 x = marginPx
                 y = marginPx
             }
-
             try {
                 windowManager.addView(cornerDotView, params)
                 isDotShowing = true
-                Log.d(TAG, "Corner dot overlay shown with color $currentDotColor")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to show corner dot: ${e.message}")
             }
         } else {
-            val bg = cornerDotView?.background as? GradientDrawable
-            bg?.setColor(currentDotColor)
+            (cornerDotView?.background as? GradientDrawable)?.setColor(currentDotColor)
         }
     }
 
@@ -363,6 +566,8 @@ class WakeOverlayManager(private val context: Context) {
 
     fun destroy() {
         handler.removeCallbacks(autoHideRunnable)
+        handler.removeCallbacks(hideSwitchNoticeRunnable)
+        startOrbPulse(false)
         hidePopup()
         hideCornerDot()
     }

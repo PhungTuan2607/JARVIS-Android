@@ -10,6 +10,7 @@ import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.domain.notification.NotificationCategory
+import com.jarvis.mobile.domain.notification.NotificationSpeechFormatter
 import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.voice.service.JarvisService
@@ -337,45 +338,25 @@ class ProactiveEventEngine(
                     return@launch
                 }
 
-                val appName = when {
-                    packageName.contains("zalo", ignoreCase = true) -> "Zalo"
-                    packageName.contains("telegram", ignoreCase = true) -> "Telegram"
-                    packageName.contains("orca", ignoreCase = true) || packageName.contains("messenger", ignoreCase = true) -> "Messenger"
-                    packageName.contains("whatsapp", ignoreCase = true) -> "WhatsApp"
-                    packageName.contains("vcb", ignoreCase = true) || packageName.contains("vietcombank", ignoreCase = true) -> "Vietcombank"
-                    packageName.contains("mb", ignoreCase = true) -> "MB Bank"
-                    packageName.contains("techcombank", ignoreCase = true) -> "Techcombank"
-                    else -> packageName
-                }
-
                 val addr = VoicePersona.resolveCapitalizedAddress(null, null)
-                val speakText = when (category) {
-                    NotificationCategory.TRANSACTION_IN, NotificationCategory.TRANSACTION_OUT -> {
-                        val detail = if (text.isNotBlank()) text else title
-                        "$addr, $appName thông báo: $detail"
-                    }
-                    NotificationCategory.REAL_MESSAGE -> {
-                        val sender = if (title.isNotBlank()) title else appName
-                        if (title.isNotBlank() && text.isNotBlank()) {
-                            "$addr, có tin nhắn mới từ $title trên $appName: $text"
-                        } else if (text.isNotBlank()) {
-                            "$addr, có tin nhắn mới từ $appName: $text"
-                        } else {
-                            "$addr, có tin nhắn mới từ $sender."
-                        }
-                    }
-                    else -> {
-                        val content = if (title.isNotBlank() && text.isNotBlank()) "$title: $text" else title.ifBlank { text }
-                        if (content.isNotBlank()) {
-                            "$addr, thông báo từ $appName: $content"
-                        } else {
-                            "$addr, ngài có thông báo mới từ $appName."
-                        }
-                    }
+                val isOwnerAuthenticated = JarvisService.activeInstance?.isOwnerSessionAuthenticated() == true
+                val speakText = NotificationSpeechFormatter.formatSpeech(
+                    category = category,
+                    packageName = packageName,
+                    title = title,
+                    text = text,
+                    isOwner = isOwnerAuthenticated,
+                    address = addr
+                )
+                if (speakText == null) {
+                    Log.i(TAG, "Notification Category $category from $packageName suppressed by formatter")
+                    logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: suppressed")
+                    return@launch
                 }
 
-                Log.i(TAG, "Notification Category $category -> speaking: '$speakText'")
-                logAudit("NOTIFICATION:$packageName", "ALLOWED", "triggered: $speakText")
+                val modeLabel = if (isOwnerAuthenticated) "OWNER" else "GUEST"
+                Log.i(TAG, "Notification Category $category mode=$modeLabel -> speaking: '$speakText'")
+                logAudit("NOTIFICATION:$packageName", "ALLOWED", "mode=$modeLabel triggered: $speakText")
                 JarvisService.speakProactiveMessage(context, speakText)
             } catch (e: Exception) {
                 Log.e(TAG, "Error processing notification category $category from $packageName: ${e.message}", e)

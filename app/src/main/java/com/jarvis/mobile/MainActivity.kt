@@ -130,6 +130,7 @@ class MainActivity : FragmentActivity() {
                 val uiState by vm.ui.collectAsState()
                 val isOwner by vm.isOwner.collectAsState()
                 val enrollmentState by vm.enrollmentState.collectAsState()
+                val wizardState by vm.wizardState.collectAsState()
                 val isOwnerVoiceEnrolled by vm.isOwnerVoiceEnrolled.collectAsState()
                 var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
                 var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
@@ -185,6 +186,7 @@ class MainActivity : FragmentActivity() {
                     actions = vm,
                     isOwnerSessionActive = isOwner,
                     enrollmentState = enrollmentState,
+                    wizardState = wizardState,
                     isOwnerVoiceEnrolled = isOwnerVoiceEnrolled
                 )
 

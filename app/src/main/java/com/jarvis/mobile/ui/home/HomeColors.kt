@@ -29,17 +29,17 @@ internal object JC {
     val RedDim = Color(0xFFC25656)
 }
 
-/** Màu theo trạng thái (thiết kế J0). Dùng cho vòng hạt, lõi cầu, nhãn trạng thái, hạt của JARVIS. */
+/** Màu theo trạng thái — đồng bộ 4 màu chuẩn từ VoiceOrbPreview.kt (Blue, Purple, Teal, Orange). */
 fun stateColor(s: OrbState): Color = when (s) {
-    OrbState.Standby -> Color(0xFF3FA9FF)
-    OrbState.Listening -> Color(0xFF2B6CFF)
-    OrbState.Thinking -> Color(0xFFFFC23D)
-    OrbState.Speaking -> Color(0xFF3FE6B4)
+    OrbState.Standby -> Color(0xFF3FA9FF)         // Blue (JarvisBlue)
+    OrbState.Listening -> Color(0xFF9B5AFF)       // Purple
+    OrbState.Thinking -> Color(0xFFFF8A3D)        // Orange
+    OrbState.Speaking -> Color(0xFF00E0B0)        // Teal
     OrbState.Muted -> Color(0xFF3A5470)
     OrbState.Error -> Color(0xFFFF5A5F)
     OrbState.Offline -> Color(0xFF6B7280)
-    OrbState.LocalOnly -> Color(0xFF4ADE80)
-    OrbState.WaitingApproval -> Color(0xFFFFB547)
+    OrbState.LocalOnly -> Color(0xFF00E0B0)       // Teal
+    OrbState.WaitingApproval -> Color(0xFFFF8A3D) // Orange
 }
 
 fun JarvisState.toOrbState(): OrbState = when (this) {

@@ -13,6 +13,7 @@ enum class VerificationReason {
     RMS_LOW,
     VOICED_RATIO_LOW,
     SNR_LOW,
+    REPLAY_SUSPECT,
     NO_TEMPLATES,
     NO_COMPATIBLE_TEMPLATE,
     EMBEDDING_EMPTY,

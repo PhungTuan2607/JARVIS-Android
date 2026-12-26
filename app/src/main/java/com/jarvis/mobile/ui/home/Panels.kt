@@ -312,8 +312,6 @@ internal fun WakePanel(s: WakeSettings, onChange: (WakeSettings) -> Unit) {
         }
         SectionLabel("KÍCH HOẠT KHÁC")
         PanelCard {
-            SwitchRow("Vỗ tay 2 lần", null, s.clap) { onChange(s.copy(clap = it)) }
-            RowDivider()
             SwitchRow("Nút tai nghe Bluetooth", null, s.headsetButton) { onChange(s.copy(headsetButton = it)) }
         }
     }
@@ -336,7 +334,15 @@ internal fun VoicePanel(
     onCancelOwnerEnrollment: () -> Unit = {},
     enrollmentState: HomeViewModel.EnrollmentUiState = HomeViewModel.EnrollmentUiState.Idle,
     isOwnerVoiceEnrolled: Boolean = false,
-    ownerList: List<OwnerUiModel> = emptyList()
+    ownerList: List<OwnerUiModel> = emptyList(),
+    wizardState: EnrollmentWizardUiState = EnrollmentWizardUiState(),
+    onOpenEnrollmentWizard: (ownerId: Int, ownerName: String) -> Unit = { _, _ -> },
+    onMeasureEnrollmentNoise: () -> Unit = {},
+    onProceedToEnrollmentSamples: () -> Unit = {},
+    onRecordEnrollmentSample: (Int) -> Unit = {},
+    onNextEnrollmentSampleOrCalibrate: () -> Unit = {},
+    onRunEnrollmentCalibrationTest: () -> Unit = {},
+    onConfirmSaveEnrollment: (onResult: (String) -> Unit) -> Unit = {}
 ) {
     var vocabTerm by remember { mutableStateOf("") }
     var vocabForms by remember { mutableStateOf("") }
@@ -467,6 +473,69 @@ internal fun VoicePanel(
             }
         }
 
+        SectionLabel("XÁC THỰC KHUÔN MẶT & THIẾT BỊ TIN CẬY")
+        val faceCtx = androidx.compose.ui.platform.LocalContext.current
+        val faceEnrolled = remember(showEnrollmentDialog) {
+            com.jarvis.mobile.security.FaceEmbeddingStore.isEnrolled(faceCtx)
+        }
+        val trustedBtName = remember {
+            com.jarvis.mobile.security.TrustedBluetoothHelper.getConnectedTrustedDeviceName(faceCtx)
+        }
+        PanelCard {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Trusted Bluetooth (Buds3 Pro)", color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (trustedBtName != null) "Đang kết nối: $trustedBtName (Tự mở Owner)" else "Chưa kết nối tai nghe tin cậy",
+                            color = if (trustedBtName != null) JC.Green else JC.TextDim,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                RowDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Quét mặt eKYC (Popup tự động)", color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (faceEnrolled) "Đã đăng ký khuôn mặt Owner" else "Chưa đăng ký khuôn mặt",
+                            color = if (faceEnrolled) JC.Green else JC.TextDim,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = {
+                            faceCtx.startActivity(
+                                com.jarvis.mobile.security.FaceVerifyActivity.createEnrollIntent(faceCtx)
+                            )
+                        }) {
+                            Text(if (faceEnrolled) "Quét lại" else "Đăng ký", color = JC.Blue, fontSize = 12.sp)
+                        }
+                        if (faceEnrolled) {
+                            TextButton(onClick = {
+                                faceCtx.startActivity(
+                                    com.jarvis.mobile.security.FaceVerifyActivity.createVerifyIntent(
+                                        faceCtx,
+                                        System.currentTimeMillis()
+                                    )
+                                )
+                            }) {
+                                Text("Thử", color = JC.Green, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         SectionLabel("DANH SÁCH MẪU GIỌNG CHỦ NHÂN (MỤC B3 - MAX 2 OWNER)")
         PanelCard {
             Column(Modifier.padding(16.dp)) {
@@ -489,8 +558,8 @@ internal fun VoicePanel(
                             )
                             Text(
                                 if (owner.isEnrolled) {
-                                    val threshStr = owner.threshold?.let { String.format(Locale.US, "%.2f", it) } ?: "0.85"
-                                    "Trạng thái: Đã đăng ký (Threshold: $threshStr)"
+                                    val threshStr = owner.threshold?.let { String.format(Locale.US, "%.2f", it) } ?: "0.55"
+                                    "CAM++ · Đã đăng ký (Ngưỡng thực tế: $threshStr)"
                                 } else {
                                     "Trạng thái: Chưa đăng ký"
                                 },
@@ -504,10 +573,11 @@ internal fun VoicePanel(
                                 onClick = {
                                     selectedTargetOwnerId = owner.id
                                     selectedTargetOwnerName = owner.name
+                                    onOpenEnrollmentWizard(owner.id, owner.name)
                                     showEnrollmentDialog = true
                                 }
                             ) {
-                                Text(if (owner.isEnrolled) "Calibrate lại" else "Ghi mẫu", color = JC.Blue, fontSize = 12.sp)
+                                Text(if (owner.isEnrolled) "Ghi lại" else "Ghi mẫu", color = JC.Blue, fontSize = 12.sp)
                             }
                             if (owner.isEnrolled) {
                                 TextButton(
@@ -533,6 +603,7 @@ internal fun VoicePanel(
                         val nextId = if (!displayOwners.any { it.id == 1 && it.isEnrolled }) 1 else 2
                         selectedTargetOwnerId = nextId
                         selectedTargetOwnerName = "Chủ nhân $nextId"
+                        onOpenEnrollmentWizard(nextId, selectedTargetOwnerName)
                         showEnrollmentDialog = true
                     }
                 )
@@ -545,64 +616,19 @@ internal fun VoicePanel(
     }
 
     if (showEnrollmentDialog) {
-        val phraseIndex = (enrollmentState as? HomeViewModel.EnrollmentUiState.Recording)?.phraseIndex ?: 1
-        val phraseResource = when (phraseIndex) {
-            2 -> R.string.owner_enrollment_phrase_2
-            3 -> R.string.owner_enrollment_phrase_3
-            else -> R.string.owner_enrollment_phrase_1
-        }
-        val isRunning = enrollmentState is HomeViewModel.EnrollmentUiState.Recording ||
-            enrollmentState is HomeViewModel.EnrollmentUiState.Processing
-        val resultMessage = when (enrollmentState) {
-            is HomeViewModel.EnrollmentUiState.Success -> enrollmentState.message
-            is HomeViewModel.EnrollmentUiState.Error -> enrollmentState.message
-            else -> null
-        }
-
-        AlertDialog(
-            onDismissRequest = ::closeEnrollmentDialog,
-            title = { Text(stringResource(R.string.owner_enrollment_title) + " - " + selectedTargetOwnerName) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    when (val state = enrollmentState) {
-                        HomeViewModel.EnrollmentUiState.Idle -> {
-                            Text(stringResource(R.string.owner_enrollment_progress, 1, 3))
-                            Text(stringResource(phraseResource))
-                            Text(stringResource(R.string.owner_enrollment_start_hint), color = JC.TextDim, fontSize = 12.sp)
-                        }
-                        is HomeViewModel.EnrollmentUiState.Recording -> {
-                            Text(stringResource(R.string.owner_enrollment_progress, state.phraseIndex, state.total))
-                            Text(stringResource(phraseResource))
-                            Text(stringResource(R.string.owner_enrollment_recording_hint), color = JC.TextDim, fontSize = 12.sp)
-                        }
-                        HomeViewModel.EnrollmentUiState.Processing -> {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                                Text(stringResource(R.string.owner_enrollment_processing))
-                            }
-                        }
-                        is HomeViewModel.EnrollmentUiState.Success,
-                        is HomeViewModel.EnrollmentUiState.Error -> Text(resultMessage.orEmpty())
-                    }
+        VoiceEnrollmentWizardDialog(
+            state = wizardState,
+            onDismiss = ::closeEnrollmentDialog,
+            onMeasureNoise = onMeasureEnrollmentNoise,
+            onProceedToSamples = onProceedToEnrollmentSamples,
+            onRecordSample = onRecordEnrollmentSample,
+            onNextSampleOrCalibrate = onNextEnrollmentSampleOrCalibrate,
+            onRunCalibrationTest = onRunEnrollmentCalibrationTest,
+            onConfirmSave = {
+                onConfirmSaveEnrollment { res ->
+                    ownerStatusMsg = res
                 }
-            },
-            confirmButton = {
-                when {
-                    enrollmentState is HomeViewModel.EnrollmentUiState.Idle -> TextButton(
-                        onClick = {
-                            onEnrollOwnerVoiceById(selectedTargetOwnerId, selectedTargetOwnerName) { res ->
-                                ownerStatusMsg = res
-                            }
-                        }
-                    ) { Text(stringResource(R.string.owner_enrollment_start)) }
-                    resultMessage != null -> TextButton(onClick = ::closeEnrollmentDialog) {
-                        Text(stringResource(R.string.owner_enrollment_close))
-                    }
-                }
-            },
-            dismissButton = if (isRunning || enrollmentState is HomeViewModel.EnrollmentUiState.Idle) {
-                { TextButton(onClick = ::closeEnrollmentDialog) { Text(stringResource(R.string.owner_enrollment_cancel)) } }
-            } else null
+            }
         )
     }
 }

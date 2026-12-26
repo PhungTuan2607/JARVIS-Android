@@ -6,6 +6,7 @@ import com.jarvis.mobile.data.local.SpeakersDatabase
 import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.security.SpeakerCipher
 import com.jarvis.mobile.voice.audio.AudioUtils
+import com.jarvis.mobile.voice.speaker.embedding.CamppOnnxEmbedding
 import com.jarvis.mobile.voice.speaker.embedding.EcapaOnnxEmbedding
 import com.jarvis.mobile.voice.speaker.embedding.MfccEmbedding
 import com.jarvis.mobile.voice.speaker.embedding.SpeakerEmbedding
@@ -37,7 +38,8 @@ class ONNXSpeakerVerifier(
     companion object {
         private const val TAG = "ONNXSpeakerVerifier"
         const val DEFAULT_OWNER_THRESHOLD = 0.85f
-        const val MIN_ADAPTIVE_THRESHOLD = 0.70f
+        const val DEFAULT_CAMPP_THRESHOLD = 0.55f
+        const val MIN_ADAPTIVE_THRESHOLD = 0.28f
         const val MAX_ADAPTIVE_THRESHOLD = 0.95f
         const val HIGH_NOISE_FLOOR_RMS = 400.0
         const val LOW_NOISE_FLOOR_RMS = 120.0
@@ -47,15 +49,17 @@ class ONNXSpeakerVerifier(
         private fun createEmbeddingEngine(context: Context?): SpeakerEmbedding {
             if (context != null) {
                 try {
-                    val hasEcapa = runCatching {
-                        context.assets.list("")?.contains("ecapa.onnx") == true
-                    }.getOrDefault(false)
-                    if (hasEcapa) {
+                    val assets = runCatching { context.assets.list("")?.toSet().orEmpty() }.getOrDefault(emptySet())
+                    if ("campp.onnx" in assets) {
+                        Log.i(TAG, "Initializing CAM++ ONNX Speaker Embedding backend")
+                        return CamppOnnxEmbedding(context)
+                    }
+                    if ("ecapa.onnx" in assets) {
                         Log.i(TAG, "Initializing ECAPA ONNX Speaker Embedding backend")
                         return EcapaOnnxEmbedding(context)
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "ECAPA ONNX initialization failed, falling back to MFCC: ${e.message}")
+                    Log.w(TAG, "ONNX speaker embedding initialization failed, falling back to MFCC: ${e.message}")
                 }
             }
             Log.i(TAG, "Using MFCC Speaker Embedding fallback backend")
@@ -64,7 +68,17 @@ class ONNXSpeakerVerifier(
     }
 
     private val embeddingEngine: SpeakerEmbedding = createEmbeddingEngine(context)
-    val backendName: String = if (embeddingEngine is EcapaOnnxEmbedding) "ECAPA" else "MFCC"
+    val backendName: String = when (embeddingEngine) {
+        is CamppOnnxEmbedding -> "CAMPP"
+        is EcapaOnnxEmbedding -> "ECAPA"
+        else -> "MFCC"
+    }
+    private val effectiveDefaultThreshold: Float =
+        if (embeddingEngine is CamppOnnxEmbedding && ownerThresholdScore == DEFAULT_OWNER_THRESHOLD) {
+            DEFAULT_CAMPP_THRESHOLD
+        } else {
+            ownerThresholdScore
+        }
 
     override suspend fun extractEmbedding(pcmChunks: List<ByteArray>): FloatArray = withContext(Dispatchers.Default) {
         try {
@@ -104,7 +118,7 @@ class ONNXSpeakerVerifier(
         val totalBytes = pcmChunks.sumOf { it.size }
         val lenMs = (totalBytes * 1000L) / 32000L
         val noiseFloorRms = noiseFloorProvider?.invoke() ?: 0.0
-        val defaultAdaptiveThreshold = computeAdaptiveThreshold(noiseFloorRms, ownerThresholdScore)
+        val defaultAdaptiveThreshold = computeAdaptiveThreshold(noiseFloorRms, effectiveDefaultThreshold)
 
         // 1. Audio too short check (< 1s)
         if (totalBytes < MIN_PCM_BYTES_FOR_VERIFY) {
@@ -127,14 +141,14 @@ class ONNXSpeakerVerifier(
 
         // 1b. Strict Speech & Wind Gate Check (Voiced/SNR/Speech energy/Wind)
         val safeNoiseFloor = noiseFloorRms.coerceAtLeast(30.0)
-        val minSpeechFrames = 3
-        // A fast "Jarvis" can contain only ~6 voiced 20 ms frames (120 ms). The old 160 ms
-        // duration and 25% whole-window ratio rejected real owner wake words before ECAPA.
-        val minSpeechDurationMs = 100L
+        val minSpeechFrames = 2
+        // Synced with JarvisService far-field speech gate so quiet/distant calls in quiet rooms
+        // reach CAM++ verification instead of being rejected before embedding extraction.
+        val minSpeechDurationMs = 40L
         val speechCheck = AudioUtils.hasSpeechEnergy(
             chunks = pcmChunks,
             noiseFloorRms = safeNoiseFloor,
-            minRmsThreshold = 180.0,
+            minRmsThreshold = 100.0,
             minSpeechFrames = minSpeechFrames,
             minSpeechDurationMs = minSpeechDurationMs
         )
@@ -144,15 +158,15 @@ class ONNXSpeakerVerifier(
         val gateReason = when {
             hasWindNoise -> VerificationReason.WIND
             !speechCheck.hasSpeech -> VerificationReason.RMS_LOW
-            speechCheck.voicedRatio < 0.06 -> VerificationReason.VOICED_RATIO_LOW
-            snrDb < 2.0 -> VerificationReason.SNR_LOW
+            speechCheck.voicedRatio < 0.03 -> VerificationReason.VOICED_RATIO_LOW
+            snrDb < 3.0 -> VerificationReason.SNR_LOW
             else -> null
         }
         val rejectReason = when (gateReason) {
             VerificationReason.WIND -> "reason=wind"
             VerificationReason.RMS_LOW -> "reason=speech (maxRms=${speechCheck.maxRms}, speechFrames=${speechCheck.speechFrameCount} < $minSpeechFrames or speechMs=${speechCheck.speechDurationMs} < $minSpeechDurationMs)"
-            VerificationReason.VOICED_RATIO_LOW -> "reason=voiced (voicedRatio=${speechCheck.voicedRatio} < 0.06)"
-            VerificationReason.SNR_LOW -> "reason=snr (snr=${snrDb}dB < 2.0)"
+            VerificationReason.VOICED_RATIO_LOW -> "reason=voiced (voicedRatio=${speechCheck.voicedRatio} < 0.03)"
+            VerificationReason.SNR_LOW -> "reason=snr (snr=${snrDb}dB < 3.0)"
             else -> null
         }
 
@@ -172,6 +186,35 @@ class ONNXSpeakerVerifier(
                 noiseFloorRms = safeNoiseFloor,
                 decision = VerificationDecision.PUBLIC_ONLY,
                 reason = gateReason,
+                audioBytes = totalBytes,
+                audioDurationMs = lenMs,
+                maxRms = speechCheck.maxRms,
+                voicedRatio = speechCheck.voicedRatio,
+                snrDb = snrDb,
+                speechFrameCount = speechCheck.speechFrameCount,
+                activeFrameCount = speechCheck.activeFrameCount,
+                backend = backendName
+            )
+        }
+
+        // 1c. Stage 3 Anti-Spoof / Speaker Replay check
+        val replayCheck = ReplaySpoofDetector.analyze(pcmChunks)
+        if (replayCheck.isLikelyReplay) {
+            Log.w(
+                TAG,
+                "ReplaySpoof Gate REJECT reason=${replayCheck.reason} lowRatio=${String.format(Locale.US, "%.3f", replayCheck.lowBandRatio)} " +
+                    "highMidRatio=${String.format(Locale.US, "%.3f", replayCheck.highMidRatio)} dynRange=${String.format(Locale.US, "%.1f", replayCheck.dynamicRangeDb)}dB. " +
+                    "Decision=PUBLIC_ONLY (no embedding computed)."
+            )
+            return@withContext VerificationResult(
+                ownerId = null,
+                name = null,
+                score = 0f,
+                matchedTemplateId = null,
+                appliedThreshold = defaultAdaptiveThreshold,
+                noiseFloorRms = safeNoiseFloor,
+                decision = VerificationDecision.PUBLIC_ONLY,
+                reason = VerificationReason.REPLAY_SUSPECT,
                 audioBytes = totalBytes,
                 audioDurationMs = lenMs,
                 maxRms = speechCheck.maxRms,
@@ -285,7 +328,7 @@ class ONNXSpeakerVerifier(
                 }
             }
 
-            val baseThreshold = bestTemplate?.thresholdOverride ?: ownerThresholdScore
+            val baseThreshold = bestTemplate?.thresholdOverride ?: effectiveDefaultThreshold
             val effectiveThreshold = computeAdaptiveThreshold(noiseFloorRms, baseThreshold)
             val isMatch = bestScore >= effectiveThreshold && bestTemplate != null
             val resultReason = when {

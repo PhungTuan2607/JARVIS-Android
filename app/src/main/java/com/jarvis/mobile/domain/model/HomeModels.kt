@@ -168,6 +168,13 @@ interface HomeActions {
     fun onAddVocabulary(term: String, spokenForms: String, onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(onResult: (String) -> Unit) {}
     fun onEnrollOwnerVoice(ownerId: Int, ownerName: String, onResult: (String) -> Unit) {}
+    fun onOpenEnrollmentWizard(ownerId: Int, ownerName: String) {}
+    fun onMeasureEnrollmentNoise() {}
+    fun onProceedToEnrollmentSamples() {}
+    fun onRecordEnrollmentSample(sampleIndex: Int) {}
+    fun onNextEnrollmentSampleOrCalibrate() {}
+    fun onRunEnrollmentCalibrationTest() {}
+    fun onConfirmSaveEnrollment(onResult: (String) -> Unit) {}
     fun onDeleteOwnerVoice(ownerId: Int, onResult: (String) -> Unit) {}
     fun onCancelOwnerEnrollment() {}
     fun onNewSession()

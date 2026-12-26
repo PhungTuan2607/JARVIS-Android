@@ -139,8 +139,9 @@ class AudioPipeline(
 
         try {
             val bufferSize = minBufferSize * 2
+            var activeSourceName = "VOICE_RECOGNITION"
             var record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -148,10 +149,11 @@ class AudioPipeline(
             )
 
             if (record.state != AudioRecord.STATE_INITIALIZED) {
-                Log.w(TAG, "VOICE_COMMUNICATION AudioRecord state not initialized, falling back to VOICE_RECOGNITION")
+                Log.w(TAG, "VOICE_RECOGNITION AudioRecord state not initialized, falling back to MIC")
                 record.release()
+                activeSourceName = "MIC"
                 record = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
                     sampleRate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -167,11 +169,9 @@ class AudioPipeline(
                 return
             }
 
-            val audioSessionId = audioRecord?.audioSessionId ?: 0
-            if (audioSessionId != 0) {
-                attachAudioEffects(audioSessionId)
-            }
-
+            // Do NOT attach hardware NS/AEC/AGC to the wake-word stream:
+            // openWakeWord expects clean linear 16 kHz PCM, and Samsung's VOICE_COMMUNICATION
+            // effects warp mel features and suppress wake-word consonants.
             audioRecord?.startRecording()
             isRunning = true
 
@@ -179,8 +179,17 @@ class AudioPipeline(
             val readBuffer = ByteArray(bytesPerChunk)
 
             recordingJob = scope.launch {
+                var loggedFirstRead = false
                 while (isRunning) {
                     val readBytes = audioRecord?.read(readBuffer, 0, readBuffer.size) ?: 0
+                    if (!loggedFirstRead) {
+                        loggedFirstRead = true
+                        Log.i(TAG, "AudioPipeline first readBytes=$readBytes")
+                    }
+                    if (readBytes < 0) {
+                        Log.w(TAG, "AudioPipeline read error code=$readBytes")
+                        continue
+                    }
                     if (readBytes > 0) {
                         val rawChunkData = readBuffer.copyOf(readBytes)
                         val chunkData = highPassFilter.process(rawChunkData)
@@ -207,7 +216,7 @@ class AudioPipeline(
                 }
             }
 
-            Log.i(TAG, "AudioPipeline started successfully at $sampleRate Hz with AudioEffects (NS, AEC, AGC)")
+            Log.i(TAG, "AudioPipeline started successfully at $sampleRate Hz (source=$activeSourceName, effects=off)")
         } catch (e: Exception) {
             Log.e(TAG, "Error starting AudioPipeline: ${e.message}", e)
             release()

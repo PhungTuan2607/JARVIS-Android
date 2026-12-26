@@ -184,6 +184,11 @@ class HomeViewModel @JvmOverloads constructor(
     val isOwner: StateFlow<Boolean> = _isOwner.asStateFlow()
     private val _enrollmentState = MutableStateFlow<EnrollmentUiState>(EnrollmentUiState.Idle)
     val enrollmentState: StateFlow<EnrollmentUiState> = _enrollmentState.asStateFlow()
+    private val _wizardState = MutableStateFlow(com.jarvis.mobile.ui.home.EnrollmentWizardUiState())
+    val wizardState: StateFlow<com.jarvis.mobile.ui.home.EnrollmentWizardUiState> = _wizardState.asStateFlow()
+    private val wizardSamplePcms = mutableMapOf<Int, List<ByteArray>>()
+    private var wizardTestWakePcm: List<ByteArray>? = null
+    private var wizardVerifier: ONNXSpeakerVerifier? = null
     private val _isOwnerVoiceEnrolled = MutableStateFlow(false)
     val isOwnerVoiceEnrolled: StateFlow<Boolean> = _isOwnerVoiceEnrolled.asStateFlow()
     private val _ownerList = MutableStateFlow<List<OwnerUiModel>>(emptyList())
@@ -1220,13 +1225,17 @@ class HomeViewModel @JvmOverloads constructor(
                 val list = mutableListOf<OwnerUiModel>()
                 val t1 = templates.find { it.id == 1 }
                 val isT1Valid = t1 != null && t1.metadataTrusted &&
-                    ((t1.backend == "ECAPA" && t1.dimension == 192) || (t1.backend == "MFCC" && t1.dimension == 26))
+                    ((t1.backend == "CAMPP" && t1.dimension == 192) ||
+                        (t1.backend == "ECAPA" && t1.dimension == 192) ||
+                        (t1.backend == "MFCC" && t1.dimension == 26))
                 val t1DefaultName = VoicePersona.resolveOwnerTitle(1, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
                 list.add(OwnerUiModel(id = 1, name = t1?.name?.ifBlank { null } ?: t1DefaultName, isEnrolled = isT1Valid, threshold = t1?.thresholdOverride))
 
                 val t2 = templates.find { it.id == 2 }
                 val isT2Valid = t2 != null && t2.metadataTrusted &&
-                    ((t2.backend == "ECAPA" && t2.dimension == 192) || (t2.backend == "MFCC" && t2.dimension == 26))
+                    ((t2.backend == "CAMPP" && t2.dimension == 192) ||
+                        (t2.backend == "ECAPA" && t2.dimension == 192) ||
+                        (t2.backend == "MFCC" && t2.dimension == 26))
                 val t2DefaultName = VoicePersona.resolveOwnerTitle(2, null).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
                 if (t2 != null || list.any { it.isEnrolled }) {
                     list.add(OwnerUiModel(id = 2, name = t2?.name?.ifBlank { null } ?: t2DefaultName, isEnrolled = isT2Valid, threshold = t2?.thresholdOverride))
@@ -1341,6 +1350,253 @@ class HomeViewModel @JvmOverloads constructor(
         ownerEnrollmentJob?.cancel()
         ownerEnrollmentJob = null
         _enrollmentState.value = EnrollmentUiState.Idle
+        resetEnrollmentWizard(ownerId = _wizardState.value.ownerId, ownerName = _wizardState.value.ownerName)
+    }
+
+    override fun onOpenEnrollmentWizard(ownerId: Int, ownerName: String) {
+        resetEnrollmentWizard(ownerId, ownerName)
+        onMeasureEnrollmentNoise()
+    }
+
+    private fun resetEnrollmentWizard(ownerId: Int, ownerName: String) {
+        wizardSamplePcms.clear()
+        wizardTestWakePcm = null
+        _wizardState.value = com.jarvis.mobile.ui.home.EnrollmentWizardUiState(
+            step = com.jarvis.mobile.ui.home.EnrollmentWizardStep.NOISE_CHECK,
+            ownerId = ownerId,
+            ownerName = ownerName.ifBlank { "Chủ nhân $ownerId" }
+        )
+    }
+
+    override fun onMeasureEnrollmentNoise() {
+        if (ownerEnrollmentJob?.isActive == true) return
+        ownerEnrollmentJob = viewModelScope.launch(Dispatchers.Main) {
+            val service = boundService ?: run {
+                _wizardState.value = _wizardState.value.copy(errorMessage = "Service chưa kết nối")
+                return@launch
+            }
+            _wizardState.value = _wizardState.value.copy(isBusy = true, errorMessage = null)
+            try {
+                val floorRms = service.measureAmbientNoiseFloor(durationMs = 1500L) { db ->
+                    _wizardState.value = _wizardState.value.copy(liveDbfs = db)
+                }
+                val floorDb = com.jarvis.mobile.voice.verifier.EnrollmentQualityEvaluator.computeDbfs(floorRms)
+                val env = com.jarvis.mobile.voice.verifier.EnrollmentQualityEvaluator.evaluateNoiseEnvironment(floorRms)
+                _wizardState.value = _wizardState.value.copy(
+                    isBusy = false,
+                    noiseFloorRms = floorRms,
+                    noiseFloorDbfs = floorDb,
+                    noiseEnv = env,
+                    hasCheckedNoise = true
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _wizardState.value = _wizardState.value.copy(
+                    isBusy = false,
+                    errorMessage = e.message ?: "Không thể đo độ ồn nền"
+                )
+            }
+        }
+    }
+
+    override fun onProceedToEnrollmentSamples() {
+        _wizardState.value = _wizardState.value.copy(
+            step = com.jarvis.mobile.ui.home.EnrollmentWizardStep.RECORDING_SAMPLES,
+            currentSampleIndex = 0,
+            errorMessage = null
+        )
+    }
+
+    override fun onRecordEnrollmentSample(sampleIndex: Int) {
+        if (ownerEnrollmentJob?.isActive == true) return
+        val currentEnrolled = _ownerList.value.filter { it.isEnrolled }
+        if (currentEnrolled.isNotEmpty() && !isOwnerSessionAuthenticated()) {
+            _wizardState.value = _wizardState.value.copy(
+                errorMessage = "Cần xác minh giọng chủ nhân hiện tại (hoặc xóa mẫu cũ) trước khi ghi lại."
+            )
+            return
+        }
+        ownerEnrollmentJob = viewModelScope.launch(Dispatchers.Main) {
+            val service = boundService ?: run {
+                _wizardState.value = _wizardState.value.copy(errorMessage = "Service chưa kết nối")
+                return@launch
+            }
+            _wizardState.value = _wizardState.value.copy(
+                isBusy = true,
+                currentSampleIndex = sampleIndex,
+                liveDbfs = -96.0,
+                errorMessage = null
+            )
+            try {
+                val chunks = service.captureEnrollmentPhrase(durationMs = 2600L) { db ->
+                    _wizardState.value = _wizardState.value.copy(liveDbfs = db)
+                }
+                val quality = com.jarvis.mobile.voice.verifier.EnrollmentQualityEvaluator.evaluatePhraseAudio(
+                    chunks = chunks,
+                    noiseFloorRms = _wizardState.value.noiseFloorRms
+                )
+                if (quality.accepted) {
+                    wizardSamplePcms[sampleIndex] = chunks
+                } else {
+                    wizardSamplePcms.remove(sampleIndex)
+                }
+                val sampleResult = com.jarvis.mobile.ui.home.EnrollmentSampleResult(
+                    index = sampleIndex,
+                    accepted = quality.accepted,
+                    avgDbfs = quality.avgDbfs,
+                    peakDbfs = quality.peakDbfs,
+                    snrDb = quality.snrDb,
+                    durationMs = quality.durationMs,
+                    isClipping = quality.isClipping,
+                    issue = quality.issue
+                )
+                _wizardState.value = _wizardState.value.copy(
+                    isBusy = false,
+                    sampleResults = _wizardState.value.sampleResults + (sampleIndex to sampleResult)
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _wizardState.value = _wizardState.value.copy(
+                    isBusy = false,
+                    errorMessage = e.message ?: "Không thể thu mẫu giọng"
+                )
+            }
+        }
+    }
+
+    override fun onNextEnrollmentSampleOrCalibrate() {
+        val nextIdx = _wizardState.value.currentSampleIndex + 1
+        if (nextIdx >= com.jarvis.mobile.ui.home.DEFAULT_ENROLLMENT_PROMPTS.size) {
+            _wizardState.value = _wizardState.value.copy(
+                step = com.jarvis.mobile.ui.home.EnrollmentWizardStep.CALIBRATION_TEST,
+                calibrationScore = null,
+                recommendedThreshold = null,
+                errorMessage = null
+            )
+        } else {
+            _wizardState.value = _wizardState.value.copy(
+                currentSampleIndex = nextIdx,
+                liveDbfs = -96.0,
+                errorMessage = null
+            )
+        }
+    }
+
+    override fun onRunEnrollmentCalibrationTest() {
+        if (ownerEnrollmentJob?.isActive == true) return
+        ownerEnrollmentJob = viewModelScope.launch(Dispatchers.Main) {
+            val service = boundService ?: run {
+                _wizardState.value = _wizardState.value.copy(errorMessage = "Service chưa kết nối")
+                return@launch
+            }
+            val orderedPcms = (0 until com.jarvis.mobile.ui.home.DEFAULT_ENROLLMENT_PROMPTS.size)
+                .mapNotNull { wizardSamplePcms[it] }
+            if (orderedPcms.size < com.jarvis.mobile.ui.home.DEFAULT_ENROLLMENT_PROMPTS.size) {
+                _wizardState.value = _wizardState.value.copy(errorMessage = "Chưa thu đủ 5 mẫu hợp lệ.")
+                return@launch
+            }
+            _wizardState.value = _wizardState.value.copy(isBusy = true, liveDbfs = -96.0, errorMessage = null)
+            try {
+                val testChunks = service.captureEnrollmentPhrase(durationMs = 2200L) { db ->
+                    _wizardState.value = _wizardState.value.copy(liveDbfs = db)
+                }
+                val quality = com.jarvis.mobile.voice.verifier.EnrollmentQualityEvaluator.evaluatePhraseAudio(
+                    chunks = testChunks,
+                    noiseFloorRms = _wizardState.value.noiseFloorRms
+                )
+                if (!quality.accepted) {
+                    _wizardState.value = _wizardState.value.copy(
+                        isBusy = false,
+                        errorMessage = "Câu test chưa rõ (${quality.issue}). Vui lòng thử lại."
+                    )
+                    return@launch
+                }
+                val context = getApplication<Application>().applicationContext
+                val speakersDb = SpeakersDatabase.getInstance(context)
+                val verifier = wizardVerifier ?: ONNXSpeakerVerifier(
+                    context = context,
+                    speakersDb = speakersDb,
+                    cipher = SpeakerCipher()
+                ).also { wizardVerifier = it }
+                val manager = MultiPhraseEnrollmentManager(verifier)
+                val preview = manager.previewCalibration(orderedPcms, testChunks)
+                if (preview == null) {
+                    _wizardState.value = _wizardState.value.copy(
+                        isBusy = false,
+                        errorMessage = "Không thể trích xuất vector CAM++. Vui lòng thử lại."
+                    )
+                    return@launch
+                }
+                wizardTestWakePcm = testChunks
+                _wizardState.value = _wizardState.value.copy(
+                    isBusy = false,
+                    calibrationScore = preview.wakeSimilarity,
+                    recommendedThreshold = preview.recommendedThreshold
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _wizardState.value = _wizardState.value.copy(
+                    isBusy = false,
+                    errorMessage = e.message ?: "Lỗi khi đo hiệu chỉnh"
+                )
+            }
+        }
+    }
+
+    override fun onConfirmSaveEnrollment(onResult: (String) -> Unit) {
+        if (ownerEnrollmentJob?.isActive == true) return
+        ownerEnrollmentJob = viewModelScope.launch(Dispatchers.Main) {
+            val orderedPcms = (0 until com.jarvis.mobile.ui.home.DEFAULT_ENROLLMENT_PROMPTS.size)
+                .mapNotNull { wizardSamplePcms[it] }
+            val threshold = _wizardState.value.recommendedThreshold
+            if (orderedPcms.size < com.jarvis.mobile.ui.home.DEFAULT_ENROLLMENT_PROMPTS.size || threshold == null) {
+                _wizardState.value = _wizardState.value.copy(errorMessage = "Thiếu dữ liệu hiệu chỉnh.")
+                return@launch
+            }
+            _wizardState.value = _wizardState.value.copy(isBusy = true, errorMessage = null)
+            try {
+                val context = getApplication<Application>().applicationContext
+                val speakersDb = SpeakersDatabase.getInstance(context)
+                val verifier = wizardVerifier ?: ONNXSpeakerVerifier(
+                    context = context,
+                    speakersDb = speakersDb,
+                    cipher = SpeakerCipher()
+                ).also { wizardVerifier = it }
+                val manager = MultiPhraseEnrollmentManager(verifier)
+                val saved = manager.enrollOwnerMultiPhrase(
+                    context = context,
+                    speakersDb = speakersDb,
+                    phrasesPcmList = orderedPcms,
+                    speakerName = _wizardState.value.ownerName,
+                    ownerId = _wizardState.value.ownerId,
+                    thresholdOverride = threshold,
+                    noiseFloorRms = _wizardState.value.noiseFloorRms
+                )
+                if (saved) {
+                    val msg = "Đã lưu 5 mẫu giọng cho ${_wizardState.value.ownerName} (ngưỡng ${String.format(java.util.Locale.US, "%.2f", threshold)})"
+                    _wizardState.value = _wizardState.value.copy(
+                        isBusy = false,
+                        step = com.jarvis.mobile.ui.home.EnrollmentWizardStep.COMPLETED,
+                        successMessage = msg
+                    )
+                    loadOwnerList()
+                    onResult(msg)
+                } else {
+                    val msg = "Không thể lưu mẫu giọng (độ tương đồng giữa các mẫu chưa ổn định). Vui lòng ghi lại."
+                    _wizardState.value = _wizardState.value.copy(isBusy = false, errorMessage = msg)
+                    onResult(msg)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message ?: "Lỗi lưu mẫu giọng"
+                _wizardState.value = _wizardState.value.copy(isBusy = false, errorMessage = msg)
+                onResult(msg)
+            }
+        }
     }
 
     override fun onNewSession() {

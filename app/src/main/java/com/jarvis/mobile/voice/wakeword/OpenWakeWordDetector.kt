@@ -7,6 +7,7 @@ import android.content.Context
 import android.util.Log
 import com.jarvis.mobile.voice.audio.AudioUtils
 import com.jarvis.mobile.voice.audio.AudioPipeline
+import com.jarvis.mobile.voice.vad.SileroVadDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,6 +74,7 @@ class OpenWakeWordDetector(
     private val kwSession: OrtSession
     private var jarvisSession: OrtSession? = null
     private var assistantSession: OrtSession? = null
+    private val sileroVad = SileroVadDetector(context)
 
     private val history = FloatArray(CHUNK + MEL_CONTEXT)
     private val pending = FloatArray(CHUNK)
@@ -83,7 +85,18 @@ class OpenWakeWordDetector(
 
     private val triggerStreakByModel = IntArray(3) // 0=hey_jarvis, 1=jarvis, 2=assistant
     private var consecutiveWindSuspectFrames = 0
+    private var consecutiveLowEnergyFrames = 0
     private var lastWinningModel = "hey_jarvis"
+    private var lastIsMediaPlaying = false
+    private var lastBeatMs = 0L
+    private var beatChunks = 0
+    private var beatLowSkip = 0
+    private var beatWindSkip = 0
+    private var beatGateSkip = 0
+    private var beatMaxRms = 0.0
+    private var beatMaxHey = 0f
+    private var beatMaxJarvis = 0f
+    private var beatMaxVad = 0f
 
     @Volatile private var isRunning = false
     private var job: Job? = null
@@ -112,24 +125,60 @@ class OpenWakeWordDetector(
     }
 
     override fun startListening(audioPipeline: AudioPipeline, listener: WakeWordDetector.Listener) {
+        Log.i(TAG, "OWW_START entered alreadyRunning=$isRunning")
         if (isRunning) return
         isRunning = true
         resetBuffers()
         job = scope.launch {
+            var loggedFirstChunk = false
             audioPipeline.pcmFlow.collect { chunk ->
                 if (!isRunning) return@collect
+                if (!loggedFirstChunk) {
+                    loggedFirstChunk = true
+                    Log.i(TAG, "OWW_COLLECT first chunk bytes=${chunk.data.size} floor=${audioPipeline.ambientNoiseFloorRms} rms=${audioPipeline.currentRms}")
+                }
+                val nowBeatTop = chunk.timestampMs
+                if (nowBeatTop - lastBeatMs >= 2000L) {
+                    lastBeatMs = nowBeatTop
+                    Log.i(
+                        TAG,
+                        "OWW_BEAT chunks=$beatChunks maxRms=${"%.1f".format(beatMaxRms)} " +
+                            "floor=${"%.1f".format(audioPipeline.ambientNoiseFloorRms)} " +
+                            "curRms=${"%.1f".format(audioPipeline.currentRms)} " +
+                            "lowSkip=$beatLowSkip windSkip=$beatWindSkip gateSkip=$beatGateSkip " +
+                            "maxHey=${"%.4f".format(beatMaxHey)} maxJarvis=${"%.4f".format(beatMaxJarvis)} " +
+                            "maxVad=${"%.2f".format(beatMaxVad)} " +
+                            "media=$lastIsMediaPlaying"
+                    )
+                    beatChunks = 0
+                    beatLowSkip = 0
+                    beatWindSkip = 0
+                    beatGateSkip = 0
+                    beatMaxRms = 0.0
+                    beatMaxHey = 0f
+                    beatMaxJarvis = 0f
+                    beatMaxVad = 0f
+                }
 
-                // Noise Gate: Skip wake detection when ambient noise floor is extremely high (> 1200.0 RMS)
-                if (audioPipeline.ambientNoiseFloorRms > 1200.0) {
+                // SNR-adaptive Noise Gate: do NOT permanently lock out wake detection at 1200 RMS
+                // if the user speaks loudly above the ambient noise floor. Only suppress when the
+                // floor is extreme (> 2000) or high (> 1200) without a clear speech spike (SNR < ~3.5 dB).
+                val floor = audioPipeline.ambientNoiseFloorRms
+                val current = audioPipeline.currentRms
+                if (floor > 2000.0 || (floor > 1200.0 && current < floor * 1.5)) {
                     triggerStreakByModel.fill(0)
                     consecutiveWindSuspectFrames = 0
+                    consecutiveLowEnergyFrames = 0
+                    beatGateSkip++
                     clearAcousticHistory()
-                    Log.v(TAG, "Noise Gate ACTIVE: ambientNoiseFloorRms=${audioPipeline.ambientNoiseFloorRms} > 1200.0 (currentRms=${audioPipeline.currentRms}). Suppressing wake detection.")
+                    Log.v(TAG, "Noise Gate ACTIVE: ambientNoiseFloorRms=$floor currentRms=$current. Suppressing wake detection.")
                     return@collect
                 }
 
                 val shorts = ShortArray(chunk.data.size / 2)
                 ByteBuffer.wrap(chunk.data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
+                val vadProb = sileroVad.processRawInt16Samples(shorts)
+                if (vadProb > beatMaxVad) beatMaxVad = vadProb
                 for (s in shorts) {
                     pending[pendingCount++] = s.toFloat()   // openWakeWord uses raw int16 values
                     if (pendingCount == CHUNK) {
@@ -147,43 +196,60 @@ class OpenWakeWordDetector(
                         }
                         val chunkRms = sqrt(sumSq / pending.size)
                         val chunkZcr = zcrCount.toDouble() / (pending.size - 1)
+                        beatChunks++
+                        if (chunkRms > beatMaxRms) beatMaxRms = chunkRms
 
                         // The OWW classifier can emit a high score for zero/near-silence input.
-                        // Keep a small frame-energy floor so silence never counts as wake evidence.
+                        // Keep a small frame-energy floor, but only clear acoustic history after
+                        // sustained silence (~400 ms) so short breaths or soft consonants inside
+                        // "hey jarvis" / "jarvis" do not wipe the rolling mel/embedding context.
                         val lowEnergyGateRms = maxOf(45.0, audioPipeline.ambientNoiseFloorRms * 0.8)
                         if (chunkRms < lowEnergyGateRms) {
                             triggerStreakByModel.fill(0)
                             consecutiveWindSuspectFrames = 0
-                            clearAcousticHistory()
+                            consecutiveLowEnergyFrames++
+                            beatLowSkip++
+                            if (consecutiveLowEnergyFrames >= 5) {
+                                clearAcousticHistory()
+                                consecutiveLowEnergyFrames = 0
+                            }
                             continue
                         }
+                        consecutiveLowEnergyFrames = 0
 
-                        if (chunkRms > 400.0 && (chunkZcr > 0.40 || chunkZcr < 0.008)) {
-                            triggerStreakByModel.fill(0)
-                            consecutiveWindSuspectFrames = 0
-                            clearAcousticHistory()
-                            Log.d(TAG, "WAKE rejected wind/blowing noise: rms=$chunkRms, zcr=$chunkZcr, ambientNoiseFloorRms=${audioPipeline.ambientNoiseFloorRms}, currentRms=${audioPipeline.currentRms}, thresholdRms=400.0, zcrZone=0.008..0.40")
-                            continue
-                        }
-
+                        // Sustained wind / blowing noise check.
+                        // Do NOT wipe acoustic history on a single high-ZCR frame: fricatives in
+                        // "hey jarviS" / "jarviS" (h, j, s) routinely hit rms > 400 and zcr 0.41..0.68
+                        // for 1-2 chunks (80-160 ms). Only suppress & clear after 3+ consecutive
+                        // wind-suspect chunks (~240 ms).
+                        val isExtremeWindFrame = chunkRms > 400.0 && (chunkZcr > 0.55 || chunkZcr < 0.008)
                         val pendingShorts = ShortArray(pending.size) {
                             pending[it].toInt().coerceIn(-32768, 32767).toShort()
                         }
-                        if (AudioUtils.isLikelyWindNoise(pendingShorts)) {
+                        if (isExtremeWindFrame || AudioUtils.isLikelyWindNoise(pendingShorts)) {
                             consecutiveWindSuspectFrames++
                         } else {
                             consecutiveWindSuspectFrames = 0
                         }
-                        if (consecutiveWindSuspectFrames >= 2) {
+                        if (consecutiveWindSuspectFrames >= 3) {
                             triggerStreakByModel.fill(0)
+                            consecutiveLowEnergyFrames = 0
+                            beatWindSkip++
                             clearAcousticHistory()
-                            Log.d(TAG, "WAKE rejected sustained aperiodic wind: rms=$chunkRms, zcr=$chunkZcr, consecutiveWindFrames=$consecutiveWindSuspectFrames, ambientNoiseFloorRms=${audioPipeline.ambientNoiseFloorRms}")
+                            Log.d(
+                                TAG,
+                                "WAKE rejected sustained wind/blowing noise: rms=$chunkRms, zcr=$chunkZcr, " +
+                                    "extreme=$isExtremeWindFrame, consecutiveWindFrames=$consecutiveWindSuspectFrames, " +
+                                    "ambientNoiseFloorRms=${audioPipeline.ambientNoiseFloorRms}, currentRms=${audioPipeline.currentRms}"
+                            )
                             continue
                         }
 
                         normalizeGain(pending, audioPipeline)
 
                         val result = processChunk() ?: continue
+                        if (result.scoreHey > beatMaxHey) beatMaxHey = result.scoreHey
+                        if (result.scoreJarvis > beatMaxJarvis) beatMaxJarvis = result.scoreJarvis
                         onScore?.invoke(result.maxScore)
 
                         val frameTriggered = booleanArrayOf(result.heyTriggered, result.jarvisTriggered, result.assistantTriggered)
@@ -209,22 +275,25 @@ class OpenWakeWordDetector(
                                 1 -> result.scoreJarvis
                                 else -> result.scoreHey
                             }
+                            val (effectiveHey, effectiveJarvis, effectiveAssistant) = computeEffectiveThresholds(lastIsMediaPlaying)
                             val winningThreshold = when (winningIndex) {
-                                2 -> (thresholdAssistant * (1.5f - sensitivity).coerceIn(0.6f, 1.3f)).coerceAtLeast(0.45f)
-                                1 -> (thresholdJarvis * (1.5f - sensitivity).coerceIn(0.6f, 1.3f)).coerceAtLeast(0.42f)
-                                else -> (threshold * (1.5f - sensitivity).coerceIn(0.6f, 1.3f)).coerceAtLeast(0.22f)
+                                2 -> effectiveAssistant
+                                1 -> effectiveJarvis
+                                else -> effectiveHey
                             }
                             lastTriggerMs = now
                             lastWinningModel = winningModel
                             triggerStreakByModel.fill(0)
                             consecutiveWindSuspectFrames = 0
+                            consecutiveLowEnergyFrames = 0
                             embeddings.clear()               // avoid double trigger for same utterance
                             Log.i(
                                 TAG,
                                 "WAKE source=OWW model=$winningModel score=$winningScore threshold=$winningThreshold " +
+                                    "isMediaPlaying=$lastIsMediaPlaying vad=${"%.2f".format(sileroVad.recentMaxProb())} " +
                                     "consecutiveFrames=$actualConsecutiveFrames requiredFrames=$REQUIRED_CONSECUTIVE_FRAMES lastWinningModel=$lastWinningModel " +
                                     "scoreHey=${result.scoreHey} scoreJarvis=${result.scoreJarvis} scoreAssistant=${result.scoreAssistant} " +
-                                    "sensitivity=$sensitivity ambientNoiseFloorRms=${audioPipeline.ambientNoiseFloorRms} currentRms=${audioPipeline.currentRms} at $now"
+                                    "sensitivity=$sensitivity chunkRms=$chunkRms ambientNoiseFloorRms=${audioPipeline.ambientNoiseFloorRms} currentRms=${audioPipeline.currentRms} at $now"
                             )
                             listener.onWakeWordDetected(
                                 detectedTimestampMs = now,
@@ -255,14 +324,14 @@ class OpenWakeWordDetector(
         val rms = sqrt(sumSq / buffer.size)
         val zcr = zeroCrossings.toDouble() / (buffer.size - 1)
 
-        // Only apply a small makeup gain to quiet, clearly periodic voiced speech. Never boost
-        // high-energy wind: the classifier is trained on raw int16-scale input, not amplified noise.
-        if (rms < 300.0 && rms > maxOf(150.0, noiseFloor * 1.8) && zcr in 0.015..0.42 && maxAmp > 100f && maxAmp < 12000f) {
+        // Apply gentle makeup gain to far-field, clearly periodic voiced speech (e.g. calling
+        // "Hey Jarvis" from 1.5-3 m away in a quiet room). Never boost silence or wind.
+        if (rms < 450.0 && rms > maxOf(85.0, noiseFloor * 1.8) && zcr in 0.015..0.42 && maxAmp > 100f && maxAmp < 12000f) {
             val periodic = AudioUtils.computeVoicingPeriodicity(
                 ShortArray(buffer.size) { buffer[it].toInt().coerceIn(-32768, 32767).toShort() }
             )
-            if (periodic < 0.35) return
-            val gain = (12000f / maxAmp).coerceAtMost(2.0f)
+            if (periodic < 0.32) return
+            val gain = (12000f / maxAmp).coerceAtMost(4.0f)
             for (i in buffer.indices) {
                 buffer[i] *= gain
             }
@@ -300,34 +369,39 @@ class OpenWakeWordDetector(
         val kwInput = FloatArray(EMB_WINDOW * EMB_DIM)
         embeddings.forEachIndexed { i, e -> System.arraycopy(e, 0, kwInput, i * EMB_DIM, EMB_DIM) }
 
-        val sensitivityScale = (1.5f - sensitivity).coerceIn(0.6f, 1.3f)
         val isMediaPlaying = isMediaPlayingProvider?.invoke() == true
-        val mediaOffset = if (isMediaPlaying) 0.25f else 0.0f
-        val effectiveThresholdHey = (threshold * sensitivityScale + mediaOffset).coerceAtLeast(if (isMediaPlaying) 0.45f else 0.22f)
-        val effectiveThresholdJarvis = (thresholdJarvis * sensitivityScale + mediaOffset).coerceAtLeast(if (isMediaPlaying) 0.55f else 0.30f)
-        val effectiveThresholdAssistant = (thresholdAssistant * sensitivityScale + mediaOffset).coerceAtLeast(if (isMediaPlaying) 0.65f else 0.45f)
+        lastIsMediaPlaying = isMediaPlaying
+        val (effectiveThresholdHey, effectiveThresholdJarvis, effectiveThresholdAssistant) =
+            computeEffectiveThresholds(isMediaPlaying)
 
         val scoreHey = run(kwSession, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
-        val scoreJarvis = jarvisSession?.let { session ->
-            run(session, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
-        } ?: 0f
+        // The synthetic jarvis.onnx head outputs 0.95-0.999 on real media playback (TikTok/YouTube/Chrome).
+        // Skip running it while media is actively playing so app audio cannot false-wake.
+        val scoreJarvis = if (isMediaPlaying) {
+            0f
+        } else {
+            jarvisSession?.let { session ->
+                run(session, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
+            } ?: 0f
+        }
         val scoreAssistant = assistantSession?.let { session ->
             run(session, kwInput, longArrayOf(1, EMB_WINDOW.toLong(), EMB_DIM.toLong()))[0]
         } ?: 0f
 
         if (scoreJarvis >= 0.20f) {
-            Log.i(TAG, "WAKE source=OWW model=jarvis score=$scoreJarvis threshold=$effectiveThresholdJarvis")
+            Log.i(TAG, "WAKE source=OWW model=jarvis score=$scoreJarvis threshold=$effectiveThresholdJarvis isMediaPlaying=$isMediaPlaying vad=${"%.2f".format(sileroVad.recentMaxProb())}")
         }
-        if (scoreHey >= 0.10f) {
-            Log.d(TAG, "WAKE source=OWW model=hey_jarvis score=$scoreHey threshold=$effectiveThresholdHey")
+        if (scoreHey >= 0.02f) {
+            Log.i(TAG, "WAKE source=OWW model=hey_jarvis score=$scoreHey threshold=$effectiveThresholdHey isMediaPlaying=$isMediaPlaying vad=${"%.2f".format(sileroVad.recentMaxProb())}")
         }
         if (scoreAssistant >= 0.20f) {
-            Log.i(TAG, "WAKE source=OWW model=assistant score=$scoreAssistant threshold=$effectiveThresholdAssistant")
+            Log.i(TAG, "WAKE source=OWW model=assistant score=$scoreAssistant threshold=$effectiveThresholdAssistant isMediaPlaying=$isMediaPlaying")
         }
 
-        val heyTriggered = scoreHey >= effectiveThresholdHey
-        val jarvisTriggered = scoreJarvis >= effectiveThresholdJarvis
-        val assistantTriggered = scoreAssistant >= effectiveThresholdAssistant
+        val recentVad = sileroVad.recentMaxProb()
+        val heyTriggered = scoreHey >= effectiveThresholdHey && recentVad >= 0.30f
+        val jarvisTriggered = !isMediaPlaying && scoreJarvis >= effectiveThresholdJarvis && recentVad >= 0.50f
+        val assistantTriggered = scoreAssistant >= effectiveThresholdAssistant && recentVad >= 0.50f
 
         val isTriggered = heyTriggered || jarvisTriggered || assistantTriggered
         val maxScore = maxOf(scoreHey, scoreJarvis, scoreAssistant)
@@ -365,6 +439,27 @@ class OpenWakeWordDetector(
         }
     }
 
+    private fun computeEffectiveThresholds(isMediaPlaying: Boolean): Triple<Float, Float, Float> {
+        val sensitivityScale = (1.5f - sensitivity).coerceIn(0.6f, 1.3f)
+        val effectiveHey = if (isMediaPlaying) {
+            (threshold * sensitivityScale + 0.15f).coerceAtLeast(0.35f)
+        } else {
+            (threshold * sensitivityScale).coerceAtLeast(0.22f)
+        }
+        // Live SM-S928N logs showed the synthetic jarvis.onnx model firing 0.85-0.89 on
+        // TikTok/YouTube audio while hey_jarvis.onnx stayed near 0. Require a near-1.0 bar
+        // for jarvis.onnx during active media playback so speaker audio does not false-wake.
+        val effectiveJarvis = if (isMediaPlaying) {
+            0.95f
+        } else {
+            // Match hey_jarvis sensitivity on the retrained v3 real-speech model.
+            effectiveHey
+        }
+        val mediaOffsetAssistant = if (isMediaPlaying) 0.25f else 0.0f
+        val effectiveAssistant = (thresholdAssistant * sensitivityScale + mediaOffsetAssistant).coerceAtLeast(if (isMediaPlaying) 0.65f else 0.45f)
+        return Triple(effectiveHey, effectiveJarvis, effectiveAssistant)
+    }
+
     private fun resetBuffers() {
         history.fill(0f)
         pendingCount = 0
@@ -372,6 +467,9 @@ class OpenWakeWordDetector(
         embeddings.clear()
         triggerStreakByModel.fill(0)
         consecutiveWindSuspectFrames = 0
+        consecutiveLowEnergyFrames = 0
+        lastIsMediaPlaying = false
+        sileroVad.reset()
     }
 
     private fun clearAcousticHistory() {
@@ -398,6 +496,7 @@ class OpenWakeWordDetector(
             kwSession.close()
             jarvisSession?.close()
             assistantSession?.close()
+            sileroVad.release()
         }
     }
 

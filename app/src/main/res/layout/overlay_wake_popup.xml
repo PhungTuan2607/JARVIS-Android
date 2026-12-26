@@ -1,67 +1,139 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/popupRoot"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginHorizontal="16dp"
-    android:layout_marginTop="32dp"
-    android:background="@drawable/bg_overlay_popup"
-    android:orientation="vertical"
-    android:padding="12dp">
+    android:paddingHorizontal="18dp"
+    android:paddingTop="6dp"
+    android:paddingBottom="8dp">
 
-    <!-- Header Row -->
-    <RelativeLayout
+    <LinearLayout
+        android:id="@+id/popupRoot"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp">
+        android:layout_gravity="center_horizontal"
+        android:background="@drawable/bg_overlay_popup"
+        android:elevation="12dp"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="12dp">
 
-        <TextView
-            android:id="@+id/tvStatusIndicator"
-            android:layout_width="wrap_content"
+        <!-- Header Row: Orb dot + State label + LLM pill + Role pill + Waveform + Close -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_alignParentStart="true"
-            android:layout_centerVertical="true"
-            android:text="⚡ J.A.R.V.I.S"
-            android:textColor="#38BDF8"
-            android:textSize="14sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
+            <View
+                android:id="@+id/viewOrbDot"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:layout_marginEnd="10dp" />
+
+            <TextView
+                android:id="@+id/tvStatusIndicator"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:letterSpacing="0.08"
+                android:text="STANDBY"
+                android:textColor="#3FA9FF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvLlmBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:fontFamily="monospace"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="2dp"
+                android:text="CLOUD"
+                android:textColor="#3FA9FF"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvRoleBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="2dp"
+                android:text="PUBLIC"
+                android:textColor="#CBD5E1"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <com.jarvis.mobile.overlay.JarvisWaveformView
+                android:id="@+id/waveformView"
+                android:layout_width="34dp"
+                android:layout_height="22dp"
+                android:layout_marginEnd="8dp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/btnClosePopup"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="✕"
+                android:textColor="#6F93B8"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Transient LLM Switch Banner -->
         <TextView
-            android:id="@+id/btnClosePopup"
-            android:layout_width="wrap_content"
+            android:id="@+id/tvLlmSwitchNotice"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_alignParentEnd="true"
-            android:layout_centerVertical="true"
-            android:background="?android:attr/selectableItemBackground"
-            android:padding="4dp"
-            android:text="✕"
-            android:textColor="#94A3B8"
-            android:textSize="16sp"
-            android:textStyle="bold" />
-    </RelativeLayout>
+            android:layout_marginTop="8dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="4dp"
+            android:textColor="#00E0B0"
+            android:textSize="11sp"
+            android:visibility="gone" />
 
-    <!-- User Subtitle -->
-    <TextView
-        android:id="@+id/tvUserSubtitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="4dp"
-        android:ellipsize="end"
-        android:maxLines="3"
-        android:text="Bạn: ..."
-        android:textColor="#F8FAFC"
-        android:textSize="13sp" />
+        <!-- Subtle Divider -->
+        <View
+            android:id="@+id/dividerSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="7dp"
+            android:background="#102338" />
 
-    <!-- Jarvis Subtitle -->
-    <TextView
-        android:id="@+id/tvJarvisSubtitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="4"
-        android:text="JARVIS: ..."
-        android:textColor="#38BDF8"
-        android:textSize="14sp"
-        android:textStyle="bold" />
+        <!-- User Subtitle -->
+        <TextView
+            android:id="@+id/tvUserSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="3dp"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="#8CCBFF"
+            android:textSize="12sp"
+            android:visibility="gone" />
 
-</LinearLayout>
+        <!-- Jarvis Subtitle -->
+        <TextView
+            android:id="@+id/tvJarvisSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:lineSpacingExtra="2dp"
+            android:maxLines="3"
+            android:textColor="#E8F2FF"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
+    </LinearLayout>
+</FrameLayout>
