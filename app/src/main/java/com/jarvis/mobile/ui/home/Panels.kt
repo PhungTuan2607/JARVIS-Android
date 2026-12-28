@@ -122,6 +122,23 @@ internal fun PanelCard(modifier: Modifier = Modifier, content: @Composable Colum
 internal fun RowDivider() = Box(Modifier.fillMaxWidth().height(1.dp).background(JC.Divider))
 
 @Composable
+private fun PermissionStatusRow(label: String, granted: Boolean, onTap: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onTap).padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = JC.TextMain, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text(
+            if (granted) "✓ Đã cấp" else "Mở cài đặt",
+            color = if (granted) JC.Green else JC.Amber,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
 internal fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 13.dp),
@@ -290,9 +307,11 @@ internal fun WakePanel(s: WakeSettings, onChange: (WakeSettings) -> Unit) {
         PanelCard {
             SwitchRow("Wake word", "Gọi \"Jarvis\" để bắt đầu nói", s.enabled) { onChange(s.copy(enabled = it)) }
             RowDivider()
-            SwitchRow("Chạy nền", "Nghe cả khi đang ở app khác", s.background) { onChange(s.copy(background = it)) }
+            SwitchRow("Chạy nền", "Nghe cả khi ở app khác hoặc tắt màn hình", s.background || s.alwaysOnBackground) {
+                onChange(s.copy(background = it, alwaysOnBackground = it))
+            }
             RowDivider()
-            SwitchRow("Chỉ nghe giọng chủ nhân", "Bỏ qua người khác gọi \"Jarvis\"", s.ownerOnly) { onChange(s.copy(ownerOnly = it)) }
+            SwitchRow("Xác thực chủ nhân (CAM++ / Face)", "Bật: bung popup quét mặt nếu giọng chưa khớp. Tắt: vào thẳng Public", s.ownerOnly) { onChange(s.copy(ownerOnly = it)) }
             RowDivider()
             SwitchRow("Chế độ khách (Guest Mode)", "Tắt hẳn mic ngầm; chỉ nghe khi bấm nút trên màn hình", s.guestModeEnabled) { onChange(s.copy(guestModeEnabled = it)) }
             if (BuildConfig.ENABLE_LIVE_MODE) {
@@ -313,6 +332,68 @@ internal fun WakePanel(s: WakeSettings, onChange: (WakeSettings) -> Unit) {
         SectionLabel("KÍCH HOẠT KHÁC")
         PanelCard {
             SwitchRow("Nút tai nghe Bluetooth", null, s.headsetButton) { onChange(s.copy(headsetButton = it)) }
+        }
+        val qCtx = androidx.compose.ui.platform.LocalContext.current
+        val routines = remember { com.jarvis.mobile.bixby.BixbyQuickCommands.listAll(qCtx) }
+        SectionLabel("KIỂM TRA QUYỀN CHẠY NỀN")
+        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(qCtx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val hasOverlay = android.provider.Settings.canDrawOverlays(qCtx)
+        val hasBgLoc = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
+            androidx.core.content.ContextCompat.checkSelfPermission(qCtx, android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val hasNotifAccess = android.provider.Settings.Secure.getString(qCtx.contentResolver, "enabled_notification_listeners")
+            ?.contains(qCtx.packageName) == true
+        val pm = qCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+        val isBatteryFree = pm?.isIgnoringBatteryOptimizations(qCtx.packageName) == true
+        val hasShizuku = com.jarvis.mobile.automation.ShizukuManager.hasPermission()
+        PanelCard {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PermissionStatusRow("Micro (RECORD_AUDIO)", hasMic) {
+                    qCtx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${qCtx.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                RowDivider()
+                PermissionStatusRow("Hiển thị đè (Overlay / Face popup)", hasOverlay) {
+                    qCtx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${qCtx.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                RowDivider()
+                PermissionStatusRow("Truy cập thông báo", hasNotifAccess) {
+                    qCtx.startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                RowDivider()
+                PermissionStatusRow("Pin không hạn chế (qua đêm)", isBatteryFree) {
+                    qCtx.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                RowDivider()
+                PermissionStatusRow("Vị trí chạy nền (Luôn cho phép)", hasBgLoc) {
+                    qCtx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${qCtx.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                RowDivider()
+                PermissionStatusRow("Shizuku (không cần Trợ năng)", hasShizuku) {
+                    com.jarvis.mobile.automation.ShizukuManager.openShizukuApp(qCtx)
+                }
+            }
+        }
+        SectionLabel("LỆNH NHANH / ROUTINES (BIXBY)")
+        PanelCard {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                routines.forEachIndexed { idx, r ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(r.name, color = JC.TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Nói: \"${r.triggerPhrase}\" · ${r.steps.size} bước" +
+                                    if (r.conditionEvent.isNotBlank()) " · Tự chạy: ${r.conditionEvent}" else "",
+                                color = JC.TextDim,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    if (idx < routines.lastIndex) RowDivider()
+                }
+            }
         }
     }
 }

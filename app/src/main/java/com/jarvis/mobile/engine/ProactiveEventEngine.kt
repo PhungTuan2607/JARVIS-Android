@@ -160,6 +160,24 @@ class ProactiveEventEngine(
                     return@launch
                 }
 
+                // Auto-trigger any conditional Bixby Routine matching this system event
+                runCatching {
+                    val matchingRoutines = com.jarvis.mobile.bixby.BixbyQuickCommands.listAll(context)
+                        .filter { it.enabled && it.conditionEvent.equals(eventType, ignoreCase = true) }
+                    for (routine in matchingRoutines) {
+                        Log.i(TAG, "Auto-running conditional routine '${routine.name}' on event=$eventType")
+                        activeBrain.ask(
+                            UserInput(
+                                text = "Chạy lệnh nhanh ${routine.name}",
+                                source = "ROUTINE",
+                                channel = "background"
+                            )
+                        )
+                    }
+                }.onFailure { e ->
+                    Log.w(TAG, "Conditional routine auto-trigger failed: ${e.message}")
+                }
+
                 val promptText = when (eventType) {
                     "BATTERY_LOW" -> "Hệ thống báo cáo: Pin đã tụt xuống $value%. Hãy phản hồi với tư cách quản gia để nhắc nhở chủ nhân."
                     "BATTERY_CRITICAL" -> "Hệ thống báo cáo khẩn cấp: Pin sắp cạn kiệt (chỉ còn $value%). Hãy phản hồi khẩn cấp với tư cách quản gia để yêu cầu cắm sạc ngay."

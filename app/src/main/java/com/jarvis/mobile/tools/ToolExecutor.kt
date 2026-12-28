@@ -1055,6 +1055,112 @@ class ToolExecutor(
                 executeControlMedia(args.optString("action").trim(), riskCode)
             }
 
+            "bixby_system_action" -> {
+                val action = args.optString("action").trim()
+                val settingsPage = args.optString("settings_page").trim()
+                val (ok, msg) = if (settingsPage.isNotBlank()) {
+                    val ctx = context ?: return errorResult("Context không khả dụng.")
+                    com.jarvis.mobile.bixby.BixbySystemActions.openDeepSettings(ctx, settingsPage)
+                } else {
+                    com.jarvis.mobile.bixby.BixbySystemActions.performGlobalAction(action)
+                }
+                ToolResult(JSONObject().put("ok", ok).put("success", ok).put("answer", msg).put("message", msg))
+            }
+
+            "set_channel_volume" -> {
+                val ctx = context ?: return errorResult("Context không khả dụng.")
+                val channel = args.optString("channel", "media")
+                val percent = if (args.has("percent")) args.optInt("percent") else null
+                val direction = args.optString("direction").ifBlank { null }
+                val (ok, msg) = com.jarvis.mobile.bixby.BixbySystemActions.setChannelVolume(ctx, channel, percent, direction)
+                ToolResult(JSONObject().put("ok", ok).put("success", ok).put("answer", msg).put("message", msg))
+            }
+
+            "read_screen_content" -> {
+                val (ok, text) = com.jarvis.mobile.bixby.BixbySystemActions.dumpActiveScreenText()
+                ToolResult(JSONObject().put("ok", ok).put("success", ok).put("content", text).put("answer", text))
+            }
+
+            "set_brightness" -> {
+                val ctx = context ?: return errorResult("Context không khả dụng.")
+                val percent = args.optInt("percent", 50)
+                val (ok, msg) = com.jarvis.mobile.bixby.BixbySystemActions.setBrightness(ctx, percent)
+                ToolResult(JSONObject().put("ok", ok).put("success", ok).put("answer", msg).put("message", msg))
+            }
+
+            "send_message" -> {
+                val ctx = context ?: return errorResult("Context không khả dụng.")
+                val app = args.optString("app", "sms")
+                val recipient = args.optString("recipient", "").trim()
+                val message = args.optString("message", "").trim()
+                if (message.isBlank()) return errorResult("Thiếu nội dung tin nhắn cần gửi.")
+                val (ok, msg) = com.jarvis.mobile.bixby.BixbySystemActions.sendMessageIntent(ctx, app, recipient, message)
+                ToolResult(JSONObject().put("ok", ok).put("success", ok).put("answer", msg).put("message", msg))
+            }
+
+            "reply_notification" -> {
+                val ctx = context ?: return errorResult("Context không khả dụng.")
+                val sender = args.optString("sender").trim()
+                val message = args.optString("message").trim()
+                if (message.isBlank()) return errorResult("Thiếu nội dung tin nhắn cần trả lời.")
+                val (ok, msg) = com.jarvis.mobile.service.JarvisNotificationListener.replyToNotification(ctx, sender, message)
+                ToolResult(JSONObject().put("ok", ok).put("success", ok).put("answer", msg).put("message", msg))
+            }
+
+            "list_quick_commands" -> {
+                val ctx = context ?: return errorResult("Context không khả dụng.")
+                val routines = com.jarvis.mobile.bixby.BixbyQuickCommands.listAll(ctx)
+                val summary = if (routines.isEmpty()) {
+                    "Chưa có lệnh nhanh nào."
+                } else {
+                    routines.joinToString("; ") { "${it.name} (nói: \"${it.triggerPhrase}\", ${it.steps.size} bước)" }
+                }
+                ToolResult(JSONObject().put("ok", true).put("success", true).put("count", routines.size).put("answer", summary))
+            }
+
+            "run_quick_command" -> {
+                val ctx = context ?: return errorResult("Context không khả dụng.")
+                val query = args.optString("name", args.optString("phrase")).trim()
+                val routine = com.jarvis.mobile.bixby.BixbyQuickCommands.findByNameOrPhrase(ctx, query)
+                    ?: return errorResult("Không tìm thấy lệnh nhanh '$query'.")
+                val outputs = mutableListOf<String>()
+                for (step in routine.steps) {
+                    val stepArgs = runCatching { JSONObject(step.argsJson) }.getOrDefault(JSONObject())
+                    val r = execute(step.tool, stepArgs, isOwner = isOwner, isSessionApproved = true)
+                    val ans = r.data.optString("answer", r.data.optString("message", ""))
+                    if (ans.isNotBlank()) outputs.add(ans)
+                }
+                val summary = "Đã chạy lệnh nhanh '${routine.name}': " + outputs.joinToString(" · ")
+                ToolResult(JSONObject().put("ok", true).put("success", true).put("answer", summary).put("message", summary))
+            }
+
+            "save_quick_command" -> {
+                val ctx = context ?: return errorResult("Context không khả dụng.")
+                val name = args.optString("name").trim()
+                val phrase = args.optString("trigger_phrase", name).trim()
+                val stepsArr = args.optJSONArray("steps") ?: org.json.JSONArray()
+                val steps = (0 until stepsArr.length()).mapNotNull { i ->
+                    val o = stepsArr.optJSONObject(i) ?: return@mapNotNull null
+                    val t = o.optString("tool").trim()
+                    if (t.isBlank()) null else com.jarvis.mobile.bixby.QuickCommandStep(t, o.optString("args", "{}"))
+                }
+                if (name.isBlank() || steps.isEmpty()) return errorResult("Cần tên lệnh nhanh và ít nhất 1 bước.")
+                com.jarvis.mobile.bixby.BixbyQuickCommands.upsert(
+                    ctx,
+                    com.jarvis.mobile.bixby.QuickCommandRoutine(name, phrase, args.optString("condition_event", ""), steps)
+                )
+                val msg = "Đã lưu lệnh nhanh '$name' (nói: \"$phrase\", ${steps.size} bước)."
+                ToolResult(JSONObject().put("ok", true).put("success", true).put("answer", msg).put("message", msg))
+            }
+
+            "delete_quick_command" -> {
+                val ctx = context ?: return errorResult("Context không khả dụng.")
+                val name = args.optString("name", args.optString("phrase")).trim()
+                val ok = com.jarvis.mobile.bixby.BixbyQuickCommands.delete(ctx, name)
+                val msg = if (ok) "Đã xóa lệnh nhanh '$name'." else "Không tìm thấy lệnh nhanh '$name'."
+                ToolResult(JSONObject().put("ok", ok).put("success", ok).put("answer", msg).put("message", msg))
+            }
+
             "open_app" -> {
                 executeOpenApp(args, riskCode)
             }

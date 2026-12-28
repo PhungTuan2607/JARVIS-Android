@@ -44,7 +44,7 @@ class OpenWakeWordDetector(
     private val threshold: Float = 0.40f,
     private val thresholdJarvis: Float = 0.50f,
     private val thresholdAssistant: Float = 0.55f,
-    private val sensitivity: Float = 0.55f, // Sensitivity slider 0.1..0.9
+    @Volatile private var sensitivity: Float = 0.55f, // Sensitivity slider 0.1..0.9
     private val melModel: String = "oww/melspectrogram.onnx",
     private val embeddingModel: String = "oww/embedding_model.onnx",
     private val heyJarvisModel: String = "oww/hey_jarvis.onnx",
@@ -122,6 +122,11 @@ class OpenWakeWordDetector(
         if (jarvisSession != null) loadedModels.add("jarvis")
         if (assistantSession != null) loadedModels.add("assistant")
         Log.i(TAG, "OWW loaded: ${loadedModels.joinToString(", ")}. mel in=${melSession.inputInfo}, emb in=${embSession.inputInfo}, kw in=${kwSession.inputInfo}")
+    }
+
+    fun updateSensitivity(newSensitivity: Float) {
+        sensitivity = newSensitivity.coerceIn(0.1f, 1.0f)
+        Log.i(TAG, "Updated wake sensitivity live -> $sensitivity")
     }
 
     override fun startListening(audioPipeline: AudioPipeline, listener: WakeWordDetector.Listener) {

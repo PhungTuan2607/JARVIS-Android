@@ -95,7 +95,17 @@ class LocalBrain(
             "open_and_search",
             "run_automation",
             "send_email",
-            "toggle_setting"
+            "toggle_setting",
+            "bixby_system_action",
+            "set_channel_volume",
+            "set_brightness",
+            "read_screen_content",
+            "reply_notification",
+            "send_message",
+            "run_quick_command",
+            "list_quick_commands",
+            "save_quick_command",
+            "delete_quick_command"
         )
         const val PROMPT_VERSION = "1.0.0"
         private const val MAX_TOOL_ROUNDS = 3
@@ -2546,6 +2556,175 @@ class LocalBrain(
                                 .put("value", JSONObject().put("type", "STRING").put("description", "Giá trị tùy chọn: on, off, hoặc số (0-100 cho brightness/volume)."))
                         )
                         .put("required", JSONArray().put("setting"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "bixby_system_action")
+                .put("description", "Thực hiện thao tác hệ thống kiểu Bixby (home, back, recents, screenshot, lock_screen, split_screen, notifications, quick_settings, power_dialog) hoặc mở sâu trang Cài đặt (wifi, bluetooth, display, sound, battery, apps, hotspot, airplane, location, nfc, dnd, storage, accessibility, language, date, network).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("action", JSONObject().put("type", "STRING").put("description", "Thao tác: home, back, recents, screenshot, lock_screen, split_screen, notifications, quick_settings, power_dialog."))
+                                .put("settings_page", JSONObject().put("type", "STRING").put("description", "Trang cài đặt muốn mở sâu: wifi, bluetooth, display, sound, battery, apps, hotspot, airplane, location, nfc, dnd, storage, accessibility, language, date, network."))
+                        )
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "set_channel_volume")
+                .put("description", "Chỉnh âm lượng theo từng kênh (media, ring, alarm, notification, call) theo phần trăm 0-100 hoặc tăng/giảm/tắt tiếng.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("channel", JSONObject().put("type", "STRING").put("description", "Kênh: media, ring, alarm, notification, call."))
+                                .put("percent", JSONObject().put("type", "INTEGER").put("description", "Mức âm lượng 0..100."))
+                                .put("direction", JSONObject().put("type", "STRING").put("description", "up, down hoặc mute."))
+                        )
+                        .put("required", JSONArray().put("channel"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "set_brightness")
+                .put("description", "Đặt độ sáng màn hình từ 0 đến 100 phần trăm.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put("percent", JSONObject().put("type", "INTEGER").put("description", "Phần trăm độ sáng 0..100."))
+                        )
+                        .put("required", JSONArray().put("percent"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "read_screen_content")
+                .put("description", "Đọc toàn bộ văn bản đang hiển thị trên màn hình hiện tại để tóm tắt, dịch hoặc giải thích.")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "reply_notification")
+                .put("description", "Trả lời rảnh tay thông báo tin nhắn gần nhất (Zalo, Messenger, SMS, Telegram, WhatsApp) qua RemoteInput mà không cần mở app.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("sender", JSONObject().put("type", "STRING").put("description", "Tên người gửi hoặc ứng dụng."))
+                                .put("message", JSONObject().put("type", "STRING").put("description", "Nội dung cần trả lời."))
+                        )
+                        .put("required", JSONArray().put("message"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "send_message")
+                .put("description", "Mở ứng dụng SMS, Zalo, Messenger hoặc WhatsApp để gửi tin nhắn mới khi không có thông báo để trả lời trực tiếp.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("app", JSONObject().put("type", "STRING").put("description", "sms, zalo, messenger, whatsapp."))
+                                .put("recipient", JSONObject().put("type", "STRING").put("description", "Số điện thoại hoặc tên người nhận."))
+                                .put("message", JSONObject().put("type", "STRING").put("description", "Nội dung tin nhắn."))
+                        )
+                        .put("required", JSONArray().put("message"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "run_quick_command")
+                .put("description", "Chạy lệnh nhanh (macro nhiều bước kiểu Bixby) như 'Về nhà', 'Đi ngủ', 'Đi làm'.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put("name", JSONObject().put("type", "STRING").put("description", "Tên hoặc cụm kích hoạt lệnh nhanh."))
+                        )
+                        .put("required", JSONArray().put("name"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "list_quick_commands")
+                .put("description", "Liệt kê tất cả lệnh nhanh (Quick Commands / Routines) đã lưu.")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "save_quick_command")
+                .put("description", "Tạo hoặc cập nhật lệnh nhanh / Routine nhiều bước.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("name", JSONObject().put("type", "STRING"))
+                                .put("trigger_phrase", JSONObject().put("type", "STRING"))
+                                .put("condition_event", JSONObject().put("type", "STRING").put("description", "Tùy chọn: BLUETOOTH_CONNECTED, POWER_CONNECTED, BATTERY_LOW."))
+                                .put(
+                                    "steps",
+                                    JSONObject()
+                                        .put("type", "ARRAY")
+                                        .put("description", "Danh sách các bước {tool, args}.")
+                                        .put(
+                                            "items",
+                                            JSONObject()
+                                                .put("type", "OBJECT")
+                                                .put(
+                                                    "properties",
+                                                    JSONObject()
+                                                        .put("tool", JSONObject().put("type", "STRING").put("description", "Tên tool cần gọi."))
+                                                        .put("args", JSONObject().put("type", "STRING").put("description", "Chuỗi JSON tham số."))
+                                                )
+                                                .put("required", JSONArray().put("tool"))
+                                        )
+                                )
+                        )
+                        .put("required", JSONArray().put("name").put("steps"))
+                )
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "delete_quick_command")
+                .put("description", "Xóa một lệnh nhanh đã lưu.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put("properties", JSONObject().put("name", JSONObject().put("type", "STRING")))
+                        .put("required", JSONArray().put("name"))
                 )
         )
 

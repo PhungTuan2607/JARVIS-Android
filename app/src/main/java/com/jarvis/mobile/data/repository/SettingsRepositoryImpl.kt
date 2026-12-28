@@ -31,7 +31,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
             SharedPreferencesMigration(
                 context = context,
                 sharedPreferencesName = LEGACY_DEBUG_PREFS,
-                keysToMigrate = setOf("wake_enabled", "is_user_muted", "clap_enabled", "kws_threshold")
+                keysToMigrate = setOf("wake_enabled", "is_user_muted", "kws_threshold")
             )
         )
     }
@@ -45,7 +45,6 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val WAKE_OWNER_ONLY = booleanPreferencesKey("wake_owner_only")
         private val WAKE_LIVE_MODE = booleanPreferencesKey("wake_live_mode")
         private val WAKE_SENSITIVITY = floatPreferencesKey("wake_sensitivity")
-        private val WAKE_CLAP = booleanPreferencesKey("wake_clap")
         private val WAKE_HEADSET = booleanPreferencesKey("wake_headset")
         private val ALWAYS_ON_BACKGROUND = booleanPreferencesKey("always_on_background")
         private val IS_USER_MUTED = booleanPreferencesKey("is_user_muted")
@@ -55,7 +54,6 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val APP_LANGUAGE = stringPreferencesKey("app_language")
         private val STT_ENGINE = stringPreferencesKey("stt_engine")
         private val KWS_THRESHOLD = floatPreferencesKey("kws_threshold")
-        private val CLAP_ENABLED = booleanPreferencesKey("clap_enabled")
 
         private val VOICE_SPEAK = booleanPreferencesKey("voice_speak")
         private val VOICE_VOLUME = floatPreferencesKey("voice_volume")
@@ -105,7 +103,6 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
             ownerOnly = prefs[WAKE_OWNER_ONLY] ?: true,
             liveMode = prefs[WAKE_LIVE_MODE] ?: false,
             sensitivity = prefs[WAKE_SENSITIVITY] ?: 0.55f,
-            clap = prefs[WAKE_CLAP] ?: (prefs[CLAP_ENABLED] ?: true),
             headsetButton = prefs[WAKE_HEADSET] ?: false,
             alwaysOnBackground = prefs[ALWAYS_ON_BACKGROUND] ?: false,
             guestModeEnabled = prefs[GUEST_MODE_ENABLED] ?: false
@@ -233,11 +230,6 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
     suspend fun getKwsThreshold(defaultValue: Float = 0.3f): Float =
         context.dataStore.data.first()[KWS_THRESHOLD] ?: defaultValue
 
-    suspend fun isClapEnabled(defaultValue: Boolean = true): Boolean =
-        context.dataStore.data.first()[CLAP_ENABLED]
-            ?: context.dataStore.data.first()[WAKE_CLAP]
-            ?: defaultValue
-
     override val voiceSettingsFlow: Flow<VoiceSettings> = context.dataStore.data.map { prefs ->
         VoiceSettings(
             speak = prefs[VOICE_SPEAK] ?: true,
@@ -265,8 +257,6 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
             prefs[WAKE_OWNER_ONLY] = settings.ownerOnly
             prefs[WAKE_LIVE_MODE] = settings.liveMode
             prefs[WAKE_SENSITIVITY] = settings.sensitivity
-            prefs[WAKE_CLAP] = settings.clap
-            prefs[CLAP_ENABLED] = settings.clap
             prefs[WAKE_HEADSET] = settings.headsetButton
             prefs[ALWAYS_ON_BACKGROUND] = settings.alwaysOnBackground
             prefs[GUEST_MODE_ENABLED] = settings.guestModeEnabled

@@ -1,6 +1,7 @@
 package com.jarvis.mobile.service
 
 import android.app.Notification
+import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -37,6 +38,31 @@ class JarvisNotificationListener : NotificationListenerService() {
 
         private val processedHistory = ConcurrentHashMap<String, Long>()
         private val lastMessageTextByNotifId = ConcurrentHashMap<String, String>()
+        private val replyActions = CopyOnWriteArrayList<Triple<NotificationItem, Notification.Action, RemoteInput>>()
+
+        fun replyToNotification(context: Context, senderQuery: String, replyText: String): Pair<Boolean, String> {
+            val q = senderQuery.trim().lowercase()
+            val entry = replyActions.firstOrNull { (item, _, _) ->
+                q.isBlank() ||
+                    item.title.lowercase().contains(q) ||
+                    item.packageName.lowercase().contains(q)
+            } ?: return false to "Không tìm thấy thông báo nào có thể trả lời cho '$senderQuery'."
+
+            val (item, action, remoteInput) = entry
+            return try {
+                val intent = Intent()
+                val bundle = Bundle().apply {
+                    putCharSequence(remoteInput.resultKey, replyText)
+                }
+                RemoteInput.addResultsToIntent(arrayOf(remoteInput), intent, bundle)
+                action.actionIntent.send(context, 0, intent)
+                Log.i(TAG, "Hands-free reply sent to ${item.title} (${item.packageName})")
+                true to "Đã trả lời ${item.title}: \"$replyText\"."
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to send RemoteInput reply: ${e.message}", e)
+                false to "Không thể gửi trả lời cho ${item.title}: ${e.message}"
+            }
+        }
 
         fun getRecentNotifications(limit: Int = 5): List<NotificationItem> {
             Log.d(TAG, "getRecentNotifications: total in memory = ${recentNotifications.size}")
@@ -169,6 +195,19 @@ class JarvisNotificationListener : NotificationListenerService() {
         )
 
         addNotification(item)
+
+        // Store RemoteInput action for hands-free reply (Bixby-style)
+        val replyPair = notif.actions?.firstNotNullOfOrNull { act ->
+            val ri = act.remoteInputs?.firstOrNull()
+            if (ri != null && act.actionIntent != null) act to ri else null
+        }
+        if (replyPair != null) {
+            replyActions.removeAll { it.first.packageName == pkg && it.first.title == title }
+            replyActions.add(0, Triple(item, replyPair.first, replyPair.second))
+            while (replyActions.size > MAX_NOTIFICATIONS) {
+                replyActions.removeAt(replyActions.lastIndex)
+            }
+        }
 
         scope.launch {
             try {

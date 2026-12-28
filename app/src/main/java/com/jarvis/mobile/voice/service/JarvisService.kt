@@ -92,6 +92,7 @@ import com.jarvis.mobile.voice.wakeword.WakeWordDetectorFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -581,6 +582,8 @@ class JarvisService : Service() {
     private var isSentenceStreamingActive = false
     @Volatile
     private var isReinitializingTts = false
+    private var pendingRetrySpeakText: String? = null
+    private var lastAttemptedProactiveText: String? = null
     private var brain: Brain? = null
     private var toolExecutor: ToolExecutor? = null
     private var db: JarvisDatabase? = null
@@ -629,6 +632,7 @@ class JarvisService : Service() {
     private var wakeEnabledSetting = false
     @Volatile
     private var wakeOwnerOnly = true
+    private var headsetButtonEnabled = false
     @Volatile
     private var isGuestModeEnabled = false
     private var lastGuestRejectTimeMs = 0L
@@ -636,6 +640,30 @@ class JarvisService : Service() {
     private var userMutedSetting = false
     @Volatile
     private var alwaysOnBackground = false
+    private var backgroundWakeLock: PowerManager.WakeLock? = null
+
+    private fun syncBackgroundWakeLock() {
+        val shouldHold = _wakeWordOn.value && alwaysOnBackground && !isGuestModeEnabled && !userMutedSetting
+        try {
+            if (shouldHold) {
+                if (backgroundWakeLock == null) {
+                    val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                    backgroundWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis::WakeWordLock")?.apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (backgroundWakeLock?.isHeld != true) {
+                    backgroundWakeLock?.acquire()
+                    Log.i(TAG, "Acquired PARTIAL_WAKE_LOCK for always-on background wake word")
+                }
+            } else if (backgroundWakeLock?.isHeld == true) {
+                backgroundWakeLock?.release()
+                Log.i(TAG, "Released PARTIAL_WAKE_LOCK")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to update PARTIAL_WAKE_LOCK: ${e.message}")
+        }
+    }
     @Volatile
     private var hapticFeedbackEnabled = true
     @Volatile
@@ -866,9 +894,11 @@ class JarvisService : Service() {
 
         wakeEnabledSetting = initialWake?.enabled ?: false
         wakeOwnerOnly = initialWake?.ownerOnly ?: true
-        alwaysOnBackground = initialWake?.alwaysOnBackground ?: false
+        headsetButtonEnabled = initialWake?.headsetButton ?: false
+        alwaysOnBackground = (initialWake?.background == true) || (initialWake?.alwaysOnBackground == true)
         userMutedSetting = initialMuted
         _wakeWordOn.value = wakeEnabledSetting && !userMutedSetting
+        syncBackgroundWakeLock()
 
         wakeOverlayManager = WakeOverlayManager(this)
         if (wakeEnabledSetting) {
@@ -958,13 +988,17 @@ class JarvisService : Service() {
         scope.launch {
             repo.wakeSettingsFlow.collect { wakeSettings ->
                 wakeEnabledSetting = wakeSettings.enabled
-                alwaysOnBackground = wakeSettings.alwaysOnBackground
+                alwaysOnBackground = wakeSettings.background || wakeSettings.alwaysOnBackground
                 wakeOwnerOnly = wakeSettings.ownerOnly
+                headsetButtonEnabled = wakeSettings.headsetButton
+                (detector as? com.jarvis.mobile.voice.wakeword.OpenWakeWordDetector)?.updateSensitivity(wakeSettings.sensitivity)
+                syncBackgroundWakeLock()
             }
         }
         scope.launch {
             repo.isUserMutedFlow.collect { muted ->
                 userMutedSetting = muted
+                syncBackgroundWakeLock()
             }
         }
         scope.launch {
@@ -1002,6 +1036,7 @@ class JarvisService : Service() {
             }
         }
         initTtsEngine()
+        com.jarvis.mobile.receiver.JarvisWatchdogReceiver.schedule(this)
     }
 
     private fun initTtsEngine() {
@@ -1009,6 +1044,14 @@ class JarvisService : Service() {
         tts?.initialize(object : TextToSpeechEngine.Listener {
             override fun onInitialized(success: Boolean) {
                 Log.d(TAG, "TTS initialized success=$success")
+                if (success) {
+                    val retry = pendingRetrySpeakText
+                    pendingRetrySpeakText = null
+                    if (!retry.isNullOrBlank()) {
+                        Log.i(TAG, "TTS re-bound -> retrying pending proactive speech")
+                        mainHandler.post { transitionToSpeaking(retry, isProactive = true) }
+                    }
+                }
             }
 
             override fun onSpeechStarted() {
@@ -1060,7 +1103,11 @@ class JarvisService : Service() {
 
                 if (!isReinitializingTts && (message.contains("khôi phục") || message.contains("Lỗi") || message.contains("connection"))) {
                     isReinitializingTts = true
-                    Log.i(TAG, "TTS re-initialized due to connection loss")
+                    if (!lastAttemptedProactiveText.isNullOrBlank() && pendingRetrySpeakText == null) {
+                        pendingRetrySpeakText = lastAttemptedProactiveText
+                        lastAttemptedProactiveText = null
+                    }
+                    Log.i(TAG, "TTS re-initialized due to connection loss (retryPending=${pendingRetrySpeakText != null})")
                     try {
                         tts?.shutdown()
                     } catch (_: Exception) {}
@@ -1107,6 +1154,7 @@ class JarvisService : Service() {
                 restoreMutedAfterSpeech = false
             }
             Log.i(TAG, "Speaking proactive message: $text")
+            lastAttemptedProactiveText = text
             transitionToSpeaking(text, isProactive = true)
         }
     }
@@ -1636,11 +1684,9 @@ class JarvisService : Service() {
                 updateNotificationContent(_state.value)
 
                 if (wakeSource == WakeSource.WAKE_WORD && !isOwner) {
-                    // Public + BiometricPrompt + soft CAM++ + auto FaceVerifyActivity popup:
-                    // Do NOT hard-drop the wake word when CAM++ misses (e.g. far-field 2-3m).
-                    // Pop up translucent FaceVerifyActivity over any app so user can verify by
-                    // face liveness, ultrasonic fingerprint, or tap Public to continue immediately.
-                    if (android.provider.Settings.canDrawOverlays(this@JarvisService)) {
+                    if (!wakeOwnerOnly) {
+                        Log.i(TAG, "wakeOwnerOnly=false -> skipping FaceVerifyActivity popup, continuing in PUBLIC mode")
+                    } else if (android.provider.Settings.canDrawOverlays(this@JarvisService)) {
                         Log.i(TAG, "SOFT_CAMPP miss (score=$verifyScore reason=$verifyReason) -> launching FaceVerifyActivity popup")
                         mainHandler.post {
                             try {
@@ -1767,8 +1813,8 @@ class JarvisService : Service() {
 
                     override fun onBeginningOfSpeech() {
                         Log.i(TAG, "STT onBeginningOfSpeech: speech started by user. Resetting initial timeout timer. triggerTimestamp=$startTimestampMs")
-                        armListeningTimeout("awaiting_final_after_speech", 8000L, startTimestampMs) {
-                            Log.w(TAG, "STT error: Speech started but no final result (8s) timer=awaiting_final_after_speech triggerTimestamp=$startTimestampMs")
+                        armListeningTimeout("awaiting_final_after_speech", 5000L, startTimestampMs) {
+                            Log.w(TAG, "STT error: Speech started but no final result (5s) timer=awaiting_final_after_speech triggerTimestamp=$startTimestampMs")
                             _audioLevel.value = 0f
                             if (isListeningForConfirmation) {
                                 onConfirmationTimeout()
@@ -1793,8 +1839,8 @@ class JarvisService : Service() {
                             updateState(JarvisState.Listening(partialText = text))
                         }
                         if (text.isNotBlank()) {
-                            armListeningTimeout("post_partial_finalize", 7000L, startTimestampMs) {
-                                Log.i(TAG, "STT post-partial 7s silence elapsed -> auto-finalizing partial text: '$text' timer=post_partial triggerTimestamp=$startTimestampMs")
+                            armListeningTimeout("post_partial_finalize", 2000L, startTimestampMs) {
+                                Log.i(TAG, "STT post-partial 2.0s silence elapsed -> auto-finalizing partial text: '$text' timer=post_partial triggerTimestamp=$startTimestampMs")
                                 _audioLevel.value = 0f
                                 if (isListeningForConfirmation) {
                                     onConfirmationResult(text)
@@ -1848,10 +1894,14 @@ class JarvisService : Service() {
                                 else -> runCatching {
                                     val currentBrain = brain
                                     if (currentBrain != null) {
-                                        withTimeoutOrNull(3000L) {
-                                            withContext(Dispatchers.IO) {
-                                                currentBrain.correctSttErrors(cleanText)
-                                            }
+                                        // Use detached async + await so a blocking HTTP/LLM call inside
+                                        // correctSttErrors() can never stall Listening past 1.5s.
+                                        val deferred = scope.async(Dispatchers.IO) {
+                                            runCatching { currentBrain.correctSttErrors(cleanText) }.getOrNull() ?: cleanText
+                                        }
+                                        withTimeoutOrNull(1500L) { deferred.await() } ?: run {
+                                            deferred.cancel()
+                                            cleanText
                                         }
                                     } else {
                                         cleanText
@@ -2882,6 +2932,10 @@ class JarvisService : Service() {
                             mediaButtonEvent?.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
                         }
                         if (keyEvent?.action == KeyEvent.ACTION_DOWN) {
+                            if (!headsetButtonEnabled) {
+                                Log.d(TAG, "HEADSET media button ignored: headsetButton setting is disabled")
+                                return false
+                            }
                             Log.i(TAG, "HEADSET media button pressed -> Triggering J.A.R.V.I.S")
                             transitionToHandoff(
                                 detectedMs = System.currentTimeMillis(),
@@ -2978,6 +3032,10 @@ class JarvisService : Service() {
         silentKeeper?.stop()
         mediaSession?.release()
         transitionToMuted()
+        try {
+            if (backgroundWakeLock?.isHeld == true) backgroundWakeLock?.release()
+        } catch (_: Exception) {}
+        backgroundWakeLock = null
         tts?.shutdown()
         scope.cancel()
     }

@@ -77,7 +77,6 @@ data class WakeSettings(
     val ownerOnly: Boolean = true,
     val liveMode: Boolean = false,    // Gemini Live Mode (Bidi-Streaming WebSocket API - Mục 3.10)
     val sensitivity: Float = 0.55f,   // 0 = ít nhầm, 1 = dễ gọi
-    val clap: Boolean = true,
     val headsetButton: Boolean = false,
     val alwaysOnBackground: Boolean = false,
     val guestModeEnabled: Boolean = false
