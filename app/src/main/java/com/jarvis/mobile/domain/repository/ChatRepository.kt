@@ -5,6 +5,7 @@ import com.jarvis.mobile.domain.model.ChatMessage
 import com.jarvis.mobile.domain.model.QuickCall
 import com.jarvis.mobile.domain.model.SessionPreview
 import com.jarvis.mobile.domain.model.SessionSummary
+import kotlinx.coroutines.flow.StateFlow
 
 interface ChatRepository {
     data class CleanupResult(
@@ -15,10 +16,14 @@ interface ChatRepository {
     )
 
     companion object {
+        const val DEFAULT_SESSION_TITLE = "Đoạn chat mới"
         const val SESSION_INACTIVITY_MS = 30L * 60 * 1000 // 30 minutes
         const val THIRTY_DAYS_MS = 30L * 24 * 60 * 60 * 1000 // 30 days
         const val TWENTY_FOUR_HOURS_MS = 24L * 60 * 60 * 1000 // 24 hours
     }
+
+    /** Increments whenever the active session changes (new, resumed, deleted, or expired). */
+    val sessionVersion: StateFlow<Long>
 
     suspend fun getOrCreateActiveSession(now: Long = System.currentTimeMillis()): SessionEntity
     suspend fun startNewSession(): SessionSummary
@@ -29,6 +34,7 @@ interface ChatRepository {
         now: Long = System.currentTimeMillis()
     )
     suspend fun getActiveSessionMessages(): List<ChatMessage>
+    suspend fun getRecentActiveMessages(limit: Int = 10, now: Long = System.currentTimeMillis()): List<ChatMessage>
     suspend fun getAllSessions(searchQuery: String = ""): List<SessionSummary>
     suspend fun getRecentQuickCalls(): List<QuickCall>
     suspend fun getSessionPreview(sessionId: Long): SessionPreview?

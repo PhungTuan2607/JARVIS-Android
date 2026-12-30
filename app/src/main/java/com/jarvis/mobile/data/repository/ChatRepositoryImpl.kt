@@ -1,6 +1,7 @@
 package com.jarvis.mobile.data.repository
 
 import android.util.Log
+import androidx.room.withTransaction
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.local.entity.ChatMessageEntity
 import com.jarvis.mobile.data.local.entity.MemoryEntity
@@ -13,39 +14,67 @@ import com.jarvis.mobile.domain.model.SessionPreview
 import com.jarvis.mobile.domain.model.SessionSummary
 import com.jarvis.mobile.domain.repository.ChatRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class ChatRepositoryImpl(
     private val db: JarvisDatabase
 ) : ChatRepository {
     companion object {
+        const val DEFAULT_SESSION_TITLE = ChatRepository.DEFAULT_SESSION_TITLE
         const val SESSION_INACTIVITY_MS = ChatRepository.SESSION_INACTIVITY_MS
         const val THIRTY_DAYS_MS = ChatRepository.THIRTY_DAYS_MS
         const val TWENTY_FOUR_HOURS_MS = ChatRepository.TWENTY_FOUR_HOURS_MS
+
+        fun computeFallbackTitle(question: String, currentTitle: String, titleGenerated: Boolean): String {
+            if (titleGenerated || currentTitle != DEFAULT_SESSION_TITLE) return currentTitle
+            val trimmed = question.trim()
+            if (trimmed.isEmpty()) return currentTitle
+            return if (trimmed.length > 25) trimmed.take(25) + "..." else trimmed
+        }
     }
+
+    private val sessionMutex = Mutex()
+    private val _sessionVersion = MutableStateFlow(0L)
+    override val sessionVersion: StateFlow<Long> = _sessionVersion.asStateFlow()
 
     @Volatile
     private var activeSessionId: Long? = null
 
-    override suspend fun getOrCreateActiveSession(now: Long): SessionEntity = withContext(Dispatchers.IO) {
+    private fun bumpSessionVersion() {
+        _sessionVersion.value = _sessionVersion.value + 1L
+    }
+
+    private suspend fun resolveActiveSessionLocked(now: Long): SessionEntity? {
         activeSessionId?.let { id ->
             val existing = db.chatDao().getSessionById(id)
-            if (existing != null && (now - existing.lastAt) < SESSION_INACTIVITY_MS) {
-                return@withContext existing
+            if (existing != null && existing.expiresAt > now && (now - existing.lastAt) < SESSION_INACTIVITY_MS) {
+                return existing
             }
         }
 
-        val allSessions = db.chatDao().getAllSessions()
-        val latest = allSessions.firstOrNull()
-
-        if (latest != null && (now - latest.lastAt) < SESSION_INACTIVITY_MS) {
-            activeSessionId = latest.id
-            return@withContext latest
+        val latest = db.chatDao().getLatestSession()
+        if (latest != null && latest.expiresAt > now && (now - latest.lastAt) < SESSION_INACTIVITY_MS) {
+            if (activeSessionId != latest.id) {
+                activeSessionId = latest.id
+                bumpSessionVersion()
+            }
+            return latest
         }
 
-        // Create new session
+        activeSessionId = null
+        return null
+    }
+
+    private suspend fun getOrCreateActiveSessionLocked(now: Long): SessionEntity {
+        resolveActiveSessionLocked(now)?.let { return it }
+
         val newSession = SessionEntity(
-            title = "Đoạn chat mới",
+            title = DEFAULT_SESSION_TITLE,
             startedAt = now,
             lastAt = now,
             expiresAt = now + THIRTY_DAYS_MS,
@@ -54,30 +83,40 @@ class ChatRepositoryImpl(
         val newId = db.chatDao().insertSession(newSession)
         val created = newSession.copy(id = newId)
         activeSessionId = newId
-        created
+        bumpSessionVersion()
+        return created
+    }
+
+    override suspend fun getOrCreateActiveSession(now: Long): SessionEntity = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            getOrCreateActiveSessionLocked(now)
+        }
     }
 
     override suspend fun startNewSession(): SessionSummary = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val newSession = SessionEntity(
-            title = "Đoạn chat mới",
-            startedAt = now,
-            lastAt = now,
-            expiresAt = now + THIRTY_DAYS_MS,
-            titleGenerated = false
-        )
-        val newId = db.chatDao().insertSession(newSession)
-        activeSessionId = newId
-        SessionSummary(
-            id = newId,
-            title = newSession.title,
-            preview = "",
-            startedAt = now,
-            lastAt = now,
-            messageCount = 0,
-            isCurrent = true,
-            expiresAt = newSession.expiresAt
-        )
+        sessionMutex.withLock {
+            val now = System.currentTimeMillis()
+            val newSession = SessionEntity(
+                title = DEFAULT_SESSION_TITLE,
+                startedAt = now,
+                lastAt = now,
+                expiresAt = now + THIRTY_DAYS_MS,
+                titleGenerated = false
+            )
+            val newId = db.chatDao().insertSession(newSession)
+            activeSessionId = newId
+            bumpSessionVersion()
+            SessionSummary(
+                id = newId,
+                title = newSession.title,
+                preview = "",
+                startedAt = now,
+                lastAt = now,
+                messageCount = 0,
+                isCurrent = true,
+                expiresAt = newSession.expiresAt
+            )
+        }
     }
 
     override suspend fun addMessageOrQuickCall(
@@ -86,48 +125,52 @@ class ChatRepositoryImpl(
         isForeground: Boolean,
         now: Long
     ) = withContext(Dispatchers.IO) {
-        if (!isForeground) {
-            // Wake word in background -> quick_calls table
-            db.chatDao().insertQuickCall(
-                QuickCallEntity(
-                    question = question,
-                    answer = answer,
-                    at = now
+        sessionMutex.withLock {
+            db.withTransaction {
+                if (!isForeground) {
+                    db.chatDao().insertQuickCall(
+                        QuickCallEntity(
+                            question = question,
+                            answer = answer,
+                            at = now
+                        )
+                    )
+                }
+
+                val session = getOrCreateActiveSessionLocked(now)
+                val sessionId = session.id
+
+                db.chatDao().insertMessage(
+                    ChatMessageEntity(
+                        sessionId = sessionId,
+                        fromUser = true,
+                        text = question,
+                        time = now
+                    )
                 )
-            )
+                db.chatDao().insertMessage(
+                    ChatMessageEntity(
+                        sessionId = sessionId,
+                        fromUser = false,
+                        text = answer,
+                        time = now + 1
+                    )
+                )
+
+                val newTitle = computeFallbackTitle(
+                    question = question,
+                    currentTitle = session.title,
+                    titleGenerated = session.titleGenerated
+                )
+
+                val updatedSession = session.copy(
+                    title = newTitle,
+                    lastAt = now + 1,
+                    expiresAt = (now + 1) + THIRTY_DAYS_MS
+                )
+                db.chatDao().updateSession(updatedSession)
+            }
         }
-
-        val session = getOrCreateActiveSession(now)
-        val sessionId = session.id
-
-        db.chatDao().insertMessage(
-            ChatMessageEntity(
-                sessionId = sessionId,
-                fromUser = true,
-                text = question,
-                time = now
-            )
-        )
-        db.chatDao().insertMessage(
-            ChatMessageEntity(
-                sessionId = sessionId,
-                fromUser = false,
-                text = answer,
-                time = now + 1
-            )
-        )
-
-        var newTitle = session.title
-        if (!session.titleGenerated) {
-            newTitle = if (question.length > 25) question.take(25) + "..." else question
-        }
-
-        val updatedSession = session.copy(
-            title = newTitle,
-            lastAt = now + 1,
-            expiresAt = (now + 1) + THIRTY_DAYS_MS
-        )
-        db.chatDao().updateSession(updatedSession)
 
         Log.i("ChatRepository", "addMessageOrQuickCall: isForeground=$isForeground, saved to messages+sessions")
         Unit
@@ -135,7 +178,7 @@ class ChatRepositoryImpl(
 
     override suspend fun getActiveSessionMessages(): List<ChatMessage> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        val session = getOrCreateActiveSession(now)
+        val session = sessionMutex.withLock { resolveActiveSessionLocked(now) } ?: return@withContext emptyList()
         val entities = db.chatDao().getMessagesForSession(session.id)
         entities.map {
             ChatMessage(
@@ -147,32 +190,44 @@ class ChatRepositoryImpl(
         }
     }
 
+    override suspend fun getRecentActiveMessages(limit: Int, now: Long): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val session = sessionMutex.withLock { resolveActiveSessionLocked(now) } ?: return@withContext emptyList()
+        db.chatDao().getRecentMessagesForSession(session.id, limit.coerceAtLeast(1))
+            .reversed()
+            .map {
+                ChatMessage(
+                    id = it.id,
+                    fromUser = it.fromUser,
+                    text = it.text,
+                    time = it.time
+                )
+            }
+    }
+
     override suspend fun getAllSessions(searchQuery: String): List<SessionSummary> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        val currentSession = getOrCreateActiveSession(now)
-        val entities = if (searchQuery.isBlank()) {
-            db.chatDao().getAllSessions()
+        val currentSessionId = sessionMutex.withLock { resolveActiveSessionLocked(now)?.id }
+        val rows = if (searchQuery.isBlank()) {
+            db.chatDao().getSessionSummaries()
         } else {
-            db.chatDao().searchSessions(searchQuery.trim())
+            db.chatDao().searchSessionSummaries(searchQuery.trim())
         }
 
-        entities.map { s ->
-            val count = db.chatDao().getMessageCountForSession(s.id)
-            val lastMsg = db.chatDao().getLastMessageForSession(s.id)
-            val previewText = if (lastMsg != null) {
-                val prefix = if (lastMsg.fromUser) "Bạn: " else "JARVIS: "
-                prefix + lastMsg.text
+        rows.map { row ->
+            val previewText = if (row.lastMessageText != null) {
+                val prefix = if (row.lastMessageFromUser == true) "Bạn: " else "JARVIS: "
+                prefix + row.lastMessageText
             } else ""
 
             SessionSummary(
-                id = s.id,
-                title = s.title,
+                id = row.id,
+                title = row.title,
                 preview = previewText,
-                startedAt = s.startedAt,
-                lastAt = s.lastAt,
-                messageCount = count,
-                isCurrent = (s.id == currentSession.id),
-                expiresAt = s.expiresAt
+                startedAt = row.startedAt,
+                lastAt = row.lastAt,
+                messageCount = row.messageCount,
+                isCurrent = (row.id == currentSessionId),
+                expiresAt = row.expiresAt
             )
         }
     }
@@ -212,18 +267,21 @@ class ChatRepositoryImpl(
     }
 
     override suspend fun resumeSession(sessionId: Long): List<ChatMessage> = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val session = db.chatDao().getSessionById(sessionId) ?: return@withContext emptyList()
-        val updated = session.copy(
-            lastAt = now,
-            expiresAt = now + THIRTY_DAYS_MS
-        )
-        db.chatDao().updateSession(updated)
-        activeSessionId = sessionId
+        sessionMutex.withLock {
+            val now = System.currentTimeMillis()
+            val session = db.chatDao().getSessionById(sessionId) ?: return@withLock emptyList()
+            val updated = session.copy(
+                lastAt = now,
+                expiresAt = now + THIRTY_DAYS_MS
+            )
+            db.chatDao().updateSession(updated)
+            activeSessionId = sessionId
+            bumpSessionVersion()
 
-        val recentEntities = db.chatDao().getRecentMessagesForSession(sessionId, 20).reversed()
-        recentEntities.map {
-            ChatMessage(id = it.id, fromUser = it.fromUser, text = it.text, time = it.time)
+            val recentEntities = db.chatDao().getRecentMessagesForSession(sessionId, 20).reversed()
+            recentEntities.map {
+                ChatMessage(id = it.id, fromUser = it.fromUser, text = it.text, time = it.time)
+            }
         }
     }
 
@@ -237,25 +295,47 @@ class ChatRepositoryImpl(
     }
 
     override suspend fun deleteSession(sessionId: Long) = withContext(Dispatchers.IO) {
-        db.chatDao().deleteSession(sessionId)
-        if (activeSessionId == sessionId) {
-            activeSessionId = null
+        sessionMutex.withLock {
+            db.chatDao().deleteSession(sessionId)
+            if (activeSessionId == sessionId) {
+                activeSessionId = null
+                bumpSessionVersion()
+            }
         }
     }
 
     override suspend fun cleanupExpiredData(now: Long) = withContext(Dispatchers.IO) {
-        val thirtyDaysAgo = now - (30L * 24 * 60 * 60 * 1000L)
-        val deletedSessions = db.chatDao().deleteExpiredSessions(now)
-        val deletedQuickCalls = db.chatDao().deleteOldQuickCalls(now - TWENTY_FOUR_HOURS_MS)
-        val deletedMessages = db.chatDao().deleteOldMessages(thirtyDaysAgo)
-        val deletedLogs = db.logDao().deleteOldLogs(thirtyDaysAgo)
-        Log.i("ChatRepository", "Cleanup: $deletedSessions sessions, $deletedQuickCalls quick calls, $deletedMessages messages, $deletedLogs logs removed.")
-        ChatRepository.CleanupResult(
-            deletedSessions = deletedSessions,
-            deletedQuickCalls = deletedQuickCalls,
-            deletedMessages = deletedMessages,
-            deletedLogs = deletedLogs
-        )
+        val thirtyDaysAgo = now - THIRTY_DAYS_MS
+        sessionMutex.withLock {
+            val result = db.withTransaction {
+                val activeExpired = activeSessionId?.let { id ->
+                    val s = db.chatDao().getSessionById(id)
+                    s != null && s.expiresAt <= now
+                } ?: false
+
+                val deletedMessages = db.chatDao().countMessagesInExpiredSessions(now)
+                val deletedSessions = db.chatDao().deleteExpiredSessions(now)
+                val deletedQuickCalls = db.chatDao().deleteOldQuickCalls(now - TWENTY_FOUR_HOURS_MS)
+                val deletedLogs = db.logDao().deleteOldLogs(thirtyDaysAgo)
+
+                if (activeExpired) {
+                    activeSessionId = null
+                    bumpSessionVersion()
+                }
+
+                ChatRepository.CleanupResult(
+                    deletedSessions = deletedSessions,
+                    deletedQuickCalls = deletedQuickCalls,
+                    deletedMessages = deletedMessages,
+                    deletedLogs = deletedLogs
+                )
+            }
+            Log.i(
+                "ChatRepository",
+                "Cleanup: ${result.deletedSessions} sessions, ${result.deletedQuickCalls} quick calls, ${result.deletedMessages} messages, ${result.deletedLogs} logs removed."
+            )
+            result
+        }
     }
 
     override suspend fun updateMemory(key: String, newValue: String, type: String, source: String) = withContext(Dispatchers.IO) {

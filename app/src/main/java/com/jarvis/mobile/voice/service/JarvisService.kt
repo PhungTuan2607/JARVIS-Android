@@ -299,9 +299,24 @@ class JarvisService : Service() {
         private const val TIMEOUT_THINKING_MS = 90000L
         private const val TTS_AUDIO_TAIL_DELAY_MS = 300L
         private const val MAX_HISTORY_MESSAGES = 10
-        private const val SESSION_TIMEOUT_MS = 3 * 60 * 1000L
-        const val OWNER_SESSION_TTL_MS = 15 * 60 * 1000L
+        private const val SESSION_TIMEOUT_MS = 30 * 60 * 1000L
+        /** Extended sliding owner session TTL (60 minutes from last authenticated activity). */
+        const val OWNER_SESSION_TTL_MS = 60 * 60 * 1000L
+        /** Maximum absolute lifetime of a voice/face owner session without re-verification (4 hours). */
+        const val OWNER_SESSION_MAX_AGE_MS = 4 * 60 * 60 * 1000L
         private const val NOTIFICATION_REFRESH_INTERVAL_MS = 60_000L
+
+        fun computeOwnerExpiresAt(
+            verifiedAtElapsedMs: Long,
+            lastActivityAtElapsedMs: Long = verifiedAtElapsedMs,
+            ttlMs: Long = OWNER_SESSION_TTL_MS,
+            maxAgeMs: Long = OWNER_SESSION_MAX_AGE_MS
+        ): Long {
+            if (verifiedAtElapsedMs <= 0L) return 0L
+            val slidingExpiry = lastActivityAtElapsedMs + ttlMs
+            val absoluteExpiry = verifiedAtElapsedMs + maxAgeMs
+            return minOf(slidingExpiry, absoluteExpiry)
+        }
 
         fun computeOwnerRemainingMinutes(
             ownerVerifiedAtElapsedMs: Long,
@@ -399,20 +414,78 @@ class JarvisService : Service() {
 
     private val binder = LocalBinder()
 
-    /** True only during a short session following successful speaker verification from a speech source. */
+    private val _ownerSessionState = MutableStateFlow(OwnerSessionState())
+    val ownerSessionState: StateFlow<OwnerSessionState> = _ownerSessionState.asStateFlow()
+
+    /** True only during an active sliding session following successful speaker/face/trusted-BT verification. */
     fun isOwnerSessionAuthenticated(): Boolean {
-        if (!WakeSource.fromString(lastSpeakerSource).allowsSpeakerVerification()) return false
-        val verifiedAt = ownerVerifiedAtElapsedMs
-        val ageMs = SystemClock.elapsedRealtime() - verifiedAt
-        return lastSpeakerIsOwner && verifiedAt > 0L && ownerVerifiedId != null && ageMs in 0..OWNER_SESSION_TTL_MS
+        val now = SystemClock.elapsedRealtime()
+        val current = _ownerSessionState.value
+        if (current.isValidAt(now)) return true
+        if (current.isAuthenticated && now >= current.expiresAtElapsedMs) {
+            revokeOwnerSession("expired")
+        }
+        return false
     }
 
     fun getVerifiedOwnerId(): Int? {
-        return if (isOwnerSessionAuthenticated()) ownerVerifiedId else null
+        return if (isOwnerSessionAuthenticated()) _ownerSessionState.value.ownerId else null
     }
 
     fun getOwnerVerifiedAtElapsedMs(): Long {
-        return if (isOwnerSessionAuthenticated()) ownerVerifiedAtElapsedMs else 0L
+        return if (isOwnerSessionAuthenticated()) _ownerSessionState.value.verifiedAtElapsedMs else 0L
+    }
+
+    private fun grantOwnerSession(
+        ownerId: Int,
+        source: WakeSource,
+        grantedByTrustedBt: Boolean = false,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ) {
+        lastSpeakerIsOwner = true
+        lastSpeakerOwnerId = ownerId
+        ownerVerifiedAtElapsedMs = nowElapsedMs
+        ownerVerifiedId = ownerId
+        ownerGrantedByTrustedBt = grantedByTrustedBt
+        val expiresAt = computeOwnerExpiresAt(
+            verifiedAtElapsedMs = nowElapsedMs,
+            lastActivityAtElapsedMs = nowElapsedMs
+        )
+        _ownerSessionState.value = OwnerSessionState(
+            isAuthenticated = true,
+            ownerId = ownerId,
+            source = source,
+            verifiedAtElapsedMs = nowElapsedMs,
+            lastActivityAtElapsedMs = nowElapsedMs,
+            expiresAtElapsedMs = expiresAt
+        )
+    }
+
+    private fun touchOwnerSession(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        val current = _ownerSessionState.value
+        if (!current.isValidAt(nowElapsedMs)) return
+        val newExpiresAt = computeOwnerExpiresAt(
+            verifiedAtElapsedMs = current.verifiedAtElapsedMs,
+            lastActivityAtElapsedMs = nowElapsedMs
+        )
+        _ownerSessionState.value = current.copy(
+            lastActivityAtElapsedMs = nowElapsedMs,
+            expiresAtElapsedMs = newExpiresAt
+        )
+    }
+
+    fun revokeOwnerSession(reason: String = "manual") {
+        val wasActive = _ownerSessionState.value.isAuthenticated || lastSpeakerIsOwner
+        ownerGrantedByTrustedBt = false
+        lastSpeakerIsOwner = false
+        lastSpeakerOwnerId = null
+        ownerVerifiedAtElapsedMs = 0L
+        ownerVerifiedId = null
+        _ownerSessionState.value = OwnerSessionState()
+        cancelOwnerNotificationRefresh()
+        if (wasActive) {
+            Log.i(TAG, "Owner session revoked (reason=$reason)")
+        }
     }
 
     @Volatile
@@ -612,6 +685,7 @@ class JarvisService : Service() {
     private var listeningSetupJob: Job? = null
     private var currentThinkingRequestId = 0L
     private val sessionHistory = mutableListOf<ChatMessage>()
+    private var lastObservedSessionVersion = -1L
     private var lastInteractionTimeMs = 0L
     private var activeErrorSpeech = false
     // Cờ đánh dấu JARVIS đang chuẩn bị phát câu hỏi xin phép phê duyệt qua TTS
@@ -743,13 +817,7 @@ class JarvisService : Service() {
                 if (ownerGrantedByTrustedBt &&
                     com.jarvis.mobile.security.TrustedBluetoothHelper.getConnectedTrustedDeviceName(this) == null
                 ) {
-                    Log.i(TAG, "Trusted BT disconnected -> revoking BT-granted Owner session")
-                    ownerGrantedByTrustedBt = false
-                    lastSpeakerIsOwner = false
-                    lastSpeakerOwnerId = null
-                    ownerVerifiedAtElapsedMs = 0L
-                    ownerVerifiedId = null
-                    cancelOwnerNotificationRefresh()
+                    revokeOwnerSession("trusted_bt_disconnected")
                     updateNotificationContent(_state.value)
                 }
                 val wasListening = _state.value is JarvisState.Listening
@@ -875,7 +943,8 @@ class JarvisService : Service() {
             memoryRepository = db?.let { MemoryRepositoryImpl(it) },
             usageRepository = db?.let { UsageRepositoryImpl(it) }
         )
-        chatRepo = db?.let { ChatRepositoryImpl(it) }
+        chatRepo = (applicationContext as? com.jarvis.mobile.JarvisApplication)?.container?.chatRepository
+            ?: db?.let { ChatRepositoryImpl(it) }
 
         val speakersDb = runCatching { SpeakersDatabase.getInstance(this) }
             .onFailure { Log.e("DatabaseInit", "Unable to open speakers.db; owner verification will fail closed", it) }
@@ -1297,22 +1366,17 @@ class JarvisService : Service() {
                     ?: "Chủ nhân $faceOwnerId"
                 Log.i(TAG, "FACE_VERIFY_RESULT verified=$verified ownerId=$faceOwnerId label=$faceOwnerLabel method=$method detectedMs=$detectedMs")
                 if (verified) {
-                    lastSpeakerIsOwner = true
-                    lastSpeakerOwnerId = faceOwnerId
                     lastSpeakerName = "$faceOwnerLabel ($method)"
-                    ownerVerifiedAtElapsedMs = SystemClock.elapsedRealtime()
-                    ownerVerifiedId = faceOwnerId
-                    ownerGrantedByTrustedBt = false
+                    grantOwnerSession(
+                        ownerId = faceOwnerId,
+                        source = WakeSource.WAKE_WORD,
+                        grantedByTrustedBt = false
+                    )
                     scheduleOwnerNotificationRefresh()
                     triggerHapticFeedback(HapticPattern.TICK)
                     playVerifyTone(passed = true)
                 } else {
-                    lastSpeakerIsOwner = false
-                    lastSpeakerOwnerId = null
-                    ownerVerifiedAtElapsedMs = 0L
-                    ownerVerifiedId = null
-                    ownerGrantedByTrustedBt = false
-                    cancelOwnerNotificationRefresh()
+                    revokeOwnerSession("face_verify_failed")
                 }
                 updateNotificationContent(_state.value)
                 mainHandler.postDelayed({
@@ -1676,12 +1740,12 @@ class JarvisService : Service() {
                     .getConnectedTrustedDeviceName(this@JarvisService)
                 if (trustedBt != null) {
                     isVerifyingSpeaker = false
-                    lastSpeakerIsOwner = true
-                    lastSpeakerOwnerId = 1
                     lastSpeakerName = "Ngài ($trustedBt)"
-                    ownerVerifiedAtElapsedMs = SystemClock.elapsedRealtime()
-                    ownerVerifiedId = 1
-                    ownerGrantedByTrustedBt = true
+                    grantOwnerSession(
+                        ownerId = 1,
+                        source = wakeSource,
+                        grantedByTrustedBt = true
+                    )
                     scheduleOwnerNotificationRefresh()
                     triggerHapticFeedback(HapticPattern.TICK)
                     playVerifyTone(passed = true)
@@ -1693,8 +1757,11 @@ class JarvisService : Service() {
 
                 if (isOwnerSessionAuthenticated()) {
                     isVerifyingSpeaker = false
+                    touchOwnerSession()
+                    scheduleOwnerNotificationRefresh()
+                    updateNotificationContent(JarvisState.Handoff)
                     triggerHapticFeedback(HapticPattern.TICK)
-                    Log.i(TAG, "OWNER_SESSION_ACTIVE -> skipping face popup & starting listening")
+                    Log.i(TAG, "OWNER_SESSION_ACTIVE -> extending sliding window & starting listening")
                     mainHandler.postDelayed({ transitionToListening(detectedMs) }, 80L)
                     return@launch
                 }
@@ -1775,20 +1842,18 @@ class JarvisService : Service() {
                 }
 
                 lastSpeakerVerifyScore = verifyScore
-                lastSpeakerIsOwner = isOwner
-                lastSpeakerOwnerId = ownerId
                 lastSpeakerName = ownerName
                 if (isOwner && ownerId != null) {
-                    ownerVerifiedAtElapsedMs = SystemClock.elapsedRealtime()
-                    ownerVerifiedId = ownerId
-                    ownerGrantedByTrustedBt = false
+                    grantOwnerSession(
+                        ownerId = ownerId,
+                        source = wakeSource,
+                        grantedByTrustedBt = false
+                    )
                     triggerHapticFeedback(HapticPattern.TICK)
                     playVerifyTone(passed = true)
                     scheduleOwnerNotificationRefresh()
                 } else {
-                    ownerVerifiedAtElapsedMs = 0L
-                    ownerVerifiedId = null
-                    cancelOwnerNotificationRefresh()
+                    revokeOwnerSession("speaker_verify_rejected")
                     if (wakeSource == WakeSource.WAKE_WORD) {
                         // Silently reject non-owner / false wake triggers and return to Standby
                         // without haptic, tone, FaceVerify popup, or PUBLIC listening fallback.
@@ -2091,6 +2156,29 @@ class JarvisService : Service() {
         }
     }
 
+    private suspend fun getActiveSessionHistorySynced(): List<ChatMessage> {
+        val now = System.currentTimeMillis()
+        val repo = chatRepo
+        val currentVersion = repo?.sessionVersion?.value ?: -1L
+        val timedOut = lastInteractionTimeMs > 0L && (now - lastInteractionTimeMs > SESSION_TIMEOUT_MS)
+        if (repo != null && (currentVersion != lastObservedSessionVersion || timedOut || sessionHistory.isEmpty())) {
+            val loaded = runCatching {
+                repo.getRecentActiveMessages(limit = MAX_HISTORY_MESSAGES, now = now)
+            }.getOrNull()
+            if (loaded != null) {
+                sessionHistory.clear()
+                sessionHistory.addAll(loaded)
+                lastObservedSessionVersion = currentVersion
+            } else if (timedOut) {
+                sessionHistory.clear()
+            }
+        } else if (timedOut) {
+            sessionHistory.clear()
+        }
+        lastInteractionTimeMs = now
+        return sessionHistory.toList()
+    }
+
     private fun getActiveSessionHistory(): List<ChatMessage> {
         val now = System.currentTimeMillis()
         if (now - lastInteractionTimeMs > SESSION_TIMEOUT_MS) {
@@ -2188,7 +2276,7 @@ class JarvisService : Service() {
         thinkingJob = scope.launch {
             try {
                 val currentBrain = brain
-                val currentHistory = getActiveSessionHistory()
+                val currentHistory = getActiveSessionHistorySynced()
 
                 (currentBrain as? LocalBrain)?.onStatusUpdate = { status ->
                     if (currentThinkingRequestId == requestId) {
@@ -3002,7 +3090,7 @@ class JarvisService : Service() {
 
         val isOwnerActive = isOwnerSessionAuthenticated()
         val remainingMinutes = if (isOwnerActive) {
-            computeOwnerRemainingMinutes(ownerVerifiedAtElapsedMs, SystemClock.elapsedRealtime())
+            _ownerSessionState.value.remainingMinutesAt(SystemClock.elapsedRealtime())
         } else {
             0
         }

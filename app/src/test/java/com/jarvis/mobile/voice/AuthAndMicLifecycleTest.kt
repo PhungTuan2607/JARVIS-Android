@@ -160,14 +160,51 @@ class AuthAndMicLifecycleTest {
 
     @Test
     fun ownerRemainingMinutesCountdownComputesProperly() {
-        val ttl = JarvisService.OWNER_SESSION_TTL_MS // 15 minutes
+        val ttl = JarvisService.OWNER_SESSION_TTL_MS // 60 minutes
         val verifiedAt = 10_000L
 
-        assertEquals(15, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + 1_000L, ttl))
-        assertEquals(14, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + 61_000L, ttl))
+        assertEquals(60L * 60 * 1000L, ttl)
+        assertEquals(60, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + 1_000L, ttl))
+        assertEquals(59, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + 61_000L, ttl))
         assertEquals(1, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + ttl - 1_000L, ttl))
         assertEquals(0, JarvisService.computeOwnerRemainingMinutes(verifiedAt, verifiedAt + ttl, ttl))
         assertEquals(0, JarvisService.computeOwnerRemainingMinutes(0L, verifiedAt + 1_000L, ttl))
+    }
+
+    @Test
+    fun ownerSessionSlidingWindowExtendsAndCapsAtMaxAge() {
+        val verifiedAt = 10_000L
+        val ttl = JarvisService.OWNER_SESSION_TTL_MS // 60 minutes
+        val maxAge = JarvisService.OWNER_SESSION_MAX_AGE_MS // 4 hours
+
+        val initialExpiry = JarvisService.computeOwnerExpiresAt(verifiedAt, verifiedAt, ttl, maxAge)
+        assertEquals(verifiedAt + ttl, initialExpiry)
+
+        // Activity at +45m slides expiry to +105m
+        val activeAt = verifiedAt + 45L * 60 * 1000L
+        val slidExpiry = JarvisService.computeOwnerExpiresAt(verifiedAt, activeAt, ttl, maxAge)
+        assertEquals(activeAt + ttl, slidExpiry)
+
+        // Activity at +3h50m caps expiry at +4h max age
+        val lateActivity = verifiedAt + (maxAge - 10L * 60 * 1000L)
+        val cappedExpiry = JarvisService.computeOwnerExpiresAt(verifiedAt, lateActivity, ttl, maxAge)
+        assertEquals(verifiedAt + maxAge, cappedExpiry)
+
+        val state = com.jarvis.mobile.voice.service.OwnerSessionState(
+            isAuthenticated = true,
+            ownerId = 1,
+            source = WakeSource.WAKE_WORD,
+            verifiedAtElapsedMs = verifiedAt,
+            lastActivityAtElapsedMs = activeAt,
+            expiresAtElapsedMs = slidExpiry
+        )
+        assertTrue(state.isValidAt(activeAt + 59L * 60 * 1000L))
+        assertFalse(state.isValidAt(slidExpiry))
+        assertEquals(1, state.remainingMinutesAt(activeAt + 59L * 60 * 1000L))
+
+        val nonSpeechState = state.copy(source = WakeSource.CLAP)
+        assertFalse(nonSpeechState.isValidAt(activeAt + 1_000L))
+        assertEquals(0, nonSpeechState.remainingMinutesAt(activeAt + 1_000L))
     }
 
     @Test

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.jarvis.mobile.JarvisApplication
 import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.data.repository.ChatRepositoryImpl
 import com.jarvis.mobile.data.repository.MemoryRepositoryImpl
@@ -20,9 +21,10 @@ class CleanupWorker(
     override suspend fun doWork(): Result {
         Log.d(TAG, "Bắt đầu cleanup...")
         return try {
-            val db = JarvisDatabase.getInstance(applicationContext)
-            val chatRepo = ChatRepositoryImpl(db)
-            val memoryRepo = MemoryRepositoryImpl(db)
+            val appContainer = (applicationContext as? JarvisApplication)?.container
+            val db = appContainer?.database ?: JarvisDatabase.getInstance(applicationContext)
+            val chatRepo = appContainer?.chatRepository ?: ChatRepositoryImpl(db)
+            val memoryRepo = appContainer?.memoryRepository ?: MemoryRepositoryImpl(db)
 
             val cleanupResult = chatRepo.cleanupExpiredData()
             val deletedMemories = memoryRepo.applyRetentionPolicy()

@@ -64,4 +64,31 @@ class ChatRepositoryTest {
         assertEquals(now, resumed.lastAt)
         assertEquals(now + ChatRepository.THIRTY_DAYS_MS, resumed.expiresAt)
     }
+
+    @Test
+    fun testComputeFallbackTitleDoesNotOverwriteExistingOrGeneratedTitle() {
+        // First message replaces default title
+        val first = ChatRepositoryImpl.computeFallbackTitle(
+            question = "Hôm nay thời tiết Hà Nội thế nào?",
+            currentTitle = ChatRepository.DEFAULT_SESSION_TITLE,
+            titleGenerated = false
+        )
+        assertEquals("Hôm nay thời tiết Hà Nội ...", first)
+
+        // Subsequent message must NOT overwrite the already-set fallback title
+        val second = ChatRepositoryImpl.computeFallbackTitle(
+            question = "Ngày mai thì sao?",
+            currentTitle = first,
+            titleGenerated = false
+        )
+        assertEquals(first, second)
+
+        // AI-generated or manually renamed title must NOT be overwritten
+        val aiTitle = ChatRepositoryImpl.computeFallbackTitle(
+            question = "Câu hỏi mới",
+            currentTitle = ChatRepository.DEFAULT_SESSION_TITLE,
+            titleGenerated = true
+        )
+        assertEquals(ChatRepository.DEFAULT_SESSION_TITLE, aiTitle)
+    }
 }

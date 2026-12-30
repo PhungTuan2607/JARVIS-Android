@@ -146,7 +146,9 @@ class HomeViewModel @JvmOverloads constructor(
         Log.e(TAG, "Database initialization failed", e)
         null
     }
-    private val chatRepo: ChatRepository? = chatRepoOverride ?: db?.let { ChatRepositoryImpl(it) }
+    private val chatRepo: ChatRepository? = chatRepoOverride
+        ?: (application as? com.jarvis.mobile.JarvisApplication)?.container?.chatRepository
+        ?: db?.let { ChatRepositoryImpl(it) }
     private val settingsRepo: SettingsRepository? = try { SettingsRepositoryImpl(application) } catch (_: Exception) { null }
     private val memoryRepo = db?.let { MemoryRepositoryImpl(it) }
     private val usageRepo = db?.let { UsageRepositoryImpl(it) }
