@@ -3,15 +3,21 @@ package com.jarvis.mobile.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
+import com.jarvis.mobile.ui.home.JC
 
 private val JarvisColors = darkColorScheme(
-    primary = Color(0xFF42D9FF),
-    background = Color(0xFF050D19),
-    surface = Color(0xFF0D1B2A),
-    onPrimary = Color(0xFF00131C),
-    onBackground = Color(0xFFE5F4FF),
-    onSurface = Color(0xFFE5F4FF)
+    primary = JC.Blue,
+    secondary = JC.Teal,
+    tertiary = JC.Purple,
+    background = JC.Bg,
+    surface = JC.Card,
+    surfaceVariant = JC.ChipOff,
+    outline = JC.Line,
+    error = JC.Red,
+    onPrimary = JC.OnBlue,
+    onBackground = JC.TextMain,
+    onSurface = JC.TextMain,
+    onSurfaceVariant = JC.TextDim,
 )
 
 @Composable

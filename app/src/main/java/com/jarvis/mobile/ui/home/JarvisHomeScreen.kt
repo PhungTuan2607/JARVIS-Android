@@ -34,9 +34,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -190,15 +192,6 @@ fun JarvisHomeScreen(
     val anchors = remember { AnchorBook() }
     var frameNanos by remember { mutableLongStateOf(0L) }
     val startNanos = remember { System.nanoTime() }
-    LaunchedEffect(Unit) {
-        var last = 0L
-        while (true) withFrameNanos { now ->
-            val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceAtMost(0.05f)
-            last = now
-            field.step(dt)
-            frameNanos = now
-        }
-    }
     fun clock() = (frameNanos - startNanos).coerceAtLeast(0L) / 1e9f
 
     // ---------- Kéo xuống ----------
@@ -223,20 +216,32 @@ fun JarvisHomeScreen(
     LaunchedEffect(panel) {
         if (panel != null) {
             shownPanel = panel
-            pan.animateTo(1f, tween(700, easing = FastOutSlowInEasing))
+            pan.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
         } else {
-            pan.animateTo(0f, tween(450, easing = FastOutSlowInEasing))
+            pan.animateTo(0f, tween(320, easing = FastOutSlowInEasing))
             shownPanel = null
         }
     }
     var menuPoke by remember { mutableIntStateOf(0) }
     LaunchedEffect(menuOpen, panel, menuPoke) {
-        if (menuOpen && panel == null) { delay(6000.milliseconds); menuOpen = false }
+        if (menuOpen && panel == null) { delay(10000.milliseconds); menuOpen = false }
     }
     fun closeAll() { panel = null; menuOpen = false }
     val mm = menu.value
     val mmE = introSmooth(0f, 1f, mm)
     val pe = introSmooth(0f, 1f, pan.value)
+    // Tạm dừng loop vẽ hạt nền khi panel đang mở kín để tránh tốn GPU và giật/delay.
+    val panelCoversHome = shownPanel != null && pan.value >= 0.99f
+    LaunchedEffect(panelCoversHome) {
+        if (panelCoversHome) return@LaunchedEffect
+        var last = 0L
+        while (true) withFrameNanos { now ->
+            val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceAtMost(0.05f)
+            last = now
+            field.step(dt)
+            frameNanos = now
+        }
+    }
 
     BackHandler(enabled = ui.preview != null || panel != null || menuOpen || pull.targetValue > 0f) {
         when {
@@ -325,10 +330,15 @@ fun JarvisHomeScreen(
         val wPx = with(density) { w.toPx() }
         val dp1 = density.density
 
-        OwnerSessionBadge(
-            isActive = isOwnerSessionActive,
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp)
-        )
+        if (!introRunning && shownPanel == null) {
+            OwnerSessionBadge(
+                isActive = isOwnerSessionActive,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 8.dp, end = 12.dp)
+                    .graphicsLayer { alpha = 1f - pe },
+            )
+        }
 
         // Quầng sáng nền trong cảnh mở
         if (introRunning) {
@@ -339,30 +349,32 @@ fun JarvisHomeScreen(
             }
         }
 
-        // Vòng hạt
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .offset(y = orbTop)
-                .size(orbSize)
-                .graphicsLayer {
-                    val k = s * iS
-                    scaleX = k; scaleY = k
-                    translationY = (cy - cyClosed).toPx()
-                    alpha = (1 - pe) * iO
-                }
-                .clickable(
-                    enabled = !menuOpen && panel == null && p < 0.01f,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClickLabel = "Mở menu",
-                    onClick = ::onOrbTap,
-                ),
-        ) {
-            VoiceOrb(
-                level = ui.audioLevel, state = orbState, size = orbSize, tint = tint,
-                wobble = if (introRunning) introWobble(ti) else 1f,
-            )
+        // Vòng hạt (ngừng compose/vẽ khi panel đã phủ kín để giải phóng GPU)
+        if (!panelCoversHome) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = orbTop)
+                    .size(orbSize)
+                    .graphicsLayer {
+                        val k = s * iS
+                        scaleX = k; scaleY = k
+                        translationY = (cy - cyClosed).toPx()
+                        alpha = (1 - pe) * iO
+                    }
+                    .clickable(
+                        enabled = !menuOpen && panel == null && p < 0.01f,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClickLabel = "Mở menu",
+                        onClick = ::onOrbTap,
+                    ),
+            ) {
+                VoiceOrb(
+                    level = ui.audioLevel, state = orbState, size = orbSize, tint = tint,
+                    wobble = if (introRunning) introWobble(ti) else 1f,
+                )
+            }
         }
 
         // Nhãn trạng thái + chấm wake word
@@ -387,10 +399,22 @@ fun JarvisHomeScreen(
 
         // Phụ đề
         val errorText = (ui.state as? JarvisState.Error)?.message
+        var lastErrorAutoRetryAt by remember { mutableLongStateOf(0L) }
+        LaunchedEffect(ui.state) {
+            if (ui.state is JarvisState.Error) {
+                val now = System.currentTimeMillis()
+                if (now - lastErrorAutoRetryAt > 10_000L) {
+                    lastErrorAutoRetryAt = now
+                    delay(2000.milliseconds)
+                    actions.onMic()
+                }
+            }
+        }
         val thinkingPrompt = (ui.state as? JarvisState.Thinking)?.prompt
         val userLine = ui.partialText.ifBlank { shownTurn.user }
-        val rawReply = errorText
-            ?: if (thinkingPrompt?.isNotBlank() == true) thinkingPrompt
+        val rawReply = if (errorText != null) {
+            "Vừa có lỗi: $errorText\nĐang tự bật lại mic…"
+        } else if (thinkingPrompt?.isNotBlank() == true) thinkingPrompt
             else if (ui.partialText.isNotBlank()) ""
             else shownTurn.reply
         val replyLine = if (orbState == OrbState.Speaking || ui.state is JarvisState.Speaking) {
@@ -439,13 +463,21 @@ fun JarvisHomeScreen(
         // Danh sách chat khi kéo xuống
         val orbit = split.orbit
         val edge = with(density) { 14.dp.toPx() }
+        val pullScroll = rememberScrollState()
+        LaunchedEffect(p) {
+            if (p < 0.05f && pullScroll.value != 0) pullScroll.scrollTo(0)
+        }
         Column(
             Modifier
                 .fillMaxWidth()
                 .offset(y = listTop)
                 .height(listHeight)
                 .padding(horizontal = 16.dp)
-                .clipToBounds(),
+                .clipToBounds()
+                .then(
+                    if (p > 0.95f) Modifier.verticalScroll(pullScroll, reverseScrolling = true)
+                    else Modifier
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
         ) {
             orbit.forEachIndexed { i, m ->
@@ -501,13 +533,21 @@ fun JarvisHomeScreen(
 
         // Nội dung panel
         shownPanel?.let { sp ->
+            val logDocked = sp == HomePanel.Log && pan.value >= 0.99f
             Box(
                 Modifier
                     .fillMaxSize()
-                    .padding(top = 96.dp)
+                    // LogPanel đặt top = 76.dp (đúng đáy nút ( ↺ ) ở 48.dp + bán kính 28.dp)
+                    // để sợi wobble nằm 100% trong khung, không bao giờ bị cắt khi alpha < 1f.
+                    .padding(top = if (sp == HomePanel.Log) 76.dp else 96.dp)
                     .graphicsLayer {
-                        alpha = introSmooth(0.35f, 1f, pan.value)
-                        translationY = (36.dp * (1 - pe)).toPx()
+                        if (sp == HomePanel.Log) {
+                            alpha = 1f
+                            translationY = 0f
+                        } else {
+                            alpha = introSmooth(0.35f, 1f, pan.value)
+                            translationY = (36.dp * (1 - pe)).toPx()
+                        }
                     },
             ) {
                 when (sp) {
@@ -519,11 +559,8 @@ fun JarvisHomeScreen(
                         onSttEngineChange = actions::onSttEngineChange,
                         onVoiceProfileSelected = actions::onVoiceProfileSelected,
                         onAddVocabulary = actions::onAddVocabulary,
-                        onEnrollOwnerVoice = actions::onEnrollOwnerVoice,
-                        onEnrollOwnerVoiceById = actions::onEnrollOwnerVoice,
                         onDeleteOwnerVoice = actions::onDeleteOwnerVoice,
                         onCancelOwnerEnrollment = actions::onCancelOwnerEnrollment,
-                        enrollmentState = enrollmentState,
                         isOwnerVoiceEnrolled = isOwnerVoiceEnrolled,
                         ownerList = ui.ownerList,
                         wizardState = wizardState,
@@ -537,7 +574,7 @@ fun JarvisHomeScreen(
                     )
                     HomePanel.Keyboard -> KeyboardPanel(ui, actions)
                     HomePanel.NewChat -> NewChatPanel(ui.currentSession, ui.messages.size) { actions.onNewSession(); closeAll() }
-                    HomePanel.Log -> LogPanel(ui, actions, onResumed = ::closeAll)
+                    HomePanel.Log -> LogPanel(ui, actions, onResumed = ::closeAll, isDocked = logDocked)
                 }
             }
         }
@@ -560,7 +597,7 @@ fun JarvisHomeScreen(
                 }
                 Satellite(
                     icon = icon, label = label, on = on || shownPanel == k, off = off,
-                    enabled = !introRunning && (mm > 0.1f || shownPanel != null),
+                    enabled = !introRunning && (if (shownPanel != null) shownPanel == k else mm > 0.1f),
                     onClick = { onSatellite(k) },
                     modifier = Modifier
                         .offset {
@@ -678,8 +715,6 @@ fun JarvisHomeScreen(
     }
 }
 
-fun BoxWithConstraints(modifier: Modifier, content: () -> Unit) {}
-
 internal fun formatApprovalMessage(toolName: String, jsonPayload: String): String {
     val json = try {
         if (jsonPayload.isNotBlank()) JSONObject(jsonPayload) else null
@@ -694,7 +729,6 @@ internal fun formatApprovalMessage(toolName: String, jsonPayload: String): Strin
         "delete_all_memories" -> "Xóa toàn bộ trí nhớ"
         "wipe_data" -> "Xóa toàn bộ dữ liệu ứng dụng (KHÔNG THỂ HOÀN TÁC)"
         "export_master_key" -> "Xuất khóa chính (dữ liệu nhạy cảm)"
-        "test_biometric_action" -> "Thử nghiệm sinh trắc học (test)"
         "create_automation", "create_workflow" -> {
             val name = json?.optString("name", "")
                 ?.ifBlank { json.optString("title", "") }
@@ -788,7 +822,14 @@ private fun FlyingBubble(m: ChatMessage, alpha: Float, onPlaced: (LayoutCoordina
                 .padding(horizontal = 13.dp, vertical = 9.dp),
         ) {
             SelectionContainer {
-                Text(m.text, color = if (m.fromUser) JC.TextMain else JC.TextBody, fontSize = 14.sp, lineHeight = 20.sp)
+                Text(
+                    m.text,
+                    color = if (m.fromUser) JC.TextMain else JC.TextBody,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

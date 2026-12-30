@@ -199,8 +199,17 @@ interface HomeActions {
     fun onGetProposalHistory(proposalId: Long, onResult: (List<ProposalHistoryEntity>) -> Unit = {}) {}
     fun onUpdateMemory(key: String, newValue: String, type: String, source: String) {}
     fun onDeleteMemory(key: String) {}
+    fun onAddTodo(title: String) {}
     fun onCompleteTodo(id: Long) {}
     fun onDeleteTodo(id: Long) {}
+    fun onAddNote(title: String, content: String) {}
+    fun onDeleteNote(id: Long) {}
+    fun onAddReminder(title: String, targetEpochMillis: Long, isAlarm: Boolean = false) {}
+    fun onCompleteReminder(id: Long) {}
+    fun onDeleteReminder(id: Long) {}
+    fun onCancelTask(taskId: String) {}
+    fun onDeleteTask(taskId: String) {}
+    fun onClearFinishedTasks() {}
     fun onImportDocument(uri: Uri) {}
     fun onDeleteDocument(documentId: Long) {}
     fun onReindexDocument(documentId: Long, onResult: (Boolean) -> Unit = {}) {}

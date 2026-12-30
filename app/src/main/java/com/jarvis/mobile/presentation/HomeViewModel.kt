@@ -1814,6 +1814,18 @@ class HomeViewModel @JvmOverloads constructor(
         onDeleteOwnerVoice(1) {}
     }
 
+    override fun onAddTodo(title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.todoDao()?.insert(TodoEntity(title = clean))
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to add Todo", e)
+            }
+        }
+    }
+
     override fun onCompleteTodo(id: Long) {
         viewModelScope.launch(ioDispatcher) {
             try {
@@ -1830,6 +1842,118 @@ class HomeViewModel @JvmOverloads constructor(
                 db?.todoDao()?.deleteById(id)
             } catch (e: Exception) {
                 Log.e(TAG, "Unable to delete Todo $id", e)
+            }
+        }
+    }
+
+    override fun onAddNote(title: String, content: String) {
+        val cleanTitle = title.trim()
+        val cleanContent = content.trim()
+        if (cleanTitle.isEmpty() && cleanContent.isEmpty()) return
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.noteDao()?.insert(
+                    NoteEntity(
+                        title = cleanTitle.ifEmpty { "Ghi chú" },
+                        content = cleanContent
+                    )
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to add Note", e)
+            }
+        }
+    }
+
+    override fun onDeleteNote(id: Long) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.noteDao()?.deleteById(id)
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to delete Note $id", e)
+            }
+        }
+    }
+
+    override fun onAddReminder(title: String, targetEpochMillis: Long, isAlarm: Boolean) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val id = db?.reminderDao()?.insert(
+                    ReminderEntity(
+                        title = cleanTitle,
+                        targetEpochMillis = targetEpochMillis,
+                        isAlarm = isAlarm
+                    )
+                ) ?: return@launch
+                val scheduler = com.jarvis.mobile.reminder.ReminderScheduler(getApplication())
+                if (scheduler.canScheduleExactAlarms()) {
+                    scheduler.scheduleReminder(
+                        id = id,
+                        title = cleanTitle,
+                        targetEpochMillis = targetEpochMillis,
+                        isAlarm = isAlarm
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to add Reminder", e)
+            }
+        }
+    }
+
+    override fun onCompleteReminder(id: Long) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.reminderDao()?.markCompleted(id)
+                com.jarvis.mobile.reminder.ReminderScheduler(getApplication()).cancelReminder(id)
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to complete Reminder $id", e)
+            }
+        }
+    }
+
+    override fun onDeleteReminder(id: Long) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                com.jarvis.mobile.reminder.ReminderScheduler(getApplication()).cancelReminder(id)
+                db?.reminderDao()?.deleteById(id)
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to delete Reminder $id", e)
+            }
+        }
+    }
+
+    override fun onCancelTask(taskId: String) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.taskDao()?.updateTaskStatus(
+                    taskId = taskId,
+                    status = "CANCELLED",
+                    progress = 0,
+                    result = "Đã hủy bởi người dùng"
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to cancel Task $taskId", e)
+            }
+        }
+    }
+
+    override fun onDeleteTask(taskId: String) {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.taskDao()?.deleteTaskById(taskId)
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to delete Task $taskId", e)
+            }
+        }
+    }
+
+    override fun onClearFinishedTasks() {
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                db?.taskDao()?.clearFinishedTasks()
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to clear finished tasks", e)
             }
         }
     }

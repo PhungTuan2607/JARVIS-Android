@@ -27,7 +27,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -136,7 +136,7 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
                     Icon(
                         imageVector = Icons.Default.Favorite,
                         contentDescription = null,
-                        tint = Color(0xFFEF4444),
+                        tint = JC.Red,
                         modifier = Modifier.padding(end = 8.dp)
                     )
                     Text(
@@ -161,7 +161,7 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
                             }
                         },
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(34.dp)
+                        modifier = Modifier.height(42.dp)
                     ) {
                         Text(text = "Chạy chẩn đoán ngay", fontSize = 11.sp, color = JC.TextMain)
                     }
@@ -181,15 +181,7 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
 
         // 1. Current Health Snapshot Card
         item {
-            if (currentSnapshot != null) {
-                HealthStatusCard(currentSnapshot)
-            } else {
-                Text(
-                    text = if (isLoading) "Đang tải dữ liệu sức khỏe..." else "Chưa có dữ liệu snapshot",
-                    color = JC.TextDim,
-                    fontSize = 14.sp
-                )
-            }
+            HealthStatusCard(currentSnapshot)
         }
 
         // 2. Open Capability Gaps Section
@@ -276,9 +268,9 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
 @Composable
 private fun HealthStatusCard(snapshot: SystemHealthSnapshot) {
     val statusColor = when (snapshot.healthStatus) {
-        HealthStatus.HEALTHY -> Color(0xFF10B981)
-        HealthStatus.DEGRADED -> Color(0xFFF59E0B)
-        HealthStatus.UNHEALTHY -> Color(0xFFEF4444)
+        HealthStatus.HEALTHY -> JC.Green
+        HealthStatus.DEGRADED -> JC.Amber
+        HealthStatus.UNHEALTHY -> JC.Red
     }
 
     Card(
@@ -337,7 +329,7 @@ private fun HealthStatusCard(snapshot: SystemHealthSnapshot) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "Lỗi gần nhất: $formattedError",
-                    color = Color(0xFFEF4444),
+                    color = JC.Red,
                     fontSize = 11.sp,
                     maxLines = 3
                 )
@@ -405,9 +397,9 @@ private fun MetricItem(label: String, value: String) {
 @Composable
 private fun CapabilityGapCard(gap: CapabilityGapEntity) {
     val severityColor = when (gap.severity.uppercase()) {
-        "HIGH", "CRITICAL" -> Color(0xFFEF4444)
-        "MEDIUM" -> Color(0xFFF59E0B)
-        else -> Color(0xFF3B82F6)
+        "HIGH", "CRITICAL" -> JC.Red
+        "MEDIUM" -> JC.Amber
+        else -> JC.Blue
     }
 
     val dateFormat = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault())
@@ -471,11 +463,11 @@ private fun ProposalCard(
     var isExpanded by remember { mutableStateOf(false) }
 
     val statusColor = when (proposal.status.uppercase()) {
-        "APPROVED" -> Color(0xFF10B981)
-        "IMPLEMENTING" -> Color(0xFF06B6D4)
-        "IMPLEMENTED" -> Color(0xFF8B5CF6)
-        "REJECTED" -> Color(0xFFEF4444)
-        else -> Color(0xFFF59E0B) // PENDING
+        "APPROVED" -> JC.Green
+        "IMPLEMENTING" -> JC.Teal
+        "IMPLEMENTED" -> JC.Purple
+        "REJECTED" -> JC.Red
+        else -> JC.Amber // PENDING
     }
 
     val evidenceSummary = remember(proposal.evidenceJson) {
@@ -541,7 +533,7 @@ private fun ProposalCard(
 
             if (evidenceSummary.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = evidenceSummary, color = Color(0xFF38BDF8), fontSize = 11.sp)
+                Text(text = evidenceSummary, color = JC.BlueLight, fontSize = 11.sp)
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -580,9 +572,9 @@ private fun ProposalCard(
                                         onRefresh()
                                     }
                                 },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = JC.Red),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(34.dp)
+                                modifier = Modifier.height(42.dp)
                             ) {
                                 Icon(imageVector = Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(2.dp))
@@ -598,9 +590,9 @@ private fun ProposalCard(
                                         onRefresh()
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                colors = ButtonDefaults.buttonColors(containerColor = JC.Green),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(34.dp)
+                                modifier = Modifier.height(42.dp)
                             ) {
                                 Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(2.dp))
@@ -616,11 +608,11 @@ private fun ProposalCard(
                                         onRefresh()
                                     }
                                 },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = JC.Red),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(34.dp)
+                                modifier = Modifier.height(42.dp)
                             ) {
-                                Icon(imageVector = Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Icon(imageVector = Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Text(text = "Rollback", fontSize = 11.sp)
                             }
@@ -634,9 +626,9 @@ private fun ProposalCard(
                                         onRefresh()
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4)),
+                                colors = ButtonDefaults.buttonColors(containerColor = JC.Teal),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(34.dp)
+                                modifier = Modifier.height(42.dp)
                             ) {
                                 Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(2.dp))
@@ -652,11 +644,11 @@ private fun ProposalCard(
                                         onRefresh()
                                     }
                                 },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = JC.Red),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(34.dp)
+                                modifier = Modifier.height(42.dp)
                             ) {
-                                Icon(imageVector = Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Icon(imageVector = Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Text(text = "Rollback", fontSize = 11.sp)
                             }
@@ -670,9 +662,9 @@ private fun ProposalCard(
                                         onRefresh()
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6)),
+                                colors = ButtonDefaults.buttonColors(containerColor = JC.Purple),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(34.dp)
+                                modifier = Modifier.height(42.dp)
                             ) {
                                 Icon(imageVector = Icons.Default.Done, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(2.dp))
@@ -684,7 +676,7 @@ private fun ProposalCard(
                             OutlinedButton(
                                 onClick = onShowHistory,
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(34.dp)
+                                modifier = Modifier.height(42.dp)
                             ) {
                                 Icon(imageVector = Icons.Default.History, contentDescription = null, modifier = Modifier.size(14.dp), tint = JC.TextMain)
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -736,11 +728,11 @@ private fun ProposalHistoryDialog(
                     ) {
                         items(historyList) { item ->
                             val typeColor = when (item.changeType) {
-                                "CREATED" -> Color(0xFF3B82F6)
-                                "APPROVED" -> Color(0xFF10B981)
-                                "START_IMPL" -> Color(0xFF06B6D4)
-                                "COMPLETE_IMPL" -> Color(0xFF8B5CF6)
-                                "ROLLBACK", "REJECTED" -> Color(0xFFEF4444)
+                                "CREATED" -> JC.Blue
+                                "APPROVED" -> JC.Green
+                                "START_IMPL" -> JC.Teal
+                                "COMPLETE_IMPL" -> JC.Purple
+                                "ROLLBACK", "REJECTED" -> JC.Red
                                 else -> JC.TextMain
                             }
                             Card(

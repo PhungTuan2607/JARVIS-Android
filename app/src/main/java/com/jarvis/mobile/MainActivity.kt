@@ -49,6 +49,11 @@ import com.jarvis.mobile.voice.service.JarvisState
 
 class MainActivity : FragmentActivity() {
 
+    companion object {
+        @Volatile
+        var isForegroundVisible: Boolean = false
+    }
+
     private var showMicPermissionRationale by mutableStateOf(false)
     private var showFsiPermissionRationale by mutableStateOf(false)
     private var returningFromAppSettings = false
@@ -337,6 +342,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isForegroundVisible = true
         if (returningFromAppSettings) {
             returningFromAppSettings = false
             val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -352,6 +358,11 @@ class MainActivity : FragmentActivity() {
             }
         }
         reschedulePendingReminders()
+    }
+
+    override fun onPause() {
+        isForegroundVisible = false
+        super.onPause()
     }
 
     private fun reschedulePendingReminders() {

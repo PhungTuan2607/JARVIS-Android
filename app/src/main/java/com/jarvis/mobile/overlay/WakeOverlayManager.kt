@@ -19,6 +19,7 @@ import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.TextView
+import com.jarvis.mobile.MainActivity
 import com.jarvis.mobile.R
 import com.jarvis.mobile.voice.service.JarvisState
 
@@ -86,6 +87,14 @@ class WakeOverlayManager(private val context: Context) {
         tvLlmSwitchNotice?.visibility = View.GONE
     }
 
+    private fun isAppInForeground(): Boolean = MainActivity.isForegroundVisible
+
+    private fun getStatusBarHeightPx(): Int {
+        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) context.resources.getDimensionPixelSize(resId)
+        else (28 * context.resources.displayMetrics.density).toInt()
+    }
+
     fun hasOverlayPermission(): Boolean = Settings.canDrawOverlays(context)
 
     fun checkAndRequestPermission() {
@@ -132,6 +141,15 @@ class WakeOverlayManager(private val context: Context) {
         localLlmActive: Boolean = isLocalLlm
     ) {
         if (!hasOverlayPermission()) return
+
+        // Dynamic Island overlay chỉ xuất hiện khi app ở background (không hiện ở foreground).
+        if (isAppInForeground()) {
+            handler.post {
+                if (isPopupShowing) hidePopup()
+                hideCornerDot()
+            }
+            return
+        }
 
         if (lastShownLocalLlm != localLlmActive) {
             updateLlmMode(localLlmActive)
@@ -377,7 +395,7 @@ class WakeOverlayManager(private val context: Context) {
     }
 
     fun showPopup() {
-        if (!hasOverlayPermission()) return
+        if (!hasOverlayPermission() || isAppInForeground()) return
         handler.post {
             if (popupWrapper == null) {
                 createPopupView()
@@ -387,6 +405,7 @@ class WakeOverlayManager(private val context: Context) {
             if (!isPopupShowing && view != null) {
                 try {
                     val density = context.resources.displayMetrics.density
+                    val statusBarHeight = getStatusBarHeightPx()
                     val params = WindowManager.LayoutParams(
                         WindowManager.LayoutParams.MATCH_PARENT,
                         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -395,7 +414,7 @@ class WakeOverlayManager(private val context: Context) {
                         PixelFormat.TRANSLUCENT
                     ).apply {
                         gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                        y = (32 * density).toInt()
+                        y = statusBarHeight + (8 * density).toInt()
                     }
 
                     popupRoot?.apply {
@@ -517,7 +536,7 @@ class WakeOverlayManager(private val context: Context) {
     }
 
     private fun showCornerDot() {
-        if (!hasOverlayPermission() || isPopupShowing) return
+        if (!hasOverlayPermission() || isPopupShowing || isAppInForeground()) return
 
         if (cornerDotView == null) {
             val density = context.resources.displayMetrics.density

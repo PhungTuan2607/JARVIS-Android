@@ -26,7 +26,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
@@ -99,7 +99,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0D1117))
+            .background(JC.Bg)
             .padding(16.dp),
         contentPadding = PaddingValues(bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -109,8 +109,8 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF161B22), shape = RoundedCornerShape(12.dp))
-                    .border(1.dp, Color(0xFF30363D), shape = RoundedCornerShape(12.dp))
+                    .background(JC.Card, shape = RoundedCornerShape(12.dp))
+                    .border(1.dp, JC.CardBorder, shape = RoundedCornerShape(12.dp))
                     .padding(16.dp)
             ) {
                 Column {
@@ -123,7 +123,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                             Icon(
                                 imageVector = Icons.Default.Shield,
                                 contentDescription = null,
-                                tint = Color(0xFF58A6FF),
+                                tint = JC.BlueLight,
                                 modifier = Modifier.size(24.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -142,13 +142,13 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                         Icon(
                             imageVector = if (isGranted) Icons.Default.CheckCircle else Icons.Default.Warning,
                             contentDescription = null,
-                            tint = if (isGranted) Color(0xFF3FB950) else Color(0xFFF85149),
+                            tint = if (isGranted) JC.Green else JC.Red,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (isGranted) "Quyền đọc thông báo: Đã cấp" else "Quyền đọc thông báo: Chưa cấp",
-                            color = if (isGranted) Color(0xFF3FB950) else Color(0xFFF85149),
+                            color = if (isGranted) JC.Green else JC.Red,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -161,11 +161,11 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                             val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                             context.startActivity(intent)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF238636)),
+                        colors = ButtonDefaults.buttonColors(containerColor = JC.Green),
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.OpenInNew,
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                             tint = Color.White
@@ -190,16 +190,16 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                 else -> "Chưa cấp quyền"
             }
             val statusColor = when {
-                !isAvailable -> Color(0xFFD29922)
-                isGranted -> Color(0xFF3FB950)
-                else -> Color(0xFFF85149)
+                !isAvailable -> JC.Amber
+                isGranted -> JC.Green
+                else -> JC.Red
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF161B22), shape = RoundedCornerShape(12.dp))
-                    .border(1.dp, Color(0xFF30363D), shape = RoundedCornerShape(12.dp))
+                    .background(JC.Card, shape = RoundedCornerShape(12.dp))
+                    .border(1.dp, JC.CardBorder, shape = RoundedCornerShape(12.dp))
                     .padding(16.dp)
             ) {
                 Column {
@@ -212,7 +212,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                             Icon(
                                 imageVector = Icons.Default.Favorite,
                                 contentDescription = null,
-                                tint = Color(0xFFEF4444),
+                                tint = JC.Red,
                                 modifier = Modifier.size(22.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -231,9 +231,9 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
-                                checkedTrackColor = Color(0xFF238636),
-                                uncheckedThumbColor = Color(0xFF8B949E),
-                                uncheckedTrackColor = Color(0xFF21262D)
+                                checkedTrackColor = JC.Green,
+                                uncheckedThumbColor = JC.TextDim,
+                                uncheckedTrackColor = JC.ChipOff
                             )
                         )
                     }
@@ -241,7 +241,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Cho phép đọc dữ liệu sức khỏe (bước chân, nhịp tim, giấc ngủ) từ Health Connect.",
-                        color = Color(0xFF8B949E),
+                        color = JC.TextDim,
                         fontSize = 12.sp
                     )
 
@@ -269,11 +269,11 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                             onClick = {
                                 healthPermissionLauncher.launch(healthConnectManager.getRequiredPermissions())
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF238636)),
+                            colors = ButtonDefaults.buttonColors(containerColor = JC.Green),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.OpenInNew,
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                                 tint = Color.White
@@ -288,12 +288,12 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFF0D1117), shape = RoundedCornerShape(8.dp))
+                                .background(JC.Bg, shape = RoundedCornerShape(8.dp))
                                 .padding(10.dp)
                         ) {
                             Text(
                                 text = summaryText,
-                                color = Color(0xFF58A6FF),
+                                color = JC.BlueLight,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -308,8 +308,8 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF161B22), shape = RoundedCornerShape(12.dp))
-                    .border(1.dp, Color(0xFF30363D), shape = RoundedCornerShape(12.dp))
+                    .background(JC.Card, shape = RoundedCornerShape(12.dp))
+                    .border(1.dp, JC.CardBorder, shape = RoundedCornerShape(12.dp))
                     .padding(16.dp)
             ) {
                 Column {
@@ -317,7 +317,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                         Icon(
                             imageVector = Icons.Default.Schedule,
                             contentDescription = null,
-                            tint = Color(0xFFA371F7),
+                            tint = JC.Purple,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -331,7 +331,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Tự động ẩn thông báo proactive không khẩn cấp từ ${String.format(Locale.getDefault(), "%02d:00", startHour)} đến ${String.format(Locale.getDefault(), "%02d:00", endHour)}.",
-                        color = Color(0xFF8B949E),
+                        color = JC.TextDim,
                         fontSize = 13.sp
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -351,11 +351,11 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                                 },
                                 modifier = Modifier.size(28.dp)
                             ) {
-                                Text("<", color = Color(0xFF58A6FF), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text("<", color = JC.BlueLight, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             }
                             Text(
                                 String.format(Locale.getDefault(), "%02d:00", startHour),
-                                color = Color(0xFF58A6FF),
+                                color = JC.BlueLight,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -366,7 +366,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                                 },
                                 modifier = Modifier.size(28.dp)
                             ) {
-                                Text(">", color = Color(0xFF58A6FF), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(">", color = JC.BlueLight, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             }
                         }
 
@@ -380,11 +380,11 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                                 },
                                 modifier = Modifier.size(28.dp)
                             ) {
-                                Text("<", color = Color(0xFF58A6FF), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text("<", color = JC.BlueLight, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             }
                             Text(
                                 String.format(Locale.getDefault(), "%02d:00", endHour),
-                                color = Color(0xFF58A6FF),
+                                color = JC.BlueLight,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -395,7 +395,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                                 },
                                 modifier = Modifier.size(28.dp)
                             ) {
-                                Text(">", color = Color(0xFF58A6FF), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(">", color = JC.BlueLight, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -408,8 +408,8 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF161B22), shape = RoundedCornerShape(12.dp))
-                    .border(1.dp, Color(0xFF30363D), shape = RoundedCornerShape(12.dp))
+                    .background(JC.Card, shape = RoundedCornerShape(12.dp))
+                    .border(1.dp, JC.CardBorder, shape = RoundedCornerShape(12.dp))
                     .padding(16.dp)
             ) {
                 Row(
@@ -424,7 +424,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                         Icon(
                             imageVector = Icons.Default.CalendarMonth,
                             contentDescription = null,
-                            tint = Color(0xFFD29922),
+                            tint = JC.Amber,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -437,7 +437,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                             )
                             Text(
                                 text = "Tự động nhắc nhở trước 30 phút cho các sự kiện sắp diễn ra",
-                                color = Color(0xFF8B949E),
+                                color = JC.TextDim,
                                 fontSize = 12.sp
                             )
                         }
@@ -450,9 +450,9 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                         },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
-                            checkedTrackColor = Color(0xFF238636),
-                            uncheckedThumbColor = Color(0xFF8B949E),
-                            uncheckedTrackColor = Color(0xFF21262D)
+                            checkedTrackColor = JC.Green,
+                            uncheckedThumbColor = JC.TextDim,
+                            uncheckedTrackColor = JC.ChipOff
                         )
                     )
                 }
@@ -464,8 +464,8 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF161B22), shape = RoundedCornerShape(12.dp))
-                    .border(1.dp, Color(0xFF30363D), shape = RoundedCornerShape(12.dp))
+                    .background(JC.Card, shape = RoundedCornerShape(12.dp))
+                    .border(1.dp, JC.CardBorder, shape = RoundedCornerShape(12.dp))
                     .padding(16.dp)
             ) {
                 Column {
@@ -473,7 +473,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                         Icon(
                             imageVector = Icons.Default.History,
                             contentDescription = null,
-                            tint = Color(0xFF58A6FF),
+                            tint = JC.BlueLight,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -490,7 +490,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                     if (ui.proactiveAuditLogs.isEmpty()) {
                         Text(
                             text = "Chưa có nhật ký sự kiện proactive nào.",
-                            color = Color(0xFF8B949E),
+                            color = JC.TextDim,
                             fontSize = 13.sp
                         )
                     } else {
@@ -502,7 +502,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(Color(0xFF0D1117), shape = RoundedCornerShape(8.dp))
+                                        .background(JC.Bg, shape = RoundedCornerShape(8.dp))
                                         .padding(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -518,14 +518,14 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(
                                                 text = if (isAllowed) "TRIGGERED" else "SKIPPED",
-                                                color = if (isAllowed) Color(0xFF3FB950) else Color(0xFFD29922),
+                                                color = if (isAllowed) JC.Green else JC.Amber,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
                                         Text(
                                             text = log.details,
-                                            color = Color(0xFF8B949E),
+                                            color = JC.TextDim,
                                             fontSize = 12.sp,
                                             modifier = Modifier.padding(top = 2.dp)
                                         )
@@ -533,7 +533,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = dateStr,
-                                        color = Color(0xFF8B949E),
+                                        color = JC.TextDim,
                                         fontSize = 11.sp
                                     )
                                 }
@@ -548,7 +548,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
         item {
             Text(
                 text = "Danh sách ứng dụng cho phép lọc thông báo:",
-                color = Color(0xFF8B949E),
+                color = JC.TextDim,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -560,8 +560,8 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF161B22), shape = RoundedCornerShape(8.dp))
-                    .border(1.dp, Color(0xFF21262D), shape = RoundedCornerShape(8.dp))
+                    .background(JC.Card, shape = RoundedCornerShape(8.dp))
+                    .border(1.dp, JC.ChipOff, shape = RoundedCornerShape(8.dp))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -575,7 +575,7 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                     )
                     Text(
                         text = "${app.category} • ${app.packageName}",
-                        color = Color(0xFF8B949E),
+                        color = JC.TextDim,
                         fontSize = 12.sp
                     )
                 }
@@ -587,9 +587,9 @@ fun PrivacyPanel(ui: HomeUiState, actions: HomeActions) {
                     },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color.White,
-                        checkedTrackColor = Color(0xFF238636),
-                        uncheckedThumbColor = Color(0xFF8B949E),
-                        uncheckedTrackColor = Color(0xFF21262D)
+                        checkedTrackColor = JC.Green,
+                        uncheckedThumbColor = JC.TextDim,
+                        uncheckedTrackColor = JC.ChipOff
                     )
                 )
             }

@@ -1,6 +1,8 @@
 package com.jarvis.mobile.ui.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,17 +18,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,20 +44,53 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val FINISHED_STATUSES = setOf("SUCCEEDED", "FAILED", "CANCELLED")
+
 @Composable
 internal fun TaskPanel(ui: HomeUiState, actions: HomeActions) {
+    val hasFinished = ui.tasks.any { it.status in FINISHED_STATUSES }
+
     Column(Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item { SectionLabel("TÁC VỤ CHẠY NGẦM (${ui.tasks.size})") }
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "TIẾN TRÌNH NGẦM (${ui.tasks.size})",
+                        color = JC.TextDim,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        letterSpacing = 2.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (hasFinished) {
+                        Text(
+                            "Dọn xong",
+                            color = JC.BlueLight,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .background(JC.ChipOff, RoundedCornerShape(8.dp))
+                                .border(1.dp, JC.Line, RoundedCornerShape(8.dp))
+                                .clickable(onClick = actions::onClearFinishedTasks)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
 
             if (ui.tasks.isEmpty()) {
                 item {
                     Text(
-                        "Chưa có tác vụ ngầm nào đang chạy.",
+                        "Chưa có tiến trình ngầm nào đang chạy.",
                         color = JC.TextDim,
                         fontSize = 13.sp,
                         modifier = Modifier
@@ -61,22 +101,32 @@ internal fun TaskPanel(ui: HomeUiState, actions: HomeActions) {
             }
 
             items(ui.tasks, key = { "task-${it.id}" }) { task ->
-                TaskRow(task = task)
+                TaskRow(
+                    task = task,
+                    onCancel = { actions.onCancelTask(task.id) },
+                    onDelete = { actions.onDeleteTask(task.id) }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TaskRow(task: TaskEntity) {
+private fun TaskRow(
+    task: TaskEntity,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit
+) {
     val dateFormat = remember { SimpleDateFormat("HH:mm:ss dd/MM", Locale.getDefault()) }
     val dateStr = dateFormat.format(Date(task.updatedAt))
+    val isFinished = task.status in FINISHED_STATUSES
 
     val statusColor = when (task.status) {
         "SUCCEEDED" -> JC.Green
         "RUNNING" -> JC.Blue
         "WAITING_APPROVAL" -> JC.Amber
         "FAILED" -> JC.Red
+        "CANCELLED" -> JC.Off
         else -> JC.TextDim
     }
 
@@ -84,6 +134,7 @@ private fun TaskRow(task: TaskEntity) {
         "SUCCEEDED" -> Icons.Filled.CheckCircle
         "RUNNING" -> Icons.Filled.PlayCircle
         "FAILED" -> Icons.Filled.Error
+        "CANCELLED" -> Icons.Filled.Cancel
         else -> Icons.Filled.HourglassEmpty
     }
 
@@ -91,7 +142,8 @@ private fun TaskRow(task: TaskEntity) {
         Modifier
             .fillMaxWidth()
             .background(JC.Card, RoundedCornerShape(12.dp))
-            .padding(12.dp)
+            .border(1.dp, JC.CardBorder, RoundedCornerShape(12.dp))
+            .padding(start = 12.dp, top = 10.dp, end = 6.dp, bottom = 10.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -114,16 +166,36 @@ private fun TaskRow(task: TaskEntity) {
             Text(
                 task.status,
                 color = statusColor,
-                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
             )
+            if (isFinished) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = "Xóa tiến trình",
+                        tint = JC.IconDim,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else {
+                IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Hủy tiến trình",
+                        tint = JC.RedDim,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
 
         if (task.status == "RUNNING" || task.progress in 1..99) {
             Spacer(Modifier.height(8.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().padding(end = 6.dp)
             ) {
                 LinearProgressIndicator(
                     progress = { task.progress / 100f },
@@ -141,7 +213,8 @@ private fun TaskRow(task: TaskEntity) {
             Text(
                 "Kết quả: ${task.result}",
                 color = JC.TextBody,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                modifier = Modifier.padding(end = 6.dp)
             )
         }
 

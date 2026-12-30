@@ -248,6 +248,13 @@ internal fun ChatBubbleStatic(m: ChatMessage) {
         FullReportDialog(markdownText = m.text, onDismiss = { showFullDialog = false })
     }
 
+    val isLongAssistantMessage = !m.fromUser && (m.text.length > 400 || m.text.contains("#"))
+    val previewText = if (!m.fromUser && m.text.length > 400) {
+        m.text.take(400).trimEnd() + "…"
+    } else {
+        m.text
+    }
+
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Box(
             Modifier
@@ -257,24 +264,18 @@ internal fun ChatBubbleStatic(m: ChatMessage) {
                 .padding(horizontal = 13.dp, vertical = 9.dp),
         ) {
             Column {
-                Box(
-                    Modifier
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    SelectionContainer {
-                        if (m.fromUser) {
-                            Text(m.text, color = JC.TextMain, fontSize = 14.sp, lineHeight = 20.sp)
-                        } else {
-                            MarkdownText(
-                                markdown = m.text,
-                                color = JC.TextBody,
-                                fontSize = 14.sp
-                            )
-                        }
+                SelectionContainer {
+                    if (m.fromUser) {
+                        Text(m.text, color = JC.TextMain, fontSize = 14.sp, lineHeight = 20.sp)
+                    } else {
+                        MarkdownText(
+                            markdown = previewText,
+                            color = JC.TextBody,
+                            fontSize = 14.sp
+                        )
                     }
                 }
-                if (!m.fromUser && (m.text.length > 300 || m.text.contains("#"))) {
+                if (isLongAssistantMessage) {
                     Spacer(Modifier.height(6.dp))
                     Row(
                         Modifier
@@ -316,7 +317,7 @@ internal fun WakePanel(s: WakeSettings, onChange: (WakeSettings) -> Unit) {
             SwitchRow("Chế độ khách (Guest Mode)", "Tắt hẳn mic ngầm; chỉ nghe khi bấm nút trên màn hình", s.guestModeEnabled) { onChange(s.copy(guestModeEnabled = it)) }
             if (BuildConfig.ENABLE_LIVE_MODE) {
                 RowDivider()
-                SwitchRow("Chế độ Live Mode", "Gemini Live Bidi-Streaming WebSocket API (Mục 3.10)", s.liveMode) { onChange(s.copy(liveMode = it)) }
+                SwitchRow("Chế độ Live Mode", "Đàm thoại trực tiếp thời gian thực", s.liveMode) { onChange(s.copy(liveMode = it)) }
             }
         }
         val level = when { s.sensitivity < 0.34f -> "Thấp"; s.sensitivity > 0.66f -> "Cao"; else -> "Vừa" }
@@ -409,11 +410,8 @@ internal fun VoicePanel(
     onSttEngineChange: (SttEngineType) -> Unit = {},
     onVoiceProfileSelected: (String) -> Unit = {},
     onAddVocabulary: (term: String, spokenForms: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> },
-    onEnrollOwnerVoice: (onResult: (String) -> Unit) -> Unit = {},
-    onEnrollOwnerVoiceById: (ownerId: Int, ownerName: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> },
     onDeleteOwnerVoice: (ownerId: Int, onResult: (String) -> Unit) -> Unit = { _, _ -> },
     onCancelOwnerEnrollment: () -> Unit = {},
-    enrollmentState: HomeViewModel.EnrollmentUiState = HomeViewModel.EnrollmentUiState.Idle,
     isOwnerVoiceEnrolled: Boolean = false,
     ownerList: List<OwnerUiModel> = emptyList(),
     wizardState: EnrollmentWizardUiState = EnrollmentWizardUiState(),
@@ -429,8 +427,6 @@ internal fun VoicePanel(
     var vocabForms by remember { mutableStateOf("") }
     var vocabMsg by remember { mutableStateOf<String?>(null) }
     var showEnrollmentDialog by remember { mutableStateOf(false) }
-    var selectedTargetOwnerId by remember { mutableStateOf(1) }
-    var selectedTargetOwnerName by remember { mutableStateOf("Chủ nhân 1") }
     var ownerStatusMsg by remember { mutableStateOf<String?>(null) }
 
     fun closeEnrollmentDialog() {
@@ -518,7 +514,7 @@ internal fun VoicePanel(
             }
         }
 
-        SectionLabel("THÊM TỪ VỰNG RIÊNG (MỤC 3.9)")
+        SectionLabel("THÊM TỪ VỰNG RIÊNG")
         PanelCard {
             Column(Modifier.padding(16.dp)) {
                 OutlinedTextField(
@@ -617,7 +613,7 @@ internal fun VoicePanel(
             }
         }
 
-        SectionLabel("DANH SÁCH MẪU GIỌNG CHỦ NHÂN (MỤC B3 - MAX 2 OWNER)")
+        SectionLabel("MẪU GIỌNG CHỦ NHÂN (TỐI ĐA 2)")
         PanelCard {
             Column(Modifier.padding(16.dp)) {
                 val displayOwners = if (ownerList.isNotEmpty()) ownerList else listOf(
@@ -652,8 +648,6 @@ internal fun VoicePanel(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(
                                 onClick = {
-                                    selectedTargetOwnerId = owner.id
-                                    selectedTargetOwnerName = owner.name
                                     onOpenEnrollmentWizard(owner.id, owner.name)
                                     showEnrollmentDialog = true
                                 }
@@ -682,9 +676,7 @@ internal fun VoicePanel(
                     enabled = canAddMore,
                     onClick = {
                         val nextId = if (!displayOwners.any { it.id == 1 && it.isEnrolled }) 1 else 2
-                        selectedTargetOwnerId = nextId
-                        selectedTargetOwnerName = "Chủ nhân $nextId"
-                        onOpenEnrollmentWizard(nextId, selectedTargetOwnerName)
+                        onOpenEnrollmentWizard(nextId, "Chủ nhân $nextId")
                         showEnrollmentDialog = true
                     }
                 )
@@ -888,8 +880,34 @@ internal fun KeyboardPanel(ui: HomeUiState, actions: HomeActions) {
                 modifier = Modifier.weight(1f).focusRequester(focus),
             )
             Spacer(Modifier.size(8.dp))
-            IconButton(enabled = sendEnabled, onClick = { send() }, modifier = Modifier.size(48.dp).background(JC.Blue, CircleShape)) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Gửi", tint = JC.OnBlue)
+            val isBusy = state is JarvisState.Thinking || state is JarvisState.Speaking
+            val sendBg = when {
+                isBusy -> JC.ChipOn
+                sendEnabled -> JC.Blue
+                else -> JC.ChipOff
+            }
+            val sendBorder = if (isBusy) JC.BorderOn else if (sendEnabled) JC.Blue else JC.Line
+            IconButton(
+                enabled = sendEnabled,
+                onClick = { send() },
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(sendBg, CircleShape)
+                    .border(1.dp, sendBorder, CircleShape),
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = JC.BlueLight,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Gửi",
+                        tint = if (sendEnabled) JC.OnBlue else JC.Off,
+                    )
+                }
             }
         }
     }

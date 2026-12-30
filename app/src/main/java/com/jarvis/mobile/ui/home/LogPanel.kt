@@ -4,6 +4,20 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -26,9 +40,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -49,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,8 +77,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.floor
+import kotlin.math.hypot
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -99,10 +124,163 @@ private val dm = SimpleDateFormat("dd/MM", Locale.getDefault())
 internal fun shortTime(t: Long, now: Long = System.currentTimeMillis()) =
     if (startOfDay(t) == startOfDay(now)) hm.format(t) else dm.format(t)
 
-/** Tab Nhật ký: Hội thoại + Hệ thống (thiết kế H2/F2/F3/F4/F5). */
+private data class LogLeaf(
+    val tabIndex: Int,
+    val label: String,
+    val count: Int? = null,
+)
+
+private data class LogCluster(
+    val id: Int,
+    val title: String,
+    val leaves: List<LogLeaf>,
+)
+
+/**
+ * Vẽ đường năng lượng gợn nhiều lớp + bụi hạt li ti đồng bộ đúng chất VoiceOrb.
+ * - Nhánh đang sáng: 5 lớp sóng mảnh lệch pha + bụi hạt nhỏ trôi dọc đường dẫn.
+ * - Nhánh mờ: 1 nét mảnh tĩnh màu JC.Line.
+ */
+private fun DrawScope.drawWobbleCircuitPath(
+    path: Path,
+    isActive: Boolean,
+    timeSec: Float,
+    alpha: Float,
+    seed: Float = 0f,
+    particleDensity: Int = 44,
+    grow: Float = 1f,
+) {
+    val g = grow.coerceIn(0f, 1f)
+    if (g <= 0.01f) return
+    val px = 1.dp.toPx()
+    val measure = PathMeasure()
+    measure.setPath(path, false)
+    val length = measure.length
+    if (length < 1f) return
+
+    val steps = (length / (6f * px)).toInt().coerceIn(20, 56)
+    val endIdx = (steps * g).toInt().coerceIn(1, steps)
+    val pts = Array(endIdx + 1) { i -> measure.getPosition((i.toFloat() / steps) * length) }
+
+    if (!isActive) {
+        val seg = Path()
+        for (i in 0..endIdx) {
+            val p = pts[i]
+            if (i == 0) seg.moveTo(p.x, p.y) else seg.lineTo(p.x, p.y)
+        }
+        drawPath(
+            path = seg,
+            color = JC.Line.copy(alpha = 0.28f * alpha),
+            style = Stroke(width = 1f * px, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        return
+    }
+
+    val normals = Array(endIdx + 1) { i ->
+        val prev = pts[(i - 1).coerceAtLeast(0)]
+        val next = pts[(i + 1).coerceAtMost(endIdx)]
+        val dx = next.x - prev.x
+        val dy = next.y - prev.y
+        val len = hypot(dx, dy).coerceAtLeast(0.001f)
+        Offset(-dy / len, dx / len)
+    }
+
+    // 4 lớp sóng gợn mảnh lệch pha (đồng bộ VoiceOrb, nhẹ GPU)
+    for (layer in 0 until 4) {
+        val layerSeed = seed + layer * 1.3f
+        val wavePath = Path()
+        for (i in 0..endIdx) {
+            val f = i.toFloat() / steps
+            val envF = (f / g.coerceAtLeast(0.05f)).coerceIn(0f, 1f)
+            // Ép biên độ = 0 ở 2 đầu đoạn đang mọc để bám khít nút
+            val env = sin(envF * PI.toFloat())
+            val wave = sin(f * 10f - timeSec * 0.45f + layerSeed) * 0.45f +
+                sin(f * 18f + timeSec * 0.75f + layerSeed * 1.7f) * 0.35f +
+                sin(f * 27f - timeSec * 1.0f + layerSeed * 0.8f) * 0.20f
+            val amp = (1.8f + layer * 0.65f) * px * env
+            val p = pts[i] + normals[i] * (wave * amp)
+            if (i == 0) wavePath.moveTo(p.x, p.y) else wavePath.lineTo(p.x, p.y)
+        }
+        drawPath(
+            path = wavePath,
+            color = JC.Blue.copy(alpha = (0.55f - layer * 0.10f) * alpha),
+            style = Stroke(
+                width = (1.55f - layer * 0.22f) * px,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+
+    // Hạt bụi li ti bám quanh phần đường dẫn đã mọc tới
+    val frame = floor(timeSec * 2f).toInt() % 60
+    for (i in 0 until particleDensity) {
+        val rawF = ((i.toFloat() / particleDensity) + timeSec * 0.02f + seed * 0.1f) % 1f
+        if (rawF > g) continue
+        val idx = (rawF * steps).toInt().coerceIn(0, endIdx)
+        val envF = (rawF / g.coerceAtLeast(0.05f)).coerceIn(0f, 1f)
+        val env = sin(envF * PI.toFloat())
+        val v = sin((i * 17 + frame) * 12.9898f) * 43758.547f
+        val j = v - floor(v)
+        val spread = (j - 0.5f) * 8.5f * px * (0.2f + 0.8f * env)
+        val center = pts[idx] + normals[idx] * spread
+        drawCircle(
+            color = JC.BlueLight.copy(alpha = (0.18f + 0.50f * j * env) * alpha),
+            radius = (0.55f + 0.80f * j) * px,
+            center = center,
+        )
+    }
+}
+
+/** Tab Nhật ký: Cây thế giới đối xứng tỏa trực tiếp từ nút Log trên đỉnh. */
 @Composable
-internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Unit) {
-    var tab by rememberSaveable { mutableStateOf(0) }
+internal fun LogPanel(
+    ui: HomeUiState,
+    actions: HomeActions,
+    onResumed: () -> Unit,
+    isDocked: Boolean = true,
+) {
+    var selectedCluster by rememberSaveable { mutableStateOf<Int?>(null) }
+    var activeTab by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    val clusters = remember(
+        ui.sessions.size,
+        ui.memories.size,
+        ui.documents.size,
+        ui.tasks.size,
+        ui.workflows.size,
+    ) {
+        listOf(
+            LogCluster(
+                id = 0,
+                title = "DỮ LIỆU",
+                leaves = listOf(
+                    LogLeaf(0, "Hội thoại", ui.sessions.size),
+                    LogLeaf(1, "Trí nhớ", ui.memories.size),
+                    LogLeaf(4, "Tri thức", ui.documents.size),
+                ),
+            ),
+            LogCluster(
+                id = 1,
+                title = "ĐIỀU KHIỂN",
+                leaves = listOf(
+                    LogLeaf(3, "Công việc"),
+                    LogLeaf(5, "Tiến trình", ui.tasks.size),
+                    LogLeaf(6, "Tự động", ui.workflows.size),
+                ),
+            ),
+            LogCluster(
+                id = 2,
+                title = "HỆ THỐNG",
+                leaves = listOf(
+                    LogLeaf(2, "Hệ thống"),
+                    LogLeaf(8, "Sức khỏe"),
+                    LogLeaf(7, "Riêng tư"),
+                ),
+            ),
+        )
+    }
+
     val preview = ui.preview
     if (preview != null) {
         SessionPreviewView(preview, onBack = actions::onClosePreview, onResume = {
@@ -112,37 +290,376 @@ internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Un
         })
         return
     }
+
+    BackHandler(enabled = activeTab != null) {
+        activeTab = null
+    }
+
+    val wobbleTransition = rememberInfiniteTransition(label = "logTreeWobble")
+    val timeSec by wobbleTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1000f,
+        animationSpec = infiniteRepeatable(tween(1_000_000, easing = LinearEasing)),
+        label = "wobbleTime",
+    )
+
+    // Pha mọc tuần tự chặt chẽ:
+    // 1) Đợi nút ( ↺ ) đáp xuống (isDocked) -> wobble tầng 1 mọc 0..1 -> 3 cụm nở 0..1
+    // 2) Chọn 1 cụm -> wobble tầng 2 mọc 0..1 -> 3 nhánh phụ nở 0..1
+    val tier1Grow = remember { Animatable(0f) }
+    val tier1Bloom = remember { Animatable(0f) }
+    LaunchedEffect(isDocked) {
+        if (isDocked) {
+            if (tier1Grow.value < 1f) {
+                tier1Grow.animateTo(1f, tween(280, easing = LinearEasing))
+            }
+            if (tier1Bloom.value < 1f) {
+                tier1Bloom.animateTo(1f, tween(180))
+            }
+        } else {
+            tier1Bloom.snapTo(0f)
+            tier1Grow.snapTo(0f)
+        }
+    }
+
+    val currentTab = activeTab
+    val effectiveCluster = when {
+        currentTab != null -> clusters.firstOrNull { c -> c.leaves.any { it.tabIndex == currentTab } }?.id
+        else -> selectedCluster
+    }
+
+    val tier2Grow = remember { Animatable(0f) }
+    val tier2Bloom = remember { Animatable(0f) }
+    LaunchedEffect(effectiveCluster) {
+        if (effectiveCluster != null) {
+            tier2Bloom.snapTo(0f)
+            tier2Grow.snapTo(0f)
+            tier2Grow.animateTo(1f, tween(280, easing = LinearEasing))
+            tier2Bloom.animateTo(1f, tween(180))
+        } else {
+            tier2Bloom.snapTo(0f)
+            tier2Grow.snapTo(0f)
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.padding(horizontal = 4.dp).fillMaxWidth().background(JC.ChipOff, RoundedCornerShape(14.dp)).padding(2.dp),
-        ) {
-            listOf("Hội thoại" to ui.sessions.size, "Trí nhớ" to ui.memories.size, "Hệ thống" to null, "Công việc" to null, "Tri thức" to ui.documents.size, "Tác vụ" to ui.tasks.size, "Tự động" to ui.workflows.size, "Quyền riêng tư" to null, "Sức khỏe" to null).forEachIndexed { i, (label, count) ->
-                val on = tab == i
-                Row(
-                    Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                        .background(if (on) JC.ChipOn else Color.Transparent, RoundedCornerShape(10.dp))
-                        .then(if (on) Modifier.border(1.dp, JC.BorderOn, RoundedCornerShape(10.dp)) else Modifier)
-                        .clickable { tab = i },
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(label, color = if (on) JC.TextMain else JC.IconDim, fontSize = 9.sp, maxLines = 1)
-                    if (count != null) Text(" $count", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 8.sp)
+        LogWorldTreeHeader(
+            clusters = clusters,
+            selectedCluster = effectiveCluster,
+            activeTab = currentTab,
+            timeSec = timeSec,
+            tier1Grow = tier1Grow.value,
+            tier1Bloom = tier1Bloom.value,
+            tier2Grow = tier2Grow.value,
+            tier2Bloom = tier2Bloom.value,
+            onSelectCluster = { id ->
+                if (tier1Bloom.value < 0.6f) return@LogWorldTreeHeader
+                if (activeTab != null && effectiveCluster == id) {
+                    activeTab = null
+                } else if (activeTab != null) {
+                    activeTab = null
+                    selectedCluster = id
+                } else {
+                    selectedCluster = if (selectedCluster == id) null else id
+                }
+            },
+            onSelectLeaf = { clusterId, tabIdx ->
+                if (tier2Bloom.value < 0.6f) return@LogWorldTreeHeader
+                selectedCluster = clusterId
+                activeTab = tabIdx
+            },
+        )
+
+        if (currentTab != null) {
+            when (currentTab) {
+                0 -> ConversationsTab(ui, actions, onResumed)
+                1 -> MemoryPanel(ui, actions)
+                2 -> SystemTab(ui, actions)
+                3 -> TasksTab(ui, actions)
+                4 -> KnowledgeBasePanel(ui, actions)
+                5 -> TaskPanel(ui, actions)
+                6 -> AutomationPanel(ui, actions)
+                7 -> PrivacyPanel(ui, actions)
+                else -> HealthPanel(ui, actions)
+            }
+        }
+    }
+}
+
+/**
+ * Cây thế giới 3 nhánh đối xứng thống nhất (không bị nhảy layout giữa cây và nội dung):
+ *   ( ↺ )
+ *   ╱ │ ╲
+ * [DỮ LIỆU] [ĐIỀU KHIỂN] [HỆ THỐNG]  (cụm khác mờ 35%, vẫn chạm đổi được)
+ *   ╱ │ ╲
+ * [Hội thoại] [Trí nhớ] [Tri thức]   (khi đã chọn 1 nhánh: 2 nhánh kia thu gọn + mờ, vẫn chạm đổi được)
+ */
+@Composable
+private fun LogWorldTreeHeader(
+    clusters: List<LogCluster>,
+    selectedCluster: Int?,
+    activeTab: Int?,
+    timeSec: Float,
+    tier1Grow: Float,
+    tier1Bloom: Float,
+    tier2Grow: Float,
+    tier2Bloom: Float,
+    onSelectCluster: (Int) -> Unit,
+    onSelectLeaf: (clusterId: Int, tabIndex: Int) -> Unit,
+) {
+    val hPad = 14.dp
+    val gap = 8.dp
+    // LogPanel bắt đầu đúng đáy nút ( ↺ ) (y = 76.dp) -> clusterTop = 42.dp (giữ đúng vị trí cũ trên màn)
+    val clusterTop = 42.dp
+    val clusterHeight = if (activeTab != null) 38.dp else 52.dp
+    val clusterToLeaves = 24.dp
+    val leavesTop = clusterTop + clusterHeight + clusterToLeaves
+    val leafHeight = if (activeTab != null) 38.dp else 48.dp
+
+    val activeCluster = clusters.firstOrNull { it.id == selectedCluster }
+    val showLeaves = activeCluster != null
+    val headerHeight = if (showLeaves) leavesTop + leafHeight + 8.dp else clusterTop + clusterHeight + 16.dp
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(headerHeight),
+    ) {
+        // 1 Canvas duy nhất vẽ liền mạch từ rootY = 0f (đáy nút ( ↺ )) -> 3 cụm -> 3 nhánh con
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val hPadPx = hPad.toPx()
+            val gapPx = gap.toPx()
+            val rootX = w / 2f
+            val rootY = 0f
+            val cTopPx = clusterTop.toPx()
+            val cBottomPx = cTopPx + clusterHeight.toPx()
+            val cMidY = (rootY + cTopPx) * 0.56f
+            val cardW = (w - hPadPx * 2f - gapPx * 2f) / 3f
+
+            // Tầng 1: ( ↺ ) -> 3 cụm (mọc tuần tự 0..1)
+            clusters.forEachIndexed { i, cluster ->
+                val isLit = selectedCluster == null || selectedCluster == cluster.id
+                val cx = hPadPx + cardW * i + gapPx * i + cardW / 2f
+                val path = Path().apply {
+                    moveTo(rootX, rootY)
+                    cubicTo(rootX, cMidY, cx, cMidY, cx, cTopPx)
+                }
+                drawWobbleCircuitPath(
+                    path = path,
+                    isActive = isLit,
+                    timeSec = timeSec,
+                    alpha = if (isLit) 1f else 0.7f,
+                    seed = i * 2.1f,
+                    particleDensity = 16,
+                    grow = tier1Grow,
+                )
+            }
+
+            // Tầng 2: cụm đang chọn -> 3 nhánh con ngang hàng (mọc tuần tự 0..1)
+            if (activeCluster != null && tier2Grow > 0.01f) {
+                val cIdx = clusters.indexOfFirst { it.id == activeCluster.id }.coerceAtLeast(0)
+                val startX = hPadPx + cardW * cIdx + gapPx * cIdx + cardW / 2f
+                val targetY = leavesTop.toPx()
+                val lMidY = (cBottomPx + targetY) * 0.56f
+
+                val totalLeafW = w - hPadPx * 2f - gapPx * 2f
+                val weights = activeCluster.leaves.map { leaf ->
+                    when {
+                        activeTab == null -> 1f
+                        leaf.tabIndex == activeTab -> 1.9f
+                        else -> 0.55f
+                    }
+                }
+                val sumW = weights.sum()
+                var cursorX = hPadPx
+                activeCluster.leaves.forEachIndexed { i, leaf ->
+                    val segW = totalLeafW * (weights[i] / sumW)
+                    val cx = cursorX + segW / 2f
+                    cursorX += segW + gapPx
+
+                    val isLeafActive = activeTab == null || leaf.tabIndex == activeTab
+                    val path = Path().apply {
+                        moveTo(startX, cBottomPx)
+                        cubicTo(startX, lMidY, cx, lMidY, cx, targetY)
+                    }
+                    drawWobbleCircuitPath(
+                        path = path,
+                        isActive = isLeafActive,
+                        timeSec = timeSec,
+                        alpha = if (isLeafActive) 1f else 0.7f,
+                        seed = 5.0f + i * 1.7f,
+                        particleDensity = 14,
+                        grow = tier2Grow,
+                    )
                 }
             }
         }
-        when (tab) {
-            0 -> ConversationsTab(ui, actions, onResumed)
-            1 -> MemoryTab(ui, actions)
-            2 -> SystemTab(ui, actions)
-            3 -> TasksTab(ui, actions)
-            4 -> KnowledgeBasePanel(ui, actions)
-            5 -> TaskPanel(ui, actions)
-            6 -> AutomationPanel(ui, actions)
-            7 -> PrivacyPanel(ui, actions)
-            else -> HealthPanel(ui, actions)
+
+        // Hàng 3 cụm (chỉ nở ra SAU KHI wobble tầng 1 chạm 100%)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = hPad, end = hPad, top = clusterTop),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            clusters.forEach { cluster ->
+                val isLit = selectedCluster == null || selectedCluster == cluster.id
+                val isSelected = selectedCluster == cluster.id
+                val targetAlpha by animateFloatAsState(
+                    targetValue = if (isLit) 1f else 0.35f,
+                    animationSpec = tween(220),
+                    label = "clusterAlpha_${cluster.id}",
+                )
+                val renderAlpha = targetAlpha * tier1Bloom
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(clusterHeight)
+                        .graphicsLayer {
+                            alpha = renderAlpha
+                            val sc = 0.88f + 0.12f * tier1Bloom
+                            scaleX = sc
+                            scaleY = sc
+                        }
+                        .background(
+                            if (isSelected) JC.ChipOn else JC.Card,
+                            RoundedCornerShape(14.dp),
+                        )
+                        .border(
+                            width = if (isSelected) 1.2.dp else 1.dp,
+                            color = (if (isLit) JC.Blue else JC.Line).copy(alpha = if (isSelected) 0.9f else 0.55f),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        .clickable(enabled = tier1Bloom > 0.6f) { onSelectCluster(cluster.id) }
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = cluster.title,
+                        color = JC.TextMain,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = if (activeTab != null) 10.sp else 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // Hàng 3 nhánh con (chỉ nở ra SAU KHI wobble tầng 2 chạm 100%)
+        if (activeCluster != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = hPad, end = hPad, top = leavesTop),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                activeCluster.leaves.forEach { leaf ->
+                    val isLeafActive = activeTab == null || leaf.tabIndex == activeTab
+                    val isSelectedLeaf = leaf.tabIndex == activeTab
+                    val targetWeight = when {
+                        activeTab == null -> 1f
+                        isSelectedLeaf -> 1.9f
+                        else -> 0.55f
+                    }
+                    val animWeight by animateFloatAsState(
+                        targetValue = targetWeight,
+                        animationSpec = tween(240),
+                        label = "leafWeight_${leaf.tabIndex}",
+                    )
+                    val targetLeafAlpha by animateFloatAsState(
+                        targetValue = if (isLeafActive) 1f else 0.35f,
+                        animationSpec = tween(220),
+                        label = "leafAlpha_${leaf.tabIndex}",
+                    )
+                    val renderLeafAlpha = targetLeafAlpha * tier2Bloom
+                    Row(
+                        Modifier
+                            .weight(animWeight)
+                            .height(leafHeight)
+                            .graphicsLayer {
+                                alpha = renderLeafAlpha
+                                val sc = 0.86f + 0.14f * tier2Bloom
+                                scaleX = sc
+                                scaleY = sc
+                            }
+                            .background(
+                                if (isSelectedLeaf) JC.ChipOn else JC.Card,
+                                RoundedCornerShape(12.dp),
+                            )
+                            .border(
+                                width = if (isSelectedLeaf) 1.2.dp else 1.dp,
+                                color = (if (isLeafActive) JC.Blue else JC.Line).copy(alpha = if (isSelectedLeaf) 0.9f else 0.5f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable(enabled = tier2Bloom > 0.6f) { onSelectLeaf(activeCluster.id, leaf.tabIndex) }
+                            .padding(horizontal = if (isSelectedLeaf || activeTab == null) 8.dp else 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isSelectedLeaf) {
+                            Box(
+                                Modifier
+                                    .size(5.dp)
+                                    .background(JC.Blue, CircleShape),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                        }
+                        Text(
+                            text = leaf.label,
+                            color = if (isLeafActive) JC.TextMain else JC.IconDim,
+                            fontSize = if (activeTab == null) 12.sp else if (isSelectedLeaf) 12.sp else 9.5.sp,
+                            fontWeight = if (isSelectedLeaf || activeTab == null) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (leaf.count != null && (activeTab == null || isSelectedLeaf)) {
+                            Text(
+                                text = " ${leaf.count}",
+                                color = JC.BlueLight,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum class AddWorkItemType { TODO, NOTE, REMINDER }
+
+@Composable
+private fun WorkSectionHeader(title: String, onAdd: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 4.dp, top = 14.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            title,
+            color = JC.TextDim,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            letterSpacing = 2.sp,
+            modifier = Modifier.weight(1f)
+        )
+        Row(
+            modifier = Modifier
+                .background(JC.ChipOff, RoundedCornerShape(8.dp))
+                .border(1.dp, JC.Line, RoundedCornerShape(8.dp))
+                .clickable(onClick = onAdd)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = "Thêm", tint = JC.BlueLight, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(3.dp))
+            Text("Thêm", color = JC.BlueLight, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -151,6 +668,7 @@ internal fun LogPanel(ui: HomeUiState, actions: HomeActions, onResumed: () -> Un
 private fun TasksTab(ui: HomeUiState, actions: HomeActions) {
     val context = LocalContext.current
     var noteToExport by remember { mutableStateOf<NoteEntity?>(null) }
+    var addDialogType by remember { mutableStateOf<AddWorkItemType?>(null) }
 
     val createDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
@@ -167,26 +685,131 @@ private fun TasksTab(ui: HomeUiState, actions: HomeActions) {
 
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item { SectionLabel("VIỆC CẦN LÀM") }
+        item { WorkSectionHeader("VIỆC CẦN LÀM") { addDialogType = AddWorkItemType.TODO } }
         if (ui.todos.isEmpty()) item { EmptyTaskMessage("Chưa có việc cần làm") }
         items(ui.todos, key = { "todo-${it.id}" }) { todo -> TodoTaskRow(todo, actions) }
-        item { SectionLabel("GHI CHÚ") }
+
+        item { WorkSectionHeader("GHI CHÚ") { addDialogType = AddWorkItemType.NOTE } }
         if (ui.notes.isEmpty()) item { EmptyTaskMessage("Chưa có ghi chú") }
         items(ui.notes, key = { "note-${it.id}" }) { note ->
-            NoteTaskRow(note = note, onExport = { target ->
-                noteToExport = target
-                val sanitizedTitle = target.title.ifBlank { "Ghi_chu" }
-                    .replace(Regex("""[^\w\s\-]"""), "_")
-                    .replace(Regex("""\s+"""), "_")
-                createDocLauncher.launch("$sanitizedTitle.txt")
-            })
+            NoteTaskRow(
+                note = note,
+                onExport = { target ->
+                    noteToExport = target
+                    val sanitizedTitle = target.title.ifBlank { "Ghi_chu" }
+                        .replace(Regex("""[^\w\s\-]"""), "_")
+                        .replace(Regex("""\s+"""), "_")
+                    createDocLauncher.launch("$sanitizedTitle.txt")
+                },
+                onDelete = { actions.onDeleteNote(note.id) }
+            )
         }
-        item { SectionLabel("NHẮC NHỞ") }
+
+        item { WorkSectionHeader("NHẮC NHỞ") { addDialogType = AddWorkItemType.REMINDER } }
         if (ui.reminders.isEmpty()) item { EmptyTaskMessage("Chưa có lời nhắc") }
-        items(ui.reminders, key = { "reminder-${it.id}" }) { reminder -> ReminderTaskRow(reminder) }
+        items(ui.reminders, key = { "reminder-${it.id}" }) { reminder ->
+            ReminderTaskRow(
+                reminder = reminder,
+                onComplete = { actions.onCompleteReminder(reminder.id) },
+                onDelete = { actions.onDeleteReminder(reminder.id) }
+            )
+        }
+    }
+
+    addDialogType?.let { type ->
+        var inputTitle by remember(type) { mutableStateOf("") }
+        var inputContent by remember(type) { mutableStateOf("") }
+        var minutesAhead by remember(type) { mutableStateOf("60") }
+
+        val dialogTitle = when (type) {
+            AddWorkItemType.TODO -> "Thêm việc cần làm"
+            AddWorkItemType.NOTE -> "Thêm ghi chú"
+            AddWorkItemType.REMINDER -> "Thêm nhắc nhở"
+        }
+
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { addDialogType = null },
+            containerColor = JC.Card,
+            title = { Text(dialogTitle, color = JC.TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = inputTitle,
+                        onValueChange = { inputTitle = it },
+                        label = {
+                            Text(
+                                when (type) {
+                                    AddWorkItemType.TODO -> "Nội dung việc cần làm"
+                                    AddWorkItemType.NOTE -> "Tiêu đề"
+                                    AddWorkItemType.REMINDER -> "Nội dung nhắc nhở"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (type == AddWorkItemType.NOTE) {
+                        OutlinedTextField(
+                            value = inputContent,
+                            onValueChange = { inputContent = it },
+                            label = { Text("Nội dung ghi chú") },
+                            minLines = 2,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else if (type == AddWorkItemType.REMINDER) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("15" to "+15p", "60" to "+1h", "180" to "+3h", "1440" to "+1 ngày").forEach { (mins, label) ->
+                                val selected = minutesAhead == mins
+                                Text(
+                                    label,
+                                    color = if (selected) JC.TextMain else JC.IconDim,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .background(if (selected) JC.ChipOn else JC.ChipOff, RoundedCornerShape(8.dp))
+                                        .border(1.dp, if (selected) JC.Blue else JC.Line, RoundedCornerShape(8.dp))
+                                        .clickable { minutesAhead = mins }
+                                        .padding(vertical = 8.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        when (type) {
+                            AddWorkItemType.TODO -> if (inputTitle.isNotBlank()) actions.onAddTodo(inputTitle)
+                            AddWorkItemType.NOTE -> if (inputTitle.isNotBlank() || inputContent.isNotBlank()) {
+                                actions.onAddNote(inputTitle, inputContent)
+                            }
+                            AddWorkItemType.REMINDER -> if (inputTitle.isNotBlank()) {
+                                val mins = minutesAhead.toLongOrNull() ?: 60L
+                                val target = System.currentTimeMillis() + mins * 60_000L
+                                actions.onAddReminder(inputTitle, target, isAlarm = false)
+                            }
+                        }
+                        addDialogType = null
+                    }
+                ) {
+                    Text("Lưu", color = JC.BlueLight, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { addDialogType = null }) {
+                    Text("Hủy", color = JC.TextDim)
+                }
+            }
+        )
     }
 }
 
@@ -202,32 +825,59 @@ private fun TodoTaskRow(todo: TodoEntity, actions: HomeActions) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = todo.isCompleted, onCheckedChange = { checked -> if (checked) actions.onCompleteTodo(todo.id) })
-        Text(todo.title, color = JC.TextBody, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(todo.title, color = if (todo.isCompleted) JC.TextDim else JC.TextBody, fontSize = 14.sp, modifier = Modifier.weight(1f))
         IconButton(onClick = { actions.onDeleteTodo(todo.id) }) { Icon(Icons.Filled.Delete, contentDescription = "Xóa việc", tint = JC.IconDim) }
     }
 }
 
 @Composable
-private fun NoteTaskRow(note: NoteEntity, onExport: (NoteEntity) -> Unit) {
+private fun NoteTaskRow(note: NoteEntity, onExport: (NoteEntity) -> Unit, onDelete: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(12.dp)).padding(12.dp),
+        Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(12.dp)).padding(start = 12.dp, top = 10.dp, end = 4.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
             Text(note.title, color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(note.content, color = JC.TextBody, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+            if (note.content.isNotBlank()) {
+                Text(note.content, color = JC.TextBody, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+            }
         }
         IconButton(onClick = { onExport(note) }) {
             Icon(Icons.Filled.Share, contentDescription = "Xuất ghi chú", tint = JC.IconDim)
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Filled.Delete, contentDescription = "Xóa ghi chú", tint = JC.IconDim)
         }
     }
 }
 
 @Composable
-private fun ReminderTaskRow(reminder: ReminderEntity) {
-    Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(12.dp)).padding(12.dp)) {
-        Text(SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(reminder.targetEpochMillis), color = JC.BlueLight, fontSize = 12.sp)
-        Text(reminder.title, color = JC.TextBody, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+private fun ReminderTaskRow(reminder: ReminderEntity, onComplete: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(12.dp)).padding(start = 6.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(
+            checked = reminder.isCompleted,
+            onCheckedChange = { checked -> if (checked) onComplete() }
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(reminder.targetEpochMillis),
+                color = if (reminder.isCompleted) JC.TextDim else JC.BlueLight,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                reminder.title,
+                color = if (reminder.isCompleted) JC.TextDim else JC.TextBody,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Filled.Delete, contentDescription = "Xóa nhắc nhở", tint = JC.IconDim)
+        }
     }
 }
 
@@ -309,28 +959,95 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
     }
 }
 
+private fun stripGreetingPrefix(text: String): String =
+    text.trimStart().replace(Regex("^(Thưa ngài|Dạ thưa ngài|Dạ)[,:]\\s*", RegexOption.IGNORE_CASE), "")
+
 @Composable
 private fun QuickCallsCard(list: List<QuickCall>) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var selectedCall by remember { mutableStateOf<QuickCall?>(null) }
+    val visibleList = if (expanded) list.take(5) else list.take(2)
+
     Column(
-        Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp).fillMaxWidth()
-            .background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp))
-            .padding(bottom = 6.dp),
+        Modifier
+            .padding(start = 16.dp, end = 16.dp, top = 14.dp)
+            .fillMaxWidth()
+            .background(JC.Card, RoundedCornerShape(16.dp))
+            .border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp))
+            .padding(bottom = 8.dp),
     ) {
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { if (list.size > 2) expanded = !expanded }
+                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(Icons.Filled.Bolt, contentDescription = null, tint = JC.BlueLight, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(6.dp))
-            Text("GỌI NHANH", color = JC.BlueLight, fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.sp, modifier = Modifier.weight(1f))
-            Text("tự xóa sau 24 giờ", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+            Text(
+                "GỌI NHANH (${list.size})",
+                color = JC.BlueLight,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                letterSpacing = 1.6.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (list.size > 2) (if (expanded) "thu gọn ▴" else "xem thêm ▾") else "tự xóa 24h",
+                color = JC.TextDim,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+            )
         }
-        list.take(5).forEach { q ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(q.question, color = JC.TextBody, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.45f))
-                Spacer(Modifier.width(10.dp))
-                Text(q.answer, color = JC.IconDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.55f))
-                Spacer(Modifier.width(10.dp))
-                Text(shortTime(q.at), color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+        visibleList.forEachIndexed { idx, q ->
+            if (idx > 0) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(1.dp).background(JC.Divider))
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { selectedCall = q }
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        q.question,
+                        color = JC.TextMain,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(shortTime(q.at), color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+                Text(
+                    stripGreetingPrefix(q.answer),
+                    color = JC.IconDim,
+                    fontSize = 12.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
             }
         }
+    }
+
+    selectedCall?.let { q ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { selectedCall = null },
+            containerColor = JC.Card,
+            title = { Text(q.question, color = JC.TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = { Text(q.answer, color = JC.TextBody, fontSize = 14.sp, lineHeight = 20.sp) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { selectedCall = null }) {
+                    Text("Đóng", color = JC.BlueLight)
+                }
+            },
+        )
     }
 }
 
@@ -361,8 +1078,10 @@ private fun SessionRow(s: SessionSummary, now: Long, modifier: Modifier) {
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(s.title, color = JC.TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(s.preview, color = JC.IconDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
-            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (s.preview.isNotBlank()) {
+                Text(s.preview, color = JC.IconDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+            }
+            Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${shortTime(s.lastAt, now)} · ${s.messageCount} tin", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 val daysLeft = ((s.expiresAt - now) / DAY).toInt()
                 when {
@@ -511,44 +1230,29 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item(key = "device_health") {
-            val snapshot = ui.healthSnapshot
-            val batteryText = if (snapshot.isCharging) "${snapshot.batteryPercent}% (đang sạc)" else "${snapshot.batteryPercent}%"
-            val thermalText = getThermalDescription(snapshot.thermalStatus)
-            val ramText = "${snapshot.ramUsedMb} / ${snapshot.ramTotalMb} MB"
-            val isWarning = snapshot.thermalStatus >= 4 || (snapshot.batteryPercent < 15 && !snapshot.isCharging)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(JC.Card, RoundedCornerShape(12.dp))
-                    .border(
-                        1.dp,
-                        if (isWarning) JC.Amber.copy(alpha = 0.6f) else JC.CardBorder,
-                        RoundedCornerShape(12.dp)
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Sức khỏe thiết bị: Pin $batteryText | Nhiệt: $thermalText | RAM: $ramText",
-                    color = if (isWarning) JC.Amber else JC.TextBody,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-        }
         ui.usage?.let { u ->
             item(key = "gemini_usage") {
                 Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp)).padding(16.dp)) {
                     Text("GEMINI HÔM NAY", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 2.sp)
-                    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.Bottom) {
-                        Stat(String.format(Locale.US, "$%.4f", u.costUsd), "chi phí", 26)
-                        Spacer(Modifier.width(14.dp))
-                        Stat("${u.callsToday} / ${u.dailyLimit}", "lượt", 20)
-                        Spacer(Modifier.width(14.dp))
-                        Stat("${u.lastLatencyMs} ms", "gần nhất", 20, if (u.lastLatencyMs > 3000) JC.Amber else JC.Green)
-                        Spacer(Modifier.weight(1f))
-                        Stat(String.format(Locale.US, "%.1fs", u.avgLatencyMs / 1000f), "độ trễ TB", 20, if (u.avgLatencyMs > 5000) JC.Amber else JC.TextMain)
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            Stat(String.format(Locale.US, "$%.4f", u.costUsd), "chi phí", 22)
+                        }
+                        Box(Modifier.width(1.dp).height(42.dp).background(JC.Divider))
+                        Box(Modifier.weight(1f).padding(start = 14.dp)) {
+                            Stat("${u.callsToday} / ${u.dailyLimit}", "lượt hôm nay", 22)
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(1.dp).background(JC.Divider))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            Stat("${u.lastLatencyMs} ms", "gần nhất", 20, if (u.lastLatencyMs > 3000) JC.Amber else JC.Green)
+                        }
+                        Box(Modifier.width(1.dp).height(42.dp).background(JC.Divider))
+                        Box(Modifier.weight(1f).padding(start = 14.dp)) {
+                            Stat(String.format(Locale.US, "%.1fs", u.avgLatencyMs / 1000f), "độ trễ TB", 20, if (u.avgLatencyMs > 5000) JC.Amber else JC.TextMain)
+                        }
                     }
                     val frac = if (u.dailyLimit > 0) min(1f, u.callsToday / u.dailyLimit.toFloat()) else 0f
                     Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(4.dp).background(JC.Divider, RoundedCornerShape(2.dp))) {
@@ -650,23 +1354,7 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
                 }
             }
         }
-        item(key = "delete_voiceprint") {
-            Row(
-                Modifier.fillMaxWidth().height(48.dp).clickable(onClick = actions::onDeleteVoicePrint),
-                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Xóa mẫu giọng chủ nhân", color = JC.RedDim, fontSize = 14.sp)
-                Spacer(Modifier.width(8.dp))
-                Text("PIN", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                    modifier = Modifier.border(1.dp, JC.Line, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
-            }
-        }
     }
-}
-
-@Composable
-private fun MemoryTab(ui: HomeUiState, actions: HomeActions) {
-    MemoryPanel(ui, actions)
 }
 
 @Composable

@@ -32,4 +32,10 @@ interface TaskDao {
 
     @Query("SELECT * FROM tasks WHERE id = :taskId LIMIT 1")
     suspend fun getTaskById(taskId: String): TaskEntity?
+
+    @Query("DELETE FROM tasks WHERE id = :taskId")
+    suspend fun deleteTaskById(taskId: String): Int
+
+    @Query("DELETE FROM tasks WHERE status IN ('SUCCEEDED', 'FAILED', 'CANCELLED')")
+    suspend fun clearFinishedTasks(): Int
 }

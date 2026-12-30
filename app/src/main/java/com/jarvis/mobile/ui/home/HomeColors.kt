@@ -25,6 +25,8 @@ internal object JC {
     val Off = Color(0xFF3A5470)
     val Amber = Color(0xFFFFB547)
     val Green = Color(0xFF4ADE80)
+    val Teal = Color(0xFF00E0B0)
+    val Purple = Color(0xFF9B5AFF)
     val Red = Color(0xFFFF6B6B)
     val RedDim = Color(0xFFC25656)
 }
