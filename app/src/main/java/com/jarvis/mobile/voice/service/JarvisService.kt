@@ -612,6 +612,10 @@ class JarvisService : Service() {
     // Cờ đánh dấu JARVIS đã phát xong câu hỏi và đang mở Microphone chờ người dùng trả lời "Đồng ý" / "Hủy"
     @Volatile
     private var isListeningForConfirmation = false
+    private var isFollowUpListening = false
+    private var followUpTurnCount = 0
+    private var lastSpeechWasProactive = false
+    private var lastSpeechWasError = false
     // Lưu trữ in-memory tác vụ thoại đang chờ phê duyệt (tránh mất trạng thái RAM)
     private var pendingVoiceAction: JSONObject? = null
     private var pendingVoiceToolName: String? = null
@@ -1069,23 +1073,46 @@ class JarvisService : Service() {
             override fun onSpeechCompleted() {
                 Log.d(TAG, "TTS speech completed. Tail delay ($TTS_AUDIO_TAIL_DELAY_MS ms)")
                 Log.i(TAG, "TTS done: scoActive=${audioRouteManager?.isScoActive()}, route=${audioRouteManager?.currentState()}")
+                val wasProactive = lastSpeechWasProactive
+                val wasError = lastSpeechWasError || activeErrorSpeech
+                lastSpeechWasProactive = false
+                lastSpeechWasError = false
                 isSentenceStreamingActive = false
                 pendingSentenceQueue.clear()
                 activeErrorSpeech = false
                 _audioLevel.value = 0f
+                val canFollowUp = !awaitingConfirmation && !restoreMutedAfterSpeech &&
+                    !wasProactive && !wasError &&
+                    _isVoiceMode.value &&
+                    followUpTurnCount < 4 &&
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (awaitingConfirmation) {
                     restoreMutedAfterSpeech = false
                     isListeningForConfirmation = true
+                    isFollowUpListening = false
                     mainHandler.postDelayed({
                         transitionToListening(System.currentTimeMillis())
                     }, TTS_AUDIO_TAIL_DELAY_MS)
                 } else if (restoreMutedAfterSpeech) {
                     restoreMutedAfterSpeech = false
+                    isFollowUpListening = false
+                    followUpTurnCount = 0
                     Log.i(TAG, "Mute-Fix: Restoring Muted state after proactive TTS completed")
                     mainHandler.postDelayed({
                         transitionToMuted()
                     }, TTS_AUDIO_TAIL_DELAY_MS)
+                } else if (canFollowUp) {
+                    // Cách 2: Open a quiet 4.5s follow-up listening window so multi-turn voice
+                    // chats flow naturally without re-saying "Hey Jarvis" after every answer.
+                    isFollowUpListening = true
+                    followUpTurnCount++
+                    Log.i(TAG, "Follow-up window armed (turn=$followUpTurnCount/4, timeout=4.5s)")
+                    mainHandler.postDelayed({
+                        transitionToListening(System.currentTimeMillis())
+                    }, TTS_AUDIO_TAIL_DELAY_MS)
                 } else {
+                    isFollowUpListening = false
+                    followUpTurnCount = 0
                     mainHandler.postDelayed({
                         transitionToStandby()
                     }, TTS_AUDIO_TAIL_DELAY_MS)
@@ -1155,6 +1182,7 @@ class JarvisService : Service() {
             }
             Log.i(TAG, "Speaking proactive message: $text")
             lastAttemptedProactiveText = text
+            lastSpeechWasProactive = true
             transitionToSpeaking(text, isProactive = true)
         }
     }
@@ -1760,12 +1788,22 @@ class JarvisService : Service() {
         Log.i(TAG, "STT start: listening session initiated (confirmMode=$isListeningForConfirmation triggerTimestamp=$startTimestampMs)")
 
         listeningSessionId = ++listeningSessionSeq
-        val timeoutMs = if (isListeningForConfirmation) 20_000L else TIMEOUT_LISTENING_NO_SPEECH_MS
+        val inFollowUp = isFollowUpListening && !isListeningForConfirmation
+        val timeoutMs = when {
+            isListeningForConfirmation -> 20_000L
+            inFollowUp -> 4_500L
+            else -> TIMEOUT_LISTENING_NO_SPEECH_MS
+        }
         armListeningTimeout("initial_no_speech", timeoutMs, startTimestampMs) {
-            Log.w(TAG, "STT error: Speech timeout (${timeoutMs / 1000}s no speech heard) timer=initial_no_speech triggerTimestamp=$startTimestampMs")
+            Log.w(TAG, "STT error: Speech timeout (${timeoutMs / 1000}s no speech heard) timer=initial_no_speech followUp=$inFollowUp triggerTimestamp=$startTimestampMs")
             _audioLevel.value = 0f
             if (isListeningForConfirmation) {
                 onConfirmationTimeout()
+            } else if (inFollowUp) {
+                // Silent return to Standby after follow-up window expires (no error TTS).
+                isFollowUpListening = false
+                followUpTurnCount = 0
+                transitionToStandby(hapticOnListeningEnd = false)
             } else {
                 val title = VoicePersona.resolveOwnerTitle(getVerifiedOwnerId(), lastSpeakerName)
                 handleVoiceError(
@@ -2085,6 +2123,13 @@ class JarvisService : Service() {
                         withContext(Dispatchers.IO) {
                             Log.d("BRAIN_DEBUG", "1. Bắt đầu gọi ask")
                             val scopedOwnerId = getVerifiedOwnerId()
+                            val speakerStatus = when {
+                                ownerGrantedByTrustedBt && scopedOwnerId != null -> "OWNER_TRUSTED_BT"
+                                scopedOwnerId != null -> "OWNER_VERIFIED"
+                                else -> "PUBLIC_UNKNOWN"
+                            }
+                            val routeTag = if (audioRouteManager?.isScoActive() == true) "HEADSET" else "PHONE_MIC"
+                            val contextNote = "[Ngữ cảnh giọng nói: speaker=$speakerStatus, route=$routeTag, campp=${String.format(java.util.Locale.US, "%.2f", lastSpeakerVerifyScore)}, followUpTurn=$followUpTurnCount]"
                             currentBrain.ask(
                                 UserInput(
                                     text = prompt,
@@ -2094,7 +2139,8 @@ class JarvisService : Service() {
                                     ownerId = scopedOwnerId,
                                     source = lastSpeakerSource,
                                     channel = "voice",
-                                    ownerVerifiedAtElapsedMs = if (scopedOwnerId != null) ownerVerifiedAtElapsedMs else 0L
+                                    ownerVerifiedAtElapsedMs = if (scopedOwnerId != null) ownerVerifiedAtElapsedMs else 0L,
+                                    speakerContextNote = contextNote
                                 )
                             )
                         }
@@ -2173,16 +2219,20 @@ class JarvisService : Service() {
                     recordSessionTurn(prompt, replyText)
                     scope.launch(Dispatchers.IO) {
                         try {
+                            // Cách 2: Persist all voice turns in the same active multi-turn Session
+                            // (isForeground = true) instead of splitting every Q&A into 1-turn QuickCalls.
                             chatRepo?.addMessageOrQuickCall(
                                 question = prompt,
                                 answer = replyText,
-                                isForeground = false
+                                isForeground = true
                             )
                             _conversationVersion.value += 1
                         } catch (e: Exception) {
                             Log.w(TAG, "Failed to persist service conversation: ${e.message}")
                         }
                     }
+                    lastSpeechWasProactive = false
+                    lastSpeechWasError = false
                     transitionToSpeaking(replyText)
                 } else {
                     handleVoiceError(

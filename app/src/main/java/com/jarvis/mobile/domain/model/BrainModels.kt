@@ -14,7 +14,8 @@ data class UserInput(
     val source: String = "UI",
     val imageData: ByteArray? = null,
     val channel: String = "text",
-    val ownerVerifiedAtElapsedMs: Long = 0L
+    val ownerVerifiedAtElapsedMs: Long = 0L,
+    val speakerContextNote: String = ""
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

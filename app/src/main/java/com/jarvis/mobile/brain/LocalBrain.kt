@@ -512,7 +512,15 @@ class LocalBrain(
             val multiOwnerBlock = getMultiOwnerPromptBlock(scopedOwnerId)
             val convHistoryBlock = getOwnerConversationHistoryBlock(scopedOwnerId)
             val vocabBlock = getVocabularyPromptBlock()
-            val baseSystemInstruction = SYSTEM_PROMPT + timeBlock + memoryBlock + multiOwnerBlock + convHistoryBlock + vocabBlock
+            val speakerContextBlock = if (input.speakerContextNote.isNotBlank()) {
+                "\n\n[NGỮ CẢNH NGƯỜI NÓI & MICRO]\n${input.speakerContextNote}\n" +
+                    "Hướng dẫn: Dựa vào thông tin người nói/micro ở trên để điều chỉnh phản hồi. " +
+                    "Nếu speaker=PUBLIC_UNKNOWN và câu nói nghe giống tạp âm hoặc trò chuyện riêng xung quanh không hướng tới JARVIS, " +
+                    "hãy trả lời rất ngắn gọn hoặc nhắc nhẹ xác thực chủ nhân nếu yêu cầu chạm tới dữ liệu/thao tác riêng tư."
+            } else {
+                ""
+            }
+            val baseSystemInstruction = SYSTEM_PROMPT + timeBlock + memoryBlock + multiOwnerBlock + convHistoryBlock + vocabBlock + speakerContextBlock
             var effectiveSystemInstruction = baseSystemInstruction
 
             val executedTools = mutableListOf<String>()
