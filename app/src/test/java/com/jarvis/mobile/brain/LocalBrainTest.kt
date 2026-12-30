@@ -86,12 +86,12 @@ class LocalBrainTest {
     }
 
     @Test(timeout = 10_000L)
-    // Policy: fast-fail IOException; do not try model 2.
+    // Policy: try primary model then fallback model; return friendly error when both fail.
     fun networkFailureReturnsFriendlyErrorMessageWithoutCrashing() = runTest {
         val fakeClient = FakeGeminiHttpClient(
             responses = mutableListOf(
                 { throw IOException("Simulated network failure on 3.5") },
-                { throw IOException("Simulated network failure on 3.1") }
+                { throw IOException("Simulated network failure on fallback") }
             )
         )
 
@@ -113,12 +113,12 @@ class LocalBrainTest {
         val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
         assertNotNull(reply.text)
         assertTrue(reply.text.contains("kết nối"))
-        assertEquals(1, fakeClient.requestedUrls.size)
+        assertEquals(2, fakeClient.requestedUrls.size)
         assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
     }
 
     @Test(timeout = 10_000L)
-    // Policy: fast-fail 429; do not try secondary model.
+    // Policy: try primary model then fallback model; return quota message when both hit 429.
     fun rateLimitPerDayFastFailsWithoutTryingSecondaryModel() = runTest {
         val perDayBody = """
             {
@@ -158,12 +158,12 @@ class LocalBrainTest {
 
         val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
         assertTrue(reply.text.contains("giới hạn"))
-        assertEquals(1, fakeClient.requestedUrls.size)
+        assertEquals(2, fakeClient.requestedUrls.size)
         assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
     }
 
     @Test(timeout = 10_000L)
-    // Policy: fast-fail 429; do not try model 2.
+    // Policy: on 429 per-minute, fall back to secondary cloud model and succeed when it returns 200.
     fun rateLimitPerMinuteFastFailsToUnavailableLocalFallback() = runTest {
         val perMinuteBody = """
             {
@@ -214,8 +214,8 @@ class LocalBrainTest {
         )
 
         val reply = brain.ask(UserInput(text = "Xin chào JARVIS"))
-        assertTrue(reply.text.contains("giới hạn"))
-        assertEquals(1, fakeClient.requestedUrls.size)
+        assertTrue(reply.text.contains("JARVIS"))
+        assertEquals(2, fakeClient.requestedUrls.size)
         assertTrue(fakeClient.requestedUrls[0].contains("gemini-3.5-flash-lite"))
     }
 
