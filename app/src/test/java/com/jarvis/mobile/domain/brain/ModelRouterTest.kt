@@ -138,4 +138,49 @@ class ModelRouterTest {
         assertEquals(ModelTier.CLOUD, routed.tier)
         verify(local, never()).generate(any<String>(), any())
     }
+
+    @Test
+    fun proactiveOnlinePrefersCloudOverLocal() = runTest {
+        val cloud = fakeProvider("gemini", ModelTier.CLOUD, reply = "cloud-proactive")
+        val local = fakeProvider("local", ModelTier.LOCAL, reply = "local-proactive")
+        val registry = ProviderRegistry().apply {
+            register(cloud)
+            register(local)
+        }
+        val networkMonitor = object : NetworkMonitor { override fun isOnline() = true }
+        val healthMonitor: SystemHealthMonitor = mock()
+        whenever(healthMonitor.getBatteryStatus()).thenReturn(Triple(80, false, false))
+        whenever(healthMonitor.getThermalStatus()).thenReturn(0)
+
+        val router = ModelRouter(registry, networkMonitor = networkMonitor, systemHealthMonitor = healthMonitor)
+        val routed = router.routeAndGenerate(LlmRequest(prompt = "pin yếu", source = "PROACTIVE"))
+
+        assertEquals("cloud-proactive", routed.result.text)
+        assertEquals(ModelTier.CLOUD, routed.tier)
+        assertEquals(false, routed.usedFallback)
+        verify(local, never()).generate(any<String>(), any())
+    }
+
+    @Test
+    fun proactivePreferLocalUsesLocalEvenWhenOnline() = runTest {
+        val cloud = fakeProvider("gemini", ModelTier.CLOUD, reply = "cloud-proactive")
+        val local = fakeProvider("local", ModelTier.LOCAL, reply = "local-proactive")
+        val registry = ProviderRegistry().apply {
+            register(cloud)
+            register(local)
+        }
+        val networkMonitor = object : NetworkMonitor { override fun isOnline() = true }
+        val healthMonitor: SystemHealthMonitor = mock()
+        whenever(healthMonitor.getBatteryStatus()).thenReturn(Triple(80, false, false))
+        whenever(healthMonitor.getThermalStatus()).thenReturn(0)
+
+        val router = ModelRouter(registry, networkMonitor = networkMonitor, systemHealthMonitor = healthMonitor)
+        val routed = router.routeAndGenerate(
+            LlmRequest(prompt = "dữ liệu riêng tư", source = "PROACTIVE", preferLocal = true)
+        )
+
+        assertEquals("local-proactive", routed.result.text)
+        assertEquals(ModelTier.LOCAL, routed.tier)
+        verify(cloud, never()).generate(any<LlmRequest>())
+    }
 }

@@ -24,6 +24,11 @@ data class LlmResult(
     val providerPayload: JSONObject? = null
 )
 
+data class LlmImage(
+    val base64: String,
+    val mimeType: String = "image/jpeg"
+)
+
 data class LlmRequest(
     val prompt: String,
     val tools: List<ToolDef> = emptyList(),
@@ -31,7 +36,10 @@ data class LlmRequest(
     val contents: JSONArray? = null,
     val source: String = "UI",
     val channel: String = "text",
-    val skipModels: Set<String> = emptySet()
+    val skipModels: Set<String> = emptySet(),
+    val images: List<LlmImage> = emptyList(),
+    val thinkingLevelOverride: String? = null,
+    val preferLocal: Boolean = false
 )
 
 interface LlmProvider {

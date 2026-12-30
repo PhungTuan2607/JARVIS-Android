@@ -39,8 +39,25 @@ class ModelRouter(
     ): RoutedLlmResult {
         val isProactive = request.source == "PROACTIVE" || request.channel == "background"
         if (isProactive) {
-            Log.e("PROACTIVE_DEBUG", "3.1.1. ModelRouter xử lý sự kiện PROACTIVE")
-            Log.d("ProactiveDebug", "Proactive request detected (source=${request.source}): attempting Local LLM first with 30s timeout")
+            Log.d("ProactiveDebug", "Proactive request detected (source=${request.source}, preferLocal=${request.preferLocal}, online=${networkMonitor.isOnline()})")
+
+            if (networkMonitor.isOnline() && !request.preferLocal) {
+                val cloudProvider = registry.getByTier(ModelTier.CLOUD).firstOrNull { it.isReady() }
+                if (cloudProvider != null) {
+                    try {
+                        val cloudRes = cloudProvider.generate(request)
+                        if (cloudRes.text.isNotBlank()) {
+                            return RoutedLlmResult(cloudRes, ModelTier.CLOUD, usedFallback = false, isOffline = false)
+                        }
+                    } catch (e: CancellationException) {
+                        if (e !is TimeoutCancellationException) throw e
+                        Log.w(TAG, "Proactive Cloud LLM timed out, falling back to Local")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Proactive Cloud LLM failed (${e.message}), falling back to Local")
+                    }
+                }
+            }
+
             var localResult: LlmResult? = null
             if (!isDeviceUnhealthyForLocal()) {
                 localResult = try {
@@ -59,13 +76,11 @@ class ModelRouter(
                         )
                     }
                 } catch (e: TimeoutCancellationException) {
-                    Log.e("PROACTIVE_DEBUG", "3.1.1. LỖI: Local LLM bị timeout sau 30 giây")
                     Log.w("ProactiveDebug", "Proactive Local LLM execution timed out after 30 seconds")
                     null
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e("PROACTIVE_DEBUG", "3.1.1. LỖI: Local LLM thất bại: ${e.javaClass.simpleName} - ${e.message}")
                     Log.w("ProactiveDebug", "Proactive Local LLM execution failed: ${e.javaClass.simpleName} - ${e.message}", e)
                     null
                 }
@@ -77,24 +92,9 @@ class ModelRouter(
                 return RoutedLlmResult(
                     result = localResult,
                     tier = ModelTier.LOCAL,
-                    usedFallback = false,
+                    usedFallback = networkMonitor.isOnline() && !request.preferLocal,
                     isOffline = !networkMonitor.isOnline()
                 )
-            }
-
-            if (networkMonitor.isOnline()) {
-                Log.i(TAG, "Proactive Local LLM unavailable or empty, attempting Cloud LLM fallback")
-                val cloudProvider = registry.getByTier(ModelTier.CLOUD).firstOrNull { it.isReady() }
-                if (cloudProvider != null) {
-                    try {
-                        val cloudRes = cloudProvider.generate(request)
-                        if (cloudRes.text.isNotBlank()) {
-                            return RoutedLlmResult(cloudRes, ModelTier.CLOUD, usedFallback = true)
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Proactive Cloud LLM fallback failed: ${e.message}")
-                    }
-                }
             }
 
             return RoutedLlmResult(

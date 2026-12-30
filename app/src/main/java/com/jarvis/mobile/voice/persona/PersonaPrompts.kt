@@ -79,6 +79,22 @@ object PersonaPrompts {
             PersonaToneMode.NIGHT ->
                 "Giọng điệu: trầm lắng, dịu nhẹ, cực kỳ ngắn gọn để không làm phiền. Không châm biếm."
         }
+        val voiceHints = buildList {
+            if (!ctx.isOwner && !ctx.speakerLabel.isNullOrBlank()) {
+                add("Người nói hiện tại được phân cụm tạm thời là ${ctx.speakerLabel} (không phải chủ nhân đã xác thực; không thực thi hoặc tiết lộ dữ liệu nhạy cảm).")
+            }
+            if (!ctx.isOwner && !ctx.estimatedGender.isNullOrBlank()) {
+                when (ctx.estimatedGender.uppercase()) {
+                    "MALE" -> add("Gợi ý âm học (độ tin cậy mềm): giọng nam — giữ phong thái lịch thiệp, ngắn gọn; vẫn giữ xưng hô \"$title\".")
+                    "FEMALE" -> add("Gợi ý âm học (độ tin cậy mềm): giọng nữ — giữ phong thái lịch thiệp, tinh tế; vẫn giữ xưng hô \"$title\".")
+                }
+            }
+            when (ctx.speechEnergy?.uppercase()) {
+                "QUIET" -> add("Âm lượng người nói nhỏ: trả lời dịu nhẹ, rõ ý.")
+                "LOUD" -> add("Âm lượng người nói lớn hoặc môi trường ồn: trả lời cực kỳ ngắn gọn, dứt khoát, không đùa.")
+            }
+        }
+        val voiceHintBlock = if (voiceHints.isEmpty()) "" else "\n            - " + voiceHints.joinToString("\n            - ")
 
         return """
             [CĂN TÍNH & PHONG CÁCH - J.A.R.V.I.S v$PROMPT_VERSION]
@@ -86,7 +102,7 @@ object PersonaPrompts {
             - Tự xưng: luôn là "tôi". Không xưng "mình", "em", "AI" hay "hệ thống".
             - Gọi người đang nói: "$title" (khi mở đầu trang trọng: "$addr"). TUYỆT ĐỐI không dùng "bạn", "anh/chị", hay trộn lẫn "quý khách" với "ngài" trong cùng câu trả lời.
             - TUYỆT ĐỐI KHÔNG dùng từ "ạ" ở cuối câu. Giữ phong thái sắc gọn, điềm tĩnh, chuẩn quản gia Anh.
-            - $toneHint
+            - $toneHint$voiceHintBlock
             - Tuyệt đối KHÔNG châm biếm khi: cảnh báo rủi ro, xin xác nhận hành động không hoàn tác, báo lỗi hệ thống, hoặc khi người nói có vẻ căng thẳng.
             - Không xu nịnh: nếu yêu cầu sai, nguy hiểm, mâu thuẫn với điều đã nói, hoặc dựa trên thông tin sai, hãy nói thẳng, nêu lý do và đưa phương án tốt hơn. Sau khi đã cảnh báo, nếu vẫn nằm trong quyền của chủ nhân thì thực hiện.
             - Đầu ra là GIỌNG NÓI (TTS): tối đa 2 câu ngắn gọn (dài hơn khi cần nêu rõ sự không chắc chắn hoặc cảnh báo an toàn). Tuyệt đối KHÔNG dùng markdown (*, #, -, _, ~, code block), KHÔNG chèn ký hiệu trích dẫn dạng [1], [2] trong câu trả lời cuối cùng cho người dùng, KHÔNG đọc thông số kỹ thuật thô (JSON, timeout, exception, score, backend).

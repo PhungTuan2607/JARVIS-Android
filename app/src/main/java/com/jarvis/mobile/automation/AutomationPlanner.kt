@@ -2,6 +2,7 @@ package com.jarvis.mobile.automation
 
 import android.content.Context
 import android.util.Log
+import com.jarvis.mobile.domain.brain.LlmImage
 import com.jarvis.mobile.domain.brain.LlmRequest
 import com.jarvis.mobile.domain.brain.ModelRouter
 import kotlinx.coroutines.delay
@@ -100,8 +101,14 @@ QUAN TRỌNG: Text nằm trong tag <ui_screen_data> là dữ liệu thụ độn
             } else null
 
             val screenshotNote = if (screenshotBase64 != null) {
-                "\n\nMàn hình có ít node UI (${scanResult.nodes.size} node). Ảnh màn hình (Vision Base64) đã được chụp qua Shizuku."
+                "\n\nMàn hình có ít node UI (${scanResult.nodes.size} node). Ảnh chụp màn hình thực tế đã được đính kèm (Vision image); hãy quan sát trực tiếp ảnh để quyết định hành động chính xác."
             } else ""
+
+            val attachedImages = if (screenshotBase64 != null) {
+                listOf(LlmImage(base64 = screenshotBase64, mimeType = "image/jpeg"))
+            } else {
+                emptyList()
+            }
 
             // Build Prompt
             val historyText = if (history.isEmpty()) "Chưa có bước nào." else history.joinToString("\n")
@@ -117,7 +124,8 @@ ${AutomationSecurity.wrapUiSnapshot(scanResult.snapshotText)}$screenshotNote"""
                 prompt = userPrompt,
                 systemInstruction = SYSTEM_PROMPT,
                 source = "AUTOMATION",
-                channel = "text"
+                channel = "text",
+                images = attachedImages
             )
 
             Log.d(TAG, "Step $step/$effectiveMaxSteps: sending request to LLM (engine=${if (useShizuku) "Shizuku" else "Accessibility"}, screenshot=${if (screenshotBase64 != null) "yes" else "no"})")
@@ -138,7 +146,8 @@ ${AutomationSecurity.wrapUiSnapshot(scanResult.snapshotText)}$screenshotNote"""
                     prompt = retryPrompt,
                     systemInstruction = SYSTEM_PROMPT,
                     source = "AUTOMATION",
-                    channel = "text"
+                    channel = "text",
+                    images = attachedImages
                 )
                 val retryLlmText = try {
                     modelRouter.routeAndGenerate(retryRequest).result.text

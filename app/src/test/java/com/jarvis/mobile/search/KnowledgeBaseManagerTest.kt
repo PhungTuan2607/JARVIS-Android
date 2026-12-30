@@ -236,4 +236,56 @@ class KnowledgeBaseManagerTest {
         assertEquals(0, chunkDao.getAllChunks().size)
         assertEquals(0, manager.countOrphanedChunks())
     }
+
+    @Test
+    fun `searchKnowledge filters out unrelated low-similarity chunks`() = runBlocking {
+        val docDao = FakeDocumentDao()
+        val chunkDao = FakeDocumentChunkDao()
+        val orthogonalProvider = object : EmbeddingProvider {
+            override suspend fun embed(text: String): FloatArray {
+                return if (text.contains("nấu ăn")) floatArrayOf(1f, 0f, 0f) else floatArrayOf(0f, 1f, 0f)
+            }
+        }
+        val manager = KnowledgeBaseManager(
+            documentDao = docDao,
+            documentChunkDao = chunkDao,
+            embeddingProvider = orthogonalProvider
+        )
+
+        manager.ingestDocument("Recipes", "Hướng dẫn nấu ăn ngon mỗi ngày.")
+
+        val results = manager.searchKnowledge("lập trình lượng tử", limit = 3)
+        assertTrue("Expected empty results for unrelated query, got $results", results.isEmpty())
+    }
+
+    @Test
+    fun `searchKnowledge hybrid RRF finds keyword match even when embeddings fail`() = runBlocking {
+        val docDao = FakeDocumentDao()
+        val chunkDao = FakeDocumentChunkDao()
+        val failingProvider = object : EmbeddingProvider {
+            override suspend fun embed(text: String): FloatArray = FloatArray(0)
+        }
+        val manager = KnowledgeBaseManager(
+            documentDao = docDao,
+            documentChunkDao = chunkDao,
+            embeddingProvider = failingProvider
+        )
+
+        manager.ingestDocument("Wifi", "Mật khẩu wifi văn phòng tầng 3 là Jarvis2026.")
+        manager.ingestDocument("Other", "Ghi chú mua cà phê sáng.")
+
+        val results = manager.searchKnowledge("mật khẩu wifi", limit = 1)
+        assertEquals(1, results.size)
+        assertTrue(results[0].contains("Jarvis2026"))
+    }
+
+    @Test
+    fun `chunkText splits cleanly on sentence boundaries`() {
+        val manager = KnowledgeBaseManager(embeddingProvider = MockEmbeddingProvider())
+        val text = "Câu thứ nhất rất rõ ràng về AI. Câu thứ hai nói về Android. Câu thứ ba mô tả bảo mật SQLCipher."
+        val chunks = manager.chunkText(text, chunkSize = 60, overlap = 10)
+
+        assertTrue(chunks.size >= 2)
+        assertTrue(chunks.first().endsWith("."))
+    }
 }

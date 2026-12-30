@@ -89,6 +89,8 @@ import com.jarvis.mobile.voice.tts.AndroidTextToSpeech
 import com.jarvis.mobile.voice.tts.TextToSpeechEngine
 import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
 import com.jarvis.mobile.voice.verifier.SpeakerVerifier
+import com.jarvis.mobile.voice.verifier.VoiceTraitAnalyzer
+import com.jarvis.mobile.voice.verifier.VoiceTraitEstimate
 import com.jarvis.mobile.voice.verifier.VerificationReason
 import com.jarvis.mobile.voice.wakeword.WakeKeywordVerifier
 import com.jarvis.mobile.voice.wakeword.WakeWordDetector
@@ -669,6 +671,10 @@ class JarvisService : Service() {
     private var toolExecutor: ToolExecutor? = null
     private var db: JarvisDatabase? = null
     private var verifier: SpeakerVerifier? = null
+    @Volatile
+    private var lastVoiceTrait: VoiceTraitEstimate? = null
+    @Volatile
+    private var lastSpeakerLabel: String? = null
     private var policyEngine: PolicyEngine? = null
     private var silentKeeper: SilentAudioKeeper? = null
     private var audioFocusManager: AudioFocusManager? = null
@@ -1409,7 +1415,10 @@ class JarvisService : Service() {
                 ownerId = liveOwnerId,
                 speakerName = lastSpeakerName,
                 isOwner = liveOwnerId != null,
-                channel = PersonaChannel.LIVE
+                channel = PersonaChannel.LIVE,
+                speakerLabel = lastSpeakerLabel,
+                estimatedGender = lastVoiceTrait?.gender?.name,
+                speechEnergy = lastVoiceTrait?.energyLevel?.name
             )
             geminiLiveEngine = GeminiLiveEngine(
                 context = this,
@@ -1442,7 +1451,10 @@ class JarvisService : Service() {
                             ownerId = liveOwnerId,
                             speakerName = lastSpeakerName,
                             isOwner = liveOwnerId != null,
-                            channel = PersonaChannel.LIVE
+                            channel = PersonaChannel.LIVE,
+                            speakerLabel = lastSpeakerLabel,
+                            estimatedGender = lastVoiceTrait?.gender?.name,
+                            speechEnergy = lastVoiceTrait?.energyLevel?.name
                         )
                         val hour = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).hour
                         val farewell = VoicePersona.resolveFarewell(livePersona, hour)
@@ -1843,6 +1855,26 @@ class JarvisService : Service() {
 
                 lastSpeakerVerifyScore = verifyScore
                 lastSpeakerName = ownerName
+                lastSpeakerLabel = if (isOwner && ownerId != null) "OWNER_$ownerId" else "GUEST"
+                lastVoiceTrait = runCatching {
+                    val totalSize = preRollChunks.sumOf { it.size }
+                    if (totalSize > 0) {
+                        val mergedPcm = ByteArray(totalSize)
+                        var offset = 0
+                        for (chunk in preRollChunks) {
+                            chunk.copyInto(mergedPcm, destinationOffset = offset)
+                            offset += chunk.size
+                        }
+                        VoiceTraitAnalyzer.analyze(mergedPcm)
+                    } else null
+                }.getOrNull()
+                lastVoiceTrait?.let { trait ->
+                    Log.i(
+                        TAG,
+                        "VOICE_TRAIT label=$lastSpeakerLabel gender=${trait.gender} conf=${"%.2f".format(trait.confidence)} " +
+                            "pitchHz=${"%.1f".format(trait.estimatedPitchHz)} energy=${trait.energyLevel} voicedFrames=${trait.voicedFrameCount}"
+                    )
+                }
                 if (isOwner && ownerId != null) {
                     grantOwnerSession(
                         ownerId = ownerId,

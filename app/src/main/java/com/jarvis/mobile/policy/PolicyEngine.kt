@@ -69,6 +69,7 @@ class PolicyEngine {
             "set_channel_volume" to RiskLevel.LEVEL_1_MILD,
             "set_brightness" to RiskLevel.LEVEL_1_MILD,
             "read_screen_content" to RiskLevel.LEVEL_1_MILD,
+            "analyze_screen" to RiskLevel.LEVEL_1_MILD,
             "list_quick_commands" to RiskLevel.LEVEL_0_VIEW,
             "run_quick_command" to RiskLevel.LEVEL_1_MILD,
             "save_quick_command" to RiskLevel.LEVEL_1_MILD,

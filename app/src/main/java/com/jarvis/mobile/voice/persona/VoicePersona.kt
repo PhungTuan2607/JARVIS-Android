@@ -30,7 +30,10 @@ data class PersonaContext(
     val isOwner: Boolean = false,
     val lang: String = "vi",
     val toneMode: PersonaToneMode = PersonaToneMode.NORMAL,
-    val channel: PersonaChannel = PersonaChannel.VOICE
+    val channel: PersonaChannel = PersonaChannel.VOICE,
+    val speakerLabel: String? = null,
+    val estimatedGender: String? = null,
+    val speechEnergy: String? = null
 ) {
     /**
      * Effective ownerId used for honorific resolution.

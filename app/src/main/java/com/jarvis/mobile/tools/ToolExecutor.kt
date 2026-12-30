@@ -1062,8 +1062,66 @@ class ToolExecutor(
             }
 
             "read_screen_content" -> {
-                val (ok, text) = com.jarvis.mobile.bixby.BixbySystemActions.dumpActiveScreenText()
-                ToolResult(JSONObject().put("ok", ok).put("success", ok).put("content", text).put("answer", text))
+                val modeStr = args.optString("mode", "read")
+                val mode = com.jarvis.mobile.automation.ScreenMode.fromString(modeStr)
+                val appContainer = (context?.applicationContext as? JarvisApplication)?.container
+                val engine = com.jarvis.mobile.automation.ScreenIntelligenceEngine(
+                    modelRouter = appContainer?.modelRouter
+                )
+                val res = engine.analyze(
+                    mode = mode,
+                    targetLanguage = args.optString("target_language", "vi"),
+                    userQuestion = args.optString("question", ""),
+                    scrollPages = args.optInt("scroll_pages", 1)
+                )
+                if (res.ok) {
+                    ToolResult(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("success", true)
+                            .put("mode", res.mode.name.lowercase())
+                            .put("package", res.packageName)
+                            .put("used_vision", res.usedVision)
+                            .put("used_ocr", res.usedOcr)
+                            .put("content", res.rawContent)
+                            .put("answer", res.answer)
+                    )
+                } else {
+                    val (ok, text) = com.jarvis.mobile.bixby.BixbySystemActions.dumpActiveScreenText()
+                    ToolResult(
+                        JSONObject()
+                            .put("ok", ok)
+                            .put("success", ok)
+                            .put("content", if (ok) text else res.answer)
+                            .put("answer", if (ok) text else res.answer)
+                    )
+                }
+            }
+
+            "analyze_screen" -> {
+                val modeStr = args.optString("mode", "reason")
+                val mode = com.jarvis.mobile.automation.ScreenMode.fromString(modeStr)
+                val appContainer = (context?.applicationContext as? JarvisApplication)?.container
+                val engine = com.jarvis.mobile.automation.ScreenIntelligenceEngine(
+                    modelRouter = appContainer?.modelRouter
+                )
+                val res = engine.analyze(
+                    mode = mode,
+                    targetLanguage = args.optString("target_language", "vi"),
+                    userQuestion = args.optString("question", ""),
+                    scrollPages = args.optInt("scroll_pages", 1)
+                )
+                ToolResult(
+                    JSONObject()
+                        .put("ok", res.ok)
+                        .put("success", res.ok)
+                        .put("mode", res.mode.name.lowercase())
+                        .put("package", res.packageName)
+                        .put("used_vision", res.usedVision)
+                        .put("used_ocr", res.usedOcr)
+                        .put("content", res.rawContent)
+                        .put("answer", res.answer)
+                )
             }
 
             "set_brightness" -> {

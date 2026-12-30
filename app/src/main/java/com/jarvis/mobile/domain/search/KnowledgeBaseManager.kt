@@ -313,65 +313,133 @@ class KnowledgeBaseManager(
         }
         Log.d("KnowledgeBaseManager", "searchKnowledge: queryVector size = ${queryVector.size}")
 
-        val scoredChunks = if (queryVector.isNotEmpty()) {
-            aclChunks.map { chunk ->
+        val queryKeywords = extractKeywords(trimmedQuery)
+
+        // 1. Vector ranking (only keep chunks above minimum cosine confidence)
+        val vectorRanking = if (queryVector.isNotEmpty()) {
+            aclChunks.mapNotNull { chunk ->
                 val chunkVec = byteArrayToFloatArray(chunk.embeddingBlob)
-                val score = if (chunkVec.isNotEmpty()) cosineSimilarity(queryVector, chunkVec) else 0f
-                chunk to score
+                if (chunkVec.isEmpty()) return@mapNotNull null
+                val score = cosineSimilarity(queryVector, chunkVec)
+                if (score >= MIN_VECTOR_SIMILARITY) chunk to score else null
             }.sortedByDescending { it.second }
         } else {
-            aclChunks.map { chunk ->
-                val score = if (chunk.content.contains(trimmedQuery, ignoreCase = true)) 1f else 0f
-                chunk to score
-            }.sortedByDescending { it.second }
+            emptyList()
         }
 
-        if (scoredChunks.isNotEmpty()) {
-            val topScore = scoredChunks.first().second
-            val topSnippet = scoredChunks.first().first.content.take(80).replace("\n", " ")
-            Log.d("KnowledgeBaseManager", "searchKnowledge TOP 1: score = $topScore | snippet = \"$topSnippet\"")
-        } else {
-            Log.d("KnowledgeBaseManager", "searchKnowledge: no chunks scored in DB")
-        }
-
-        var results = scoredChunks.take(limit).map { it.first.content }
-        if (results.isEmpty()) {
-            val queryKeywords = trimmedQuery.lowercase().split(Regex("""\s+""")).filter { it.length >= 2 }
-            Log.d("KnowledgeBaseManager", "searchKnowledge: fallback keyword search with ${queryKeywords.size} keywords")
-            results = aclChunks.map { chunk ->
+        // 2. Keyword ranking (supports Vietnamese exact/partial tokens & fallback when embeddings fail)
+        val keywordRanking = if (queryKeywords.isNotEmpty()) {
+            val loweredQuery = trimmedQuery.lowercase()
+            aclChunks.mapNotNull { chunk ->
                 val contentLower = chunk.content.lowercase()
                 val matchCount = queryKeywords.count { contentLower.contains(it) }
-                chunk to matchCount
-            }.filter { it.second > 0 }
-                .sortedByDescending { it.second }
-                .take(limit)
-                .map { it.first.content }
+                val exactBonus = if (contentLower.contains(loweredQuery)) 2f else 0f
+                val total = matchCount + exactBonus
+                if (total > 0f) chunk to total else null
+            }.sortedByDescending { it.second }
+        } else {
+            emptyList()
         }
 
+        // 3. Reciprocal Rank Fusion (RRF) combining vector + keyword signals
+        val rrfScores = LinkedHashMap<DocumentChunkEntity, Float>()
+        vectorRanking.forEachIndexed { rank, (chunk, _) ->
+            rrfScores[chunk] = (rrfScores[chunk] ?: 0f) + (1f / (RRF_K + rank + 1))
+        }
+        keywordRanking.forEachIndexed { rank, (chunk, _) ->
+            rrfScores[chunk] = (rrfScores[chunk] ?: 0f) + (1f / (RRF_K + rank + 1))
+        }
+
+        val fused = rrfScores.entries.sortedByDescending { it.value }
+        if (fused.isNotEmpty()) {
+            val topSnippet = fused.first().key.content.take(80).replace("\n", " ")
+            Log.d(
+                "KnowledgeBaseManager",
+                "searchKnowledge HYBRID TOP 1: rrf=${fused.first().value} (vecHits=${vectorRanking.size}, kwHits=${keywordRanking.size}) | snippet=\"$topSnippet\""
+            )
+        } else {
+            Log.d("KnowledgeBaseManager", "searchKnowledge: no chunks passed vector/keyword thresholds")
+        }
+
+        val results = fused.take(limit).map { it.key.content }
         Log.d("KnowledgeBaseManager", "searchKnowledge END: returning ${results.size} matching chunk contents")
         return@withContext results
     }
 
-    private fun chunkText(text: String, chunkSize: Int = 500, overlap: Int = 50): List<String> {
+    internal fun extractKeywords(query: String): List<String> =
+        query.lowercase()
+            .split(Regex("""[^\p{L}\p{N}]+"""))
+            .filter { it.length >= 2 }
+            .distinct()
+
+    internal fun chunkText(text: String, chunkSize: Int = 500, overlap: Int = 50): List<String> {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return emptyList()
         if (trimmed.length <= chunkSize) return listOf(trimmed)
 
-        val chunks = mutableListOf<String>()
-        var start = 0
-        while (start < trimmed.length) {
-            val end = (start + chunkSize).coerceAtMost(trimmed.length)
-            val chunk = trimmed.substring(start, end).trim()
-            if (chunk.isNotEmpty()) {
-                chunks.add(chunk)
+        // Split by paragraphs first, then by sentence boundaries so chunks avoid cutting mid-sentence
+        val units = trimmed
+            .split(Regex("""\n{2,}"""))
+            .flatMap { paragraph ->
+                val p = paragraph.trim()
+                if (p.length <= chunkSize) {
+                    listOf(p)
+                } else {
+                    p.split(Regex("""(?<=[.!?;])\s+"""))
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                }
             }
-            start += (chunkSize - overlap).coerceAtLeast(1)
-            if (start >= trimmed.length || end == trimmed.length) break
+            .filter { it.isNotEmpty() }
+
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+
+        for (unit in units) {
+            if (unit.length > chunkSize) {
+                if (current.isNotEmpty()) {
+                    chunks.add(current.toString().trim())
+                    current.clear()
+                }
+                // Hard-split only oversized single sentences with no punctuation
+                var start = 0
+                while (start < unit.length) {
+                    val end = (start + chunkSize).coerceAtMost(unit.length)
+                    val piece = unit.substring(start, end).trim()
+                    if (piece.isNotEmpty()) chunks.add(piece)
+                    if (end == unit.length) break
+                    start += (chunkSize - overlap).coerceAtLeast(1)
+                }
+                continue
+            }
+
+            if (current.isEmpty()) {
+                current.append(unit)
+            } else if (current.length + 1 + unit.length <= chunkSize) {
+                current.append('\n').append(unit)
+            } else {
+                val flushed = current.toString().trim()
+                chunks.add(flushed)
+                val carryOverlap = flushed.takeLast(overlap).trim()
+                current.clear()
+                if (carryOverlap.isNotEmpty() && carryOverlap.length + 1 + unit.length <= chunkSize) {
+                    current.append(carryOverlap).append(' ').append(unit)
+                } else {
+                    current.append(unit)
+                }
+            }
+        }
+
+        if (current.isNotEmpty()) {
+            chunks.add(current.toString().trim())
         }
         return chunks
     }
 
     companion object {
+        private const val MIN_VECTOR_SIMILARITY = 0.25f
+        private const val RRF_K = 60f
+
         fun floatArrayToByteArray(floats: FloatArray): ByteArray {
             if (floats.isEmpty()) return ByteArray(0)
             val buffer = ByteBuffer.allocate(floats.size * 4).order(ByteOrder.LITTLE_ENDIAN)

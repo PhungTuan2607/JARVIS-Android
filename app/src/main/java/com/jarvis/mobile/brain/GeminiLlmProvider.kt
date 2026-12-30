@@ -131,6 +131,8 @@ class GeminiLlmProvider(
 
     companion object {
         private const val TAG = "GeminiLlmProvider"
+        private const val QUOTA_PREFS_NAME = "jarvis_model_quota"
+        private const val DEFAULT_RPM_PER_MODEL = 12
         val DEFAULT_FALLBACK_MODELS = listOf("gemma-4-31b-it", "gemini-3.5-flash-lite")
 
         fun parseRateLimitDetails(responseBody: String): RateLimitErrorDetails {
@@ -157,8 +159,11 @@ class GeminiLlmProvider(
     override val id: String = "gemini"
     override val tier: ModelTier = ModelTier.CLOUD
 
-    private val rateLimiter = ModelRateLimiter(12)
+    private val rateLimiters = ConcurrentHashMap<String, ModelRateLimiter>()
     private val modelShortCooldownUntilMs = ConcurrentHashMap<String, Long>()
+
+    private fun limiterFor(targetModel: String): ModelRateLimiter =
+        rateLimiters.computeIfAbsent(targetModel) { ModelRateLimiter(DEFAULT_RPM_PER_MODEL) }
 
     override fun isReady(): Boolean = apiKey.isNotBlank()
 
@@ -181,7 +186,22 @@ class GeminiLlmProvider(
         val contents = request.contents ?: JSONArray().put(
             JSONObject()
                 .put("role", "user")
-                .put("parts", JSONArray().put(JSONObject().put("text", request.prompt)))
+                .put(
+                    "parts",
+                    JSONArray().apply {
+                        put(JSONObject().put("text", request.prompt))
+                        request.images.filter { it.base64.isNotBlank() }.forEach { image ->
+                            put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject()
+                                        .put("mimeType", image.mimeType)
+                                        .put("data", image.base64)
+                                )
+                            )
+                        }
+                    }
+                )
         )
         val rawCandidates = (listOf(model) + fallbackModels).distinct()
         val candidates = rawCandidates.filterNot { it in request.skipModels }.ifEmpty { rawCandidates }
@@ -198,12 +218,13 @@ class GeminiLlmProvider(
                 continue
             }
             try {
-                rateLimiter.acquire()
+                limiterFor(targetModel).acquire()
                 val response = generateContent(
                     contents = contents,
                     systemInstructionText = request.systemInstruction,
                     toolDefs = request.tools,
-                    targetModel = targetModel
+                    targetModel = targetModel,
+                    thinkingLevelOverride = request.thinkingLevelOverride
                 )
                 return parseResponse(response)
             } catch (e: RateLimitException) {
@@ -229,7 +250,7 @@ class GeminiLlmProvider(
     private fun isDailyQuotaExhausted(targetModel: String, nowMs: Long): Boolean {
         val ctx = context ?: return false
         return try {
-            val prefs = ctx.getSharedPreferences("jarvis_model_quota", Context.MODE_PRIVATE)
+            val prefs = ctx.getSharedPreferences(QUOTA_PREFS_NAME, Context.MODE_PRIVATE)
             prefs.getLong("model_quota_expires_$targetModel", 0L) > nowMs
         } catch (_: Exception) {
             false
@@ -274,46 +295,53 @@ class GeminiLlmProvider(
         contents: JSONArray,
         systemInstructionText: String,
         toolDefs: List<ToolDef>,
-        targetModel: String
+        targetModel: String,
+        thinkingLevelOverride: String? = null
     ): JSONObject {
         val startTimeMs = System.currentTimeMillis()
         val urlStr = "https://generativelanguage.googleapis.com/v1beta/models/$targetModel:generateContent"
 
         val genConfig = JSONObject().put("maxOutputTokens", 8192)
         val isThinkingModel = targetModel.contains("3.") || targetModel.contains("thinking")
-        val level = thinkingLevel.trim().lowercase()
+        val effectiveThinking = (thinkingLevelOverride ?: thinkingLevel).trim()
+        val level = effectiveThinking.lowercase()
         if (isThinkingModel && level.isNotBlank() && level != "off" && level != "none") {
             genConfig.put(
                 "thinkingConfig",
-                JSONObject().put("thinking_level", thinkingLevel)
-            )
-        }
-
-        val functionDeclarations = JSONArray()
-        toolDefs.forEach { def ->
-            functionDeclarations.put(
-                JSONObject()
-                    .put("name", def.name)
-                    .put("description", def.description)
-                    .put("parameters", def.parameters)
+                JSONObject().put("thinking_level", effectiveThinking)
             )
         }
 
         val requestBody = JSONObject()
-            .put(
+            .put("contents", contents)
+            .put("generationConfig", genConfig)
+            .put("store", false)
+
+        if (systemInstructionText.isNotBlank()) {
+            requestBody.put(
                 "systemInstruction",
                 JSONObject().put(
                     "parts",
                     JSONArray().put(JSONObject().put("text", systemInstructionText))
                 )
             )
-            .put("contents", contents)
-            .put(
+        }
+
+        if (toolDefs.isNotEmpty()) {
+            val functionDeclarations = JSONArray()
+            toolDefs.forEach { def ->
+                functionDeclarations.put(
+                    JSONObject()
+                        .put("name", def.name)
+                        .put("description", def.description)
+                        .put("parameters", def.parameters)
+                )
+            }
+            requestBody.put(
                 "tools",
                 JSONArray().put(JSONObject().put("functionDeclarations", functionDeclarations))
             )
-            .put("generationConfig", genConfig)
-            .put("store", false)
+        }
 
         Log.i("JARVIS_HTTP", "Requesting model='$targetModel' (API credential redacted)")
 
@@ -361,7 +389,7 @@ class GeminiLlmProvider(
         val ctx = context ?: return
         val effectiveSeconds = if (delaySeconds > 0) delaySeconds else 24 * 3600L
         val expiresAt = System.currentTimeMillis() + (effectiveSeconds * 1000L)
-        val prefs = ctx.getSharedPreferences("jarvis_quota_prefs", Context.MODE_PRIVATE)
+        val prefs = ctx.getSharedPreferences(QUOTA_PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putLong("model_quota_expires_$targetModel", expiresAt).apply()
         Log.w(TAG, "Model '$targetModel' PerDay quota exhausted. Suspended for ${effectiveSeconds}s (until $expiresAt)")
     }

@@ -104,6 +104,7 @@ class LocalBrain(
             "set_channel_volume",
             "set_brightness",
             "read_screen_content",
+            "analyze_screen",
             "reply_notification",
             "send_message",
             "run_quick_command",
@@ -509,12 +510,15 @@ class LocalBrain(
             val executedTools = mutableListOf<String>()
             var totalWebSearchResults = 0
 
+            val selectedTools = DynamicToolSelector.selectTools(question, toolDefinitions)
+            runCatching { Log.d("BRAIN_DEBUG", "DynamicToolSelector: ${selectedTools.size}/${toolDefinitions.size} tools selected") }
+
             for (round in 0 until MAX_TOOL_ROUNDS) {
                 val routed = try {
                     val res = router.routeAndGenerate(
                         request = LlmRequest(
                             prompt = question,
-                            tools = toolDefinitions,
+                            tools = selectedTools,
                             systemInstruction = effectiveSystemInstruction,
                             contents = contents,
                             source = input.source,
@@ -2640,8 +2644,28 @@ class LocalBrain(
         declarations.put(
             JSONObject()
                 .put("name", "read_screen_content")
-                .put("description", "Đọc toàn bộ văn bản đang hiển thị trên màn hình hiện tại để tóm tắt, dịch hoặc giải thích.")
+                .put("description", "Đọc nội dung màn hình hiện tại (lai UI tree + OCR on-device). Dùng khi chỉ cần trích xuất văn bản màn hình.")
                 .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+
+        declarations.put(
+            JSONObject()
+                .put("name", "analyze_screen")
+                .put("description", "Phân tích màn hình thông minh bằng UI tree + OCR + Vision. Hỗ trợ dịch màn hình (translate), tóm tắt 1 hoặc nhiều trang cuộn (summarize), suy luận theo câu hỏi và gợi ý hành động (reason), hoặc đọc lai (read).")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put("mode", JSONObject().put("type", "STRING").put("description", "Chế độ: read | translate | summarize | reason."))
+                                .put("target_language", JSONObject().put("type", "STRING").put("description", "Ngôn ngữ đích khi dịch (mặc định: vi)."))
+                                .put("question", JSONObject().put("type", "STRING").put("description", "Câu hỏi cần suy luận trên màn hình khi mode=reason."))
+                                .put("scroll_pages", JSONObject().put("type", "INTEGER").put("description", "Số trang cuộn khi tóm tắt trang dài (1-5, mặc định: 1)."))
+                        )
+                        .put("required", JSONArray().put("mode"))
+                )
         )
 
         declarations.put(
