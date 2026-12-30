@@ -552,8 +552,9 @@ internal fun VoicePanel(
 
         SectionLabel("XÁC THỰC KHUÔN MẶT & THIẾT BỊ TIN CẬY")
         val faceCtx = androidx.compose.ui.platform.LocalContext.current
-        val faceEnrolled = remember(showEnrollmentDialog) {
-            com.jarvis.mobile.security.FaceEmbeddingStore.isEnrolled(faceCtx)
+        var faceRefreshTick by remember { mutableStateOf(0) }
+        val faceTemplates = remember(showEnrollmentDialog, faceRefreshTick) {
+            com.jarvis.mobile.security.FaceEmbeddingStore.loadAllTemplates(faceCtx)
         }
         val trustedBtName = remember {
             com.jarvis.mobile.security.TrustedBluetoothHelper.getConnectedTrustedDeviceName(faceCtx)
@@ -575,39 +576,62 @@ internal fun VoicePanel(
                     }
                 }
                 RowDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Quét mặt eKYC (Popup tự động)", color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            if (faceEnrolled) "Đã đăng ký khuôn mặt Owner" else "Chưa đăng ký khuôn mặt",
-                            color = if (faceEnrolled) JC.Green else JC.TextDim,
-                            fontSize = 12.sp
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = {
-                            faceCtx.startActivity(
-                                com.jarvis.mobile.security.FaceVerifyActivity.createEnrollIntent(faceCtx)
+                val faceOwners = listOf(1, 2).map { id ->
+                    val name = ownerList.firstOrNull { it.id == id }?.name ?: "Chủ nhân $id"
+                    val tpl = faceTemplates.firstOrNull { it.ownerId == id }
+                    Triple(id, name, tpl)
+                }
+                faceOwners.forEach { (id, name, tpl) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Face ID #$id — $name", color = JC.TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (tpl != null) "Đã đăng ký (${tpl.backend}, ${tpl.dimension}d)" else "Chưa đăng ký khuôn mặt",
+                                color = if (tpl != null) JC.Green else JC.TextDim,
+                                fontSize = 12.sp
                             )
-                        }) {
-                            Text(if (faceEnrolled) "Quét lại" else "Đăng ký", color = JC.Blue, fontSize = 12.sp)
                         }
-                        if (faceEnrolled) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = {
                                 faceCtx.startActivity(
-                                    com.jarvis.mobile.security.FaceVerifyActivity.createVerifyIntent(
+                                    com.jarvis.mobile.security.FaceVerifyActivity.createEnrollIntent(
                                         faceCtx,
-                                        System.currentTimeMillis()
+                                        ownerId = id,
+                                        ownerLabel = name
                                     )
                                 )
                             }) {
-                                Text("Thử", color = JC.Green, fontSize = 12.sp)
+                                Text(if (tpl != null) "Quét lại" else "Đăng ký", color = JC.Blue, fontSize = 12.sp)
+                            }
+                            if (tpl != null) {
+                                TextButton(onClick = {
+                                    com.jarvis.mobile.security.FaceEmbeddingStore.clear(faceCtx, id)
+                                    faceRefreshTick++
+                                }) {
+                                    Text("Xóa", color = JC.Red, fontSize = 12.sp)
+                                }
                             }
                         }
+                    }
+                }
+                if (faceTemplates.isNotEmpty()) {
+                    RowDivider()
+                    TextButton(
+                        onClick = {
+                            faceCtx.startActivity(
+                                com.jarvis.mobile.security.FaceVerifyActivity.createVerifyIntent(
+                                    faceCtx,
+                                    System.currentTimeMillis()
+                                )
+                            )
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("Thử nhận diện (ID 1 & 2)", color = JC.Green, fontSize = 12.sp)
                     }
                 }
             }

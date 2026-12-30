@@ -59,5 +59,7 @@ data class BrainReply(
     val requiresBiometric: Boolean = false,
     val pendingActionName: String? = null,
     val pendingArgs: JSONObject? = null,
-    val isLocalOnly: Boolean = false
+    val isLocalOnly: Boolean = false,
+    val spokenText: String = text,
+    val endSession: Boolean = false
 )

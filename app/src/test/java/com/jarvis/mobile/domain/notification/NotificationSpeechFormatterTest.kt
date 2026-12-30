@@ -37,7 +37,7 @@ class NotificationSpeechFormatterTest {
             text = "+500,000 VND từ NGUYEN VAN A",
             isOwner = false
         )
-        assertEquals("Thưa ngài, tài khoản vừa có biến động tăng.", txIn)
+        assertEquals("Thưa quý khách, tài khoản vừa có biến động tăng.", txIn)
         assertFalse(txIn!!.contains("500"))
         assertFalse(txIn.contains("NGUYEN"))
 
@@ -48,7 +48,7 @@ class NotificationSpeechFormatterTest {
             text = "-150.000đ cho QUAN CA PHE",
             isOwner = false
         )
-        assertEquals("Thưa ngài, tài khoản vừa bị trừ tiền.", txOut)
+        assertEquals("Thưa quý khách, tài khoản vừa bị trừ tiền.", txOut)
         assertFalse(txOut!!.contains("150"))
 
         val msg = NotificationSpeechFormatter.formatSpeech(
@@ -58,7 +58,7 @@ class NotificationSpeechFormatterTest {
             text = "Tối nay đi ăn nhé",
             isOwner = false
         )
-        assertEquals("Thưa ngài, có tin nhắn mới.", msg)
+        assertEquals("Thưa quý khách, có tin nhắn mới.", msg)
         assertFalse(msg!!.contains("Minh"))
         assertFalse(msg.contains("Zalo"))
     }
@@ -72,14 +72,15 @@ class NotificationSpeechFormatterTest {
             text = "+500,000 VND từ Nguyen Van A",
             isOwner = true
         )
-        assertEquals("Thưa ngài, tài khoản vừa nhận 500,000 VND từ Nguyen Van A.", txIn)
+        assertEquals("Thưa quý khách, tài khoản vừa nhận 500,000 VND từ Nguyen Van A.", txIn)
 
         val shortMsg = NotificationSpeechFormatter.formatSpeech(
             category = NotificationCategory.REAL_MESSAGE,
             packageName = "com.facebook.orca",
             title = "Lan",
             text = "Mai họp lúc 9 giờ nhé",
-            isOwner = true
+            isOwner = true,
+            address = "Thưa ngài"
         )
         assertEquals("Thưa ngài, có tin nhắn từ Messenger của Lan: Mai họp lúc 9 giờ nhé", shortMsg)
 
@@ -89,7 +90,8 @@ class NotificationSpeechFormatterTest {
             packageName = "com.zing.zalo",
             title = "Sếp",
             text = longText,
-            isOwner = true
+            isOwner = true,
+            address = "Thưa ngài"
         )
         assertTrue(longMsg!!.startsWith("Thưa ngài, có tin nhắn từ Zalo của Sếp:"))
         assertTrue(longMsg.endsWith("..."))

@@ -201,12 +201,13 @@ class ProactiveEventEngine(
                 // Background notifications have no authenticated speaker context; do not
                 // impersonate owner1 or disclose owner1's custom name to whoever is nearby.
                 val addr = VoicePersona.resolveCapitalizedAddress(null, null)
+                val title = VoicePersona.resolveOwnerTitle(null, null)
                 val fallbackText = when (eventType) {
-                    "BATTERY_LOW" -> "$addr, dung lượng pin đang ở mức $value%, xin ngài lưu ý cắm sạc."
-                    "BATTERY_CRITICAL" -> "$addr, dung lượng pin sắp cạn chỉ còn $value%, ngài cần cắm sạc ngay lập tức."
+                    "BATTERY_LOW" -> "$addr, dung lượng pin đang ở mức $value%, xin $title lưu ý cắm sạc."
+                    "BATTERY_CRITICAL" -> "$addr, dung lượng pin sắp cạn chỉ còn $value%, $title cần cắm sạc ngay lập tức."
                     "NETWORK_LOST" -> "$addr, thiết bị vừa mất kết nối mạng."
-                    "THERMAL_HIGH" -> "$addr, thiết bị đang quá nhiệt, tôi khuyên ngài nên tạm nghỉ sử dụng."
-                    "THERMAL_CRITICAL" -> "$addr, thiết bị đang ở nhiệt độ rất cao, ngài cần để máy nghỉ ngay."
+                    "THERMAL_HIGH" -> "$addr, thiết bị đang quá nhiệt, tôi khuyên $title nên tạm nghỉ sử dụng."
+                    "THERMAL_CRITICAL" -> "$addr, thiết bị đang ở nhiệt độ rất cao, $title cần để máy nghỉ ngay."
                     "POWER_CONNECTED" -> "$addr, thiết bị đã được cắm sạc."
                     "POWER_DISCONNECTED" -> "$addr, thiết bị đã ngắt sạc."
                     "BLUETOOTH_CONNECTED" -> if (value == "bluetooth") "$addr, đã kết nối thành công với thiết bị Bluetooth." else "$addr, đã kết nối thành công với tai nghe $value."
@@ -296,7 +297,8 @@ class ProactiveEventEngine(
                     channel = "background"
                 )
 
-                val fallbackText = "Thưa ngài, ngài có thông báo mới từ ứng dụng $appName."
+                val notifAddr = VoicePersona.resolveCapitalizedAddress(null, null)
+                val fallbackText = "$notifAddr, có thông báo mới từ ứng dụng $appName."
 
                 Log.e("PROACTIVE_DEBUG", "3.1. Chuẩn bị gọi Brain.ask() cho thông báo...")
                 val reply = try {

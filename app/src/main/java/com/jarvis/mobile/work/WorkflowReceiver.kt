@@ -25,12 +25,16 @@ import com.jarvis.mobile.tools.ToolExecutor
 import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.audio.AudioRouteManager
 import com.jarvis.mobile.voice.audio.AudioRouteState
+import com.jarvis.mobile.voice.persona.VoicePersona
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class WorkflowReceiver : BroadcastReceiver() {
 
@@ -88,14 +92,16 @@ class WorkflowReceiver : BroadcastReceiver() {
                         val notifTitle = "Tự động hóa hoàn tất"
                         val notifBody = "${workflow.name}: $resultText"
                         showNotification(context, notifTitle, notifBody, isError = false)
-                        speakResult(context, "Thưa ngài, tự động hóa ${workflow.name} đã chạy xong. Kết quả là: $resultText")
+                        val addr = VoicePersona.resolveCapitalizedAddress(null, null)
+                        speakResult(context, "$addr, tự động hóa ${workflow.name} đã chạy xong. Kết quả là: $resultText")
                     } else {
                         val errorMsg = resultContext.optString("message").ifBlank {
                             lastResult?.optString("message").orEmpty().ifBlank { "Không thể hoàn tất quy trình tự động hóa" }
                         }
                         taskManager.updateTask(taskId, "FAILED", 0, errorMsg)
                         showNotification(context, "Tự động hóa thất bại", "${workflow.name}: $errorMsg", isError = true)
-                        speakResult(context, "Thưa ngài, tự động hóa ${workflow.name} gặp sự cố: $errorMsg")
+                        val addr = VoicePersona.resolveCapitalizedAddress(null, null)
+                        speakResult(context, "$addr, tự động hóa ${workflow.name} gặp sự cố: $errorMsg")
                     }
 
                     WorkflowScheduler.schedule(context, workflow)
@@ -133,7 +139,8 @@ class WorkflowReceiver : BroadcastReceiver() {
                     Log.e(TAG, "Validation failed for workflow ${workflow.id}: $errorMsg (toolArgs=${workflow.toolArgs})")
                     taskManager.updateTask(taskId, "FAILED", 0, errorMsg)
                     showNotification(context, "Tự động hóa thất bại", "${workflow.name}: $errorMsg", isError = true)
-                    speakResult(context, "Thưa ngài, tự động hóa ${workflow.name} gặp sự cố: $errorMsg")
+                    val addr = VoicePersona.resolveCapitalizedAddress(null, null)
+                    speakResult(context, "$addr, tự động hóa ${workflow.name} gặp sự cố: $errorMsg")
                     WorkflowScheduler.schedule(context, workflow)
                     return@launch
                 }
@@ -150,10 +157,11 @@ class WorkflowReceiver : BroadcastReceiver() {
                     val notifBody = "${workflow.name}: $resultText"
                     showNotification(context, notifTitle, notifBody, isError = false)
 
+                    val addr = VoicePersona.resolveCapitalizedAddress(null, null)
                     val speakText = if (workflow.toolName == "set_reminder" || workflow.toolName == "set_alarm") {
-                        "Thưa ngài, đã đến giờ: ${workflow.name}"
+                        "$addr, đã đến giờ: ${workflow.name}"
                     } else {
-                        "Thưa ngài, tự động hóa ${workflow.name} đã chạy xong. Kết quả là: $resultText"
+                        "$addr, tự động hóa ${workflow.name} đã chạy xong. Kết quả là: $resultText"
                     }
                     speakResult(context, speakText)
                 } else {
@@ -164,7 +172,8 @@ class WorkflowReceiver : BroadcastReceiver() {
                     val notifBody = "${workflow.name}: $errorMsg"
                     showNotification(context, notifTitle, notifBody, isError = true)
 
-                    val speakText = "Thưa ngài, tự động hóa ${workflow.name} gặp sự cố: $errorMsg"
+                    val addr = VoicePersona.resolveCapitalizedAddress(null, null)
+                    val speakText = "$addr, tự động hóa ${workflow.name} gặp sự cố: $errorMsg"
                     speakResult(context, speakText)
                 }
 
@@ -178,7 +187,8 @@ class WorkflowReceiver : BroadcastReceiver() {
                 val notifTitle = "Tự động hóa thất bại"
                 val errorMsg = e.message ?: "Lỗi không xác định"
                 showNotification(context, notifTitle, errorMsg, isError = true)
-                speakResult(context, "Thưa ngài, tự động hóa gặp sự cố: $errorMsg")
+                val addr = VoicePersona.resolveCapitalizedAddress(null, null)
+                speakResult(context, "$addr, tự động hóa gặp sự cố: $errorMsg")
             } finally {
                 pendingResult.finish()
             }
@@ -232,7 +242,7 @@ class WorkflowReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun speakResult(context: Context, text: String) {
+    private suspend fun speakResult(context: Context, text: String) {
         val audioRouteManager = AudioRouteManager.getInstance(context)
         val initialRoute = audioRouteManager.currentState()
         if (initialRoute == AudioRouteState.LISTENING_BT ||
@@ -245,20 +255,25 @@ class WorkflowReceiver : BroadcastReceiver() {
         }
 
         val audioFocusManager = AudioFocusManager.getInstance(context)
+        val done = CompletableDeferred<Unit>()
+        val cleaned = AtomicBoolean(false)
         var routeChanged = false
         var prevRoute: AudioRouteState? = null
         var tts: TextToSpeech? = null
         val cleanupSpeech = {
-            if (routeChanged) {
-                routeChanged = false
-                val restoreTarget = prevRoute
-                if (restoreTarget != null && restoreTarget != audioRouteManager.currentState()) {
-                    Log.i(TAG, "Route-Restore: Restoring route to $restoreTarget")
-                    audioRouteManager.applyForState(restoreTarget)
+            if (cleaned.compareAndSet(false, true)) {
+                if (routeChanged) {
+                    routeChanged = false
+                    val restoreTarget = prevRoute
+                    if (restoreTarget != null && restoreTarget != audioRouteManager.currentState()) {
+                        Log.i(TAG, "Route-Restore: Restoring route to $restoreTarget")
+                        audioRouteManager.applyForState(restoreTarget)
+                    }
                 }
+                audioFocusManager.abandonFocus()
+                runCatching { tts?.shutdown() }
             }
-            audioFocusManager.abandonFocus()
-            runCatching { tts?.shutdown() }
+            done.complete(Unit)
         }
 
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -270,7 +285,7 @@ class WorkflowReceiver : BroadcastReceiver() {
                 ) {
                     Log.w(TAG, "Workflow TTS skipped — Jarvis is $current")
                     showNotification(context, "Workflow hoàn tất", text, isError = false)
-                    runCatching { tts?.shutdown() }
+                    cleanupSpeech()
                     return@TextToSpeech
                 }
 
@@ -316,6 +331,13 @@ class WorkflowReceiver : BroadcastReceiver() {
                 Log.w(TAG, "TTS initialization failed with status $status")
                 cleanupSpeech()
             }
+        }
+
+        // Keep BroadcastReceiver alive until TTS completes (bounded to avoid ANR).
+        val finished = withTimeoutOrNull(10_000L) { done.await() }
+        if (finished == null) {
+            Log.w(TAG, "Workflow TTS timed out after 10s; releasing receiver cleanly")
+            cleanupSpeech()
         }
     }
 }

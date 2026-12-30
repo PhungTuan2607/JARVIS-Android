@@ -30,7 +30,8 @@ data class LlmRequest(
     val systemInstruction: String = "",
     val contents: JSONArray? = null,
     val source: String = "UI",
-    val channel: String = "text"
+    val channel: String = "text",
+    val skipModels: Set<String> = emptySet()
 )
 
 interface LlmProvider {

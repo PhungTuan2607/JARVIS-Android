@@ -2,9 +2,47 @@ package com.jarvis.mobile.voice.persona
 
 /**
  * Centralized Voice Persona resolver for J.A.R.V.I.S assistant.
- * Handles dynamic honorific titles ("ngài", "cô chủ", "quý khách", "Sir", "Madam", "Guest")
- * and address prefixes in both Vietnamese and English.
+ *
+ * Locked-in Persona v2.0 decisions:
+ * - Classic honorifics: VI "ngài" / "cô chủ" / "quý khách", EN "Sir" / "Madam" / "Guest".
+ * - Self-reference: always "tôi" (VI) / "I" (EN).
+ * - Never append "ạ" at the end of Vietnamese sentences.
+ * - Background/proactive events (unauthenticated speaker): always use "Thưa quý khách"
+ *   consistently — never leak Owner 1's name and never mix "quý khách" with "ngài".
  */
+enum class PersonaToneMode {
+    NORMAL,
+    ALERT,
+    CRITICAL,
+    NIGHT
+}
+
+enum class PersonaChannel {
+    VOICE,
+    TEXT,
+    LIVE,
+    BACKGROUND
+}
+
+data class PersonaContext(
+    val ownerId: Int? = null,
+    val speakerName: String? = null,
+    val isOwner: Boolean = false,
+    val lang: String = "vi",
+    val toneMode: PersonaToneMode = PersonaToneMode.NORMAL,
+    val channel: PersonaChannel = PersonaChannel.VOICE
+) {
+    /**
+     * Effective ownerId used for honorific resolution.
+     * Guests and unauthenticated background contexts resolve as null ("quý khách" / "Guest").
+     */
+    val effectiveOwnerId: Int?
+        get() = if (isOwner) ownerId else null
+
+    val effectiveSpeakerName: String?
+        get() = if (isOwner) speakerName?.takeIf { it.isNotBlank() } else null
+}
+
 object VoicePersona {
 
     /**
@@ -44,5 +82,41 @@ object VoicePersona {
     fun resolveCapitalizedAddress(ownerId: Int?, name: String? = null, lang: String = "vi"): String {
         val addr = resolveAddress(ownerId, name, lang)
         return addr.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+
+    fun resolveTitle(ctx: PersonaContext): String =
+        resolveOwnerTitle(ctx.effectiveOwnerId, ctx.effectiveSpeakerName, ctx.lang)
+
+    fun resolveAddress(ctx: PersonaContext): String =
+        resolveAddress(ctx.effectiveOwnerId, ctx.effectiveSpeakerName, ctx.lang)
+
+    fun resolveCapitalizedAddress(ctx: PersonaContext): String =
+        resolveCapitalizedAddress(ctx.effectiveOwnerId, ctx.effectiveSpeakerName, ctx.lang)
+
+    /**
+     * Resolves the consistent butler farewell used when ending a voice session
+     * (never uses "ạ").
+     */
+    fun resolveFarewell(ctx: PersonaContext, hourOfDay: Int? = null): String {
+        val title = resolveTitle(ctx)
+        val isEnglish = ctx.lang.lowercase().startsWith("en")
+        if (isEnglish) {
+            val wish = when (hourOfDay) {
+                in 5..11 -> "Have a pleasant morning"
+                in 12..17 -> "Have a good afternoon"
+                in 18..21 -> "Have a good evening"
+                in 22..23, in 0..4 -> "Have a restful night"
+                else -> "Have a good day"
+            }
+            return "Understood, $title. $wish."
+        }
+        val wish = when (hourOfDay) {
+            in 5..11 -> "chúc $title một buổi sáng tốt lành"
+            in 12..17 -> "chúc $title một buổi chiều tốt lành"
+            in 18..21 -> "chúc $title một buổi tối tốt lành"
+            in 22..23, in 0..4 -> "chúc $title ngủ ngon"
+            else -> "chúc $title một ngày tốt lành"
+        }
+        return "Vâng, $wish."
     }
 }

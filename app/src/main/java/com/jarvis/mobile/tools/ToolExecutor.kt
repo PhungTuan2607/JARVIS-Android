@@ -1894,7 +1894,7 @@ class ToolExecutor(
                         .put("requires_confirmation", true)
                         .put("toolName", "remember")
                         .put("args", args)
-                        .put("message", "Cần xác nhận từ chủ nhân: Khóa '$rawKey' đã tồn tại trong trí nhớ. Bạn có chắc chắn muốn ghi đè nội dung mới không?")
+                        .put("message", "Cần xác nhận từ chủ nhân: Khóa '$rawKey' đã tồn tại trong trí nhớ. Xác nhận ghi đè nội dung mới chứ?")
                 )
                 logAction("remember", details, riskCode, "CONFIRM_REQUIRED", res.data.toString())
                 return res

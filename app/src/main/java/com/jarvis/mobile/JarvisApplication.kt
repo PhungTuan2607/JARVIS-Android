@@ -4,14 +4,18 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.jarvis.mobile.automation.ShizukuManager
 import com.jarvis.mobile.core.di.AppContainer
 import com.jarvis.mobile.data.local.SpeakersDatabase
+import com.jarvis.mobile.receiver.BatteryReceiver
 import com.jarvis.mobile.work.CalendarTriggerWorker
 import com.jarvis.mobile.work.CleanupWorker
 import com.jarvis.mobile.work.DatabaseBackupWorker
@@ -34,10 +38,27 @@ class JarvisApplication : Application() {
             Log.w("JarvisApp", "Speakers DB warm-up failed (will retry lazy): ${e.message}")
         }
         createCallNotificationChannel()
+        registerDynamicBatteryReceiver()
         scheduleCleanupWorker()
         scheduleDatabaseBackupWorker()
         scheduleSelfImprovementWorker()
         scheduleCalendarTriggerWorker()
+    }
+
+    private val dynamicBatteryReceiver = BatteryReceiver()
+
+    private fun registerDynamicBatteryReceiver() {
+        runCatching {
+            val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            ContextCompat.registerReceiver(
+                this,
+                dynamicBatteryReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }.onFailure { e ->
+            Log.w("JarvisApp", "Failed to register dynamic BatteryReceiver: ${e.message}")
+        }
     }
 
     private fun createCallNotificationChannel() {

@@ -120,16 +120,18 @@ internal class ModelRateLimiter(private val maxRequestsPerMinute: Int = 12) {
 
 class GeminiLlmProvider(
     private val apiKey: String,
-    private val model: String = "gemini-3.5-flash-lite",
+    private val model: String = "gemma-4-31b-it",
     private val thinkingLevel: String = "high",
     private val clock: Clock = Clock.system(ZoneId.of("Asia/Ho_Chi_Minh")),
     private val httpClient: GeminiHttpClient = DefaultGeminiHttpClient(),
     private val usageRepository: UsageRepository? = null,
-    private val context: Context? = null
+    private val context: Context? = null,
+    private val fallbackModels: List<String> = DEFAULT_FALLBACK_MODELS
 ) : LlmProvider {
 
     companion object {
         private const val TAG = "GeminiLlmProvider"
+        val DEFAULT_FALLBACK_MODELS = listOf("gemma-4-31b-it", "gemini-3.5-flash-lite")
 
         fun parseRateLimitDetails(responseBody: String): RateLimitErrorDetails {
             var retryDelaySeconds = 60L
@@ -181,20 +183,63 @@ class GeminiLlmProvider(
                 .put("role", "user")
                 .put("parts", JSONArray().put(JSONObject().put("text", request.prompt)))
         )
-        rateLimiter.acquire()
-        val response = generateContent(
-            contents = contents,
-            systemInstructionText = request.systemInstruction,
-            toolDefs = request.tools,
-            targetModel = model
-        )
-        return parseResponse(response)
+        val rawCandidates = (listOf(model) + fallbackModels).distinct()
+        val candidates = rawCandidates.filterNot { it in request.skipModels }.ifEmpty { rawCandidates }
+        var lastError: Exception? = null
+        val now = System.currentTimeMillis()
+        for (targetModel in candidates) {
+            val shortCooldownUntil = modelShortCooldownUntilMs[targetModel] ?: 0L
+            if (shortCooldownUntil > now && targetModel != candidates.last()) {
+                Log.w(TAG, "Skipping model '$targetModel' (cooldown ${(shortCooldownUntil - now) / 1000}s remaining)")
+                continue
+            }
+            if (isDailyQuotaExhausted(targetModel, now) && targetModel != candidates.last()) {
+                Log.w(TAG, "Skipping model '$targetModel' (daily quota exhausted)")
+                continue
+            }
+            try {
+                rateLimiter.acquire()
+                val response = generateContent(
+                    contents = contents,
+                    systemInstructionText = request.systemInstruction,
+                    toolDefs = request.tools,
+                    targetModel = targetModel
+                )
+                return parseResponse(response)
+            } catch (e: RateLimitException) {
+                lastError = e
+                Log.w(TAG, "Model '$targetModel' rate-limited (daily=${e.isDailyQuota}); trying next fallback if available")
+            } catch (e: HttpException) {
+                lastError = e
+                if (e.statusCode in listOf(429, 500, 502, 503, 504)) {
+                    val cooldownMs = if (e.statusCode == 429) 15_000L else 5_000L
+                    markModelShortCooldown(targetModel, cooldownMs)
+                    Log.w(TAG, "Model '$targetModel' HTTP ${e.statusCode}; cooldown ${cooldownMs / 1000}s, trying next fallback")
+                } else {
+                    throw e
+                }
+            } catch (e: IOException) {
+                lastError = e
+                Log.w(TAG, "Model '$targetModel' IO error (${e.message}); trying next fallback if available")
+            }
+        }
+        throw lastError ?: IOException("No Gemini/Gemma model available")
+    }
+
+    private fun isDailyQuotaExhausted(targetModel: String, nowMs: Long): Boolean {
+        val ctx = context ?: return false
+        return try {
+            val prefs = ctx.getSharedPreferences("jarvis_model_quota", Context.MODE_PRIVATE)
+            prefs.getLong("model_quota_expires_$targetModel", 0L) > nowMs
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun parseResponse(response: JSONObject): LlmResult {
         val blocked = response.optJSONObject("promptFeedback")?.optString("blockReason")
         if (!blocked.isNullOrBlank()) {
-            return LlmResult("Yêu cầu của anh bị hệ thống AI chặn bởi bộ lọc an toàn.")
+            return LlmResult("Yêu cầu đã bị hệ thống AI chặn bởi bộ lọc an toàn.")
         }
         val candidates = response.optJSONArray("candidates")
             ?: throw IOException("Gemini response has no candidates")

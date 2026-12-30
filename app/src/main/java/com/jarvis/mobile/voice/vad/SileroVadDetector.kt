@@ -40,10 +40,10 @@ class SileroVadDetector(
     private val pending = FloatArray(WINDOW_SAMPLES)
     private var pendingCount = 0
 
-    // Rolling recent speech probability (last ~12 frames = ~384 ms) so short consonants
-    // inside "hey jarvis" keep VAD open.
+    // Rolling recent speech probability (last 12 frames = ~384 ms) so short consonants
+    // inside "hey jarvis" keep VAD open without lingering too long on prior speech.
     private val recentProbs = ArrayDeque<Float>()
-    private val maxRecentFrames = 18 // ~576 ms window
+    private val maxRecentFrames = 12 // ~384 ms window
 
     @Volatile
     var lastSpeechProb: Float = 0f
@@ -59,10 +59,9 @@ class SileroVadDetector(
     @Synchronized
     fun processRawInt16Samples(samples: ShortArray): Float {
         val ortSession = session ?: return 1f // Fail-open if model missing
-        // Samsung S24 Ultra VOICE_RECOGNITION stream is calibrated quietly (-50..-70 dBFS at 1-2 m).
-        // Apply a gentle 3.0x linear preamp (soft-clamped to [-1, 1]) so distant speech reaches
-        // Silero VAD's trained dynamic range while true room silence stays near 0.01-0.05.
-        val preampGain = 3.0f
+        // Apply a gentle 2.0x linear preamp (soft-clamped to [-1, 1]) so normal wake calls reach
+        // Silero VAD's trained dynamic range without over-amplifying distant background chatter.
+        val preampGain = 2.0f
         for (s in samples) {
             pending[pendingCount++] = ((s / 32768f) * preampGain).coerceIn(-1f, 1f)
             if (pendingCount == WINDOW_SAMPLES) {

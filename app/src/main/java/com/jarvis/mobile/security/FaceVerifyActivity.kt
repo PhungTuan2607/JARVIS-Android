@@ -1,5 +1,7 @@
 package com.jarvis.mobile.security
 
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -61,6 +63,8 @@ class FaceVerifyActivity : AppCompatActivity() {
         private const val TAG = "FaceVerifyActivity"
         const val EXTRA_MODE = "mode"
         const val EXTRA_DETECTED_MS = "detected_ms"
+        const val EXTRA_OWNER_ID = "owner_id"
+        const val EXTRA_OWNER_LABEL = "owner_label"
         const val MODE_VERIFY = "verify"
         const val MODE_ENROLL = "enroll"
 
@@ -79,10 +83,16 @@ class FaceVerifyActivity : AppCompatActivity() {
             }
         }
 
-        fun createEnrollIntent(context: Context): Intent {
+        fun createEnrollIntent(
+            context: Context,
+            ownerId: Int = 1,
+            ownerLabel: String = FaceEmbeddingStore.defaultLabel(ownerId)
+        ): Intent {
             return Intent(context, FaceVerifyActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtra(EXTRA_MODE, MODE_ENROLL)
+                putExtra(EXTRA_OWNER_ID, ownerId.coerceIn(1, 2))
+                putExtra(EXTRA_OWNER_LABEL, ownerLabel)
             }
         }
     }
@@ -94,17 +104,21 @@ class FaceVerifyActivity : AppCompatActivity() {
     private var isFinishingSuccess = false
 
     private var mode by mutableStateOf(MODE_VERIFY)
+    private var targetOwnerId by mutableStateOf(1)
+    private var targetOwnerLabel by mutableStateOf(FaceEmbeddingStore.defaultLabel(1))
     private var detectedMs = 0L
     private var statusText by mutableStateOf("Nhìn vào camera và chớp mắt nhẹ...")
     private var accentColor by mutableStateOf(COLOR_BLUE)
     private var hasCameraPermission by mutableStateOf(false)
     private var isFaceEnrolled by mutableStateOf(false)
+    private var activeBackend by mutableStateOf(FaceEmbeddingStore.BACKEND_LANDMARK_12)
 
-    // Liveness state: require eyes open -> blink -> eyes open OR sustained clear match
+    // Liveness state: require eyes open -> blink -> eyes open
     private var sawEyesOpen = false
     private var sawBlink = false
     private val enrollSamples = mutableListOf<FloatArray>()
-    private var savedTemplate: FloatArray? = null
+    private var savedTemplates: List<FaceTemplate> = emptyList()
+    private val faceEmbedder by lazy { OnnxFaceEmbedder(this) }
 
     private val faceDetector by lazy {
         val options = FaceDetectorOptions.Builder()
@@ -140,9 +154,17 @@ class FaceVerifyActivity : AppCompatActivity() {
         cameraExecutor = Executors.newSingleThreadExecutor()
 
         mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_VERIFY
+        targetOwnerId = intent.getIntExtra(EXTRA_OWNER_ID, 1).coerceIn(1, 2)
+        targetOwnerLabel = intent.getStringExtra(EXTRA_OWNER_LABEL)
+            ?.ifBlank { null } ?: FaceEmbeddingStore.defaultLabel(targetOwnerId)
         detectedMs = intent.getLongExtra(EXTRA_DETECTED_MS, System.currentTimeMillis())
-        isFaceEnrolled = FaceEmbeddingStore.isEnrolled(this)
-        savedTemplate = FaceEmbeddingStore.loadTemplate(this)
+        savedTemplates = FaceEmbeddingStore.loadAllTemplates(this)
+        isFaceEnrolled = savedTemplates.isNotEmpty()
+        activeBackend = if (faceEmbedder.isAvailable) {
+            FaceEmbeddingStore.BACKEND_ONNX
+        } else {
+            FaceEmbeddingStore.BACKEND_LANDMARK_12
+        }
         hasCameraPermission = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CAMERA
@@ -152,7 +174,7 @@ class FaceVerifyActivity : AppCompatActivity() {
             statusText = "Chưa đăng ký khuôn mặt. Bấm Đăng ký, Vân tay hoặc Public."
             accentColor = COLOR_ORANGE
         } else if (mode == MODE_ENROLL) {
-            statusText = "Giữ mặt trong khung và chớp mắt để đăng ký..."
+            statusText = "Giữ mặt trong khung để đăng ký $targetOwnerLabel..."
             accentColor = COLOR_PURPLE
         }
 
@@ -214,7 +236,7 @@ class FaceVerifyActivity : AppCompatActivity() {
                                 .background(animatedAccent)
                         )
                         Text(
-                            text = if (mode == MODE_ENROLL) "ĐĂNG KÝ KHUÔN MẶT" else "XÁC THỰC CHỦ NHÂN",
+                            text = if (mode == MODE_ENROLL) "ĐĂNG KÝ ${targetOwnerLabel.uppercase()}" else "XÁC THỰC CHỦ NHÂN",
                             color = animatedAccent,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
@@ -223,7 +245,7 @@ class FaceVerifyActivity : AppCompatActivity() {
                         )
                     }
                     Text(
-                        text = if (mode == MODE_ENROLL) "eKYC" else "FACE ID",
+                        text = if (activeBackend == FaceEmbeddingStore.BACKEND_ONNX) "ONNX" else "FALLBACK",
                         color = Color(0xFF94A3B8),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp
@@ -383,7 +405,13 @@ class FaceVerifyActivity : AppCompatActivity() {
             imageProxy.close()
             return
         }
-        val inputImage = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+        val rotation = imageProxy.imageInfo.rotationDegrees
+        val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
+        val frameBitmap = if (faceEmbedder.isAvailable) {
+            runCatching { extractRotatedBitmap(imageProxy, rotation) }.getOrNull()
+        } else {
+            null
+        }
         faceDetector.process(inputImage)
             .addOnSuccessListener { faces ->
                 val face = faces.firstOrNull()
@@ -413,23 +441,42 @@ class FaceVerifyActivity : AppCompatActivity() {
                     }
                 }
 
-                val descriptor = FaceEmbeddingStore.extractDescriptor(face) ?: return@addOnSuccessListener
+                val onnxEmbedding = if (frameBitmap != null && faceEmbedder.isAvailable) {
+                    faceEmbedder.extractEmbedding(frameBitmap, face.boundingBox)
+                } else {
+                    null
+                }
+                val descriptor: FloatArray
+                val currentBackend: String
+                if (onnxEmbedding != null) {
+                    descriptor = onnxEmbedding
+                    currentBackend = FaceEmbeddingStore.BACKEND_ONNX
+                } else {
+                    descriptor = FaceEmbeddingStore.extractDescriptor(face) ?: return@addOnSuccessListener
+                    currentBackend = FaceEmbeddingStore.BACKEND_LANDMARK_12
+                }
 
                 if (mode == MODE_ENROLL) {
                     if (eyesOpen && enrollSamples.size < 5) {
                         enrollSamples.add(descriptor)
                         mainHandler.post {
-                            statusText = "Đang lưu mẫu mặt (${enrollSamples.size}/5) — hãy chớp mắt nhẹ"
+                            statusText = "Đang lưu $targetOwnerLabel (${enrollSamples.size}/5) [$currentBackend]"
                         }
                     }
-                    if (enrollSamples.size >= 5 && (sawBlink || enrollSamples.size >= 5)) {
+                    if (enrollSamples.size >= 5) {
                         val avg = averageNormalized(enrollSamples)
-                        val saved = FaceEmbeddingStore.saveTemplate(this, avg)
+                        val saved = FaceEmbeddingStore.saveTemplate(
+                            context = this,
+                            ownerId = targetOwnerId,
+                            embedding = avg,
+                            backend = currentBackend,
+                            label = targetOwnerLabel
+                        )
                         isFinishingSuccess = true
                         mainHandler.post {
                             if (saved) {
                                 accentColor = COLOR_TEAL
-                                statusText = "Đăng ký khuôn mặt thành công!"
+                                statusText = "Đăng ký $targetOwnerLabel thành công!"
                                 mainHandler.postDelayed({ finish() }, 650L)
                             } else {
                                 accentColor = COLOR_RED
@@ -439,22 +486,41 @@ class FaceVerifyActivity : AppCompatActivity() {
                         }
                     }
                 } else {
-                    val template = savedTemplate ?: return@addOnSuccessListener
-                    val score = FaceEmbeddingStore.cosineSimilarity(descriptor, template)
-                    if (score >= FaceEmbeddingStore.MATCH_THRESHOLD && sawBlink && eyesOpen) {
-                        isFinishingSuccess = true
-                        mainHandler.post {
-                            accentColor = COLOR_TEAL
-                            statusText = "Xác thực Owner thành công!"
-                            mainHandler.postDelayed({
-                                completeAndFinish(true, "FACE_LIVENESS")
-                            }, 350L)
-                        }
-                    } else if (score >= FaceEmbeddingStore.MATCH_THRESHOLD && !sawBlink) {
+                    val compatibleTemplates = savedTemplates.filter { it.backend == currentBackend }
+                    if (compatibleTemplates.isEmpty()) {
                         mainHandler.post {
                             if (!isFinishingSuccess) {
                                 accentColor = COLOR_ORANGE
-                                statusText = "Khớp khuôn mặt — vui lòng chớp mắt để xác nhận"
+                                statusText = "Mẫu đã lưu không tương thích ($currentBackend). Vui lòng quét lại hoặc dùng Vân tay."
+                            }
+                        }
+                        return@addOnSuccessListener
+                    }
+                    val match = FaceEmbeddingStore.findBestMatch(
+                        templates = compatibleTemplates,
+                        queryEmbedding = descriptor,
+                        queryBackend = currentBackend
+                    ) ?: return@addOnSuccessListener
+                    val score = match.score
+                    if (score >= match.threshold && sawBlink && eyesOpen) {
+                        isFinishingSuccess = true
+                        mainHandler.post {
+                            accentColor = COLOR_TEAL
+                            statusText = "Xác thực ${match.label} thành công! (${String.format("%.0f", score * 100)}%)"
+                            mainHandler.postDelayed({
+                                completeAndFinish(
+                                    verifiedOwner = true,
+                                    method = "FACE_${currentBackend}_LIVENESS",
+                                    ownerId = match.ownerId,
+                                    ownerLabel = match.label
+                                )
+                            }, 350L)
+                        }
+                    } else if (score >= match.threshold && !sawBlink) {
+                        mainHandler.post {
+                            if (!isFinishingSuccess) {
+                                accentColor = COLOR_ORANGE
+                                statusText = "Khớp ${match.label} — vui lòng chớp mắt để xác nhận"
                             }
                         }
                     } else {
@@ -468,6 +534,7 @@ class FaceVerifyActivity : AppCompatActivity() {
                 }
             }
             .addOnCompleteListener {
+                frameBitmap?.recycle()
                 imageProxy.close()
             }
     }
@@ -510,7 +577,12 @@ class FaceVerifyActivity : AppCompatActivity() {
         prompt.authenticate(info)
     }
 
-    private fun completeAndFinish(verifiedOwner: Boolean, method: String) {
+    private fun completeAndFinish(
+        verifiedOwner: Boolean,
+        method: String,
+        ownerId: Int = 1,
+        ownerLabel: String = FaceEmbeddingStore.defaultLabel(ownerId)
+    ) {
         if (hasReportedResult) return
         hasReportedResult = true
         mainHandler.removeCallbacks(timeoutRunnable)
@@ -519,11 +591,22 @@ class FaceVerifyActivity : AppCompatActivity() {
             putExtra(JarvisService.EXTRA_FACE_VERIFIED, verifiedOwner)
             putExtra(JarvisService.EXTRA_FACE_METHOD, method)
             putExtra(JarvisService.EXTRA_FACE_DETECTED_MS, detectedMs)
+            putExtra(JarvisService.EXTRA_FACE_OWNER_ID, ownerId.coerceIn(1, 2))
+            putExtra(JarvisService.EXTRA_FACE_OWNER_LABEL, ownerLabel)
         }
         startService(resultIntent)
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+    }
+
+    private fun extractRotatedBitmap(imageProxy: ImageProxy, rotationDegrees: Int): Bitmap {
+        val raw = imageProxy.toBitmap()
+        if (rotationDegrees == 0) return raw
+        val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        if (rotated !== raw) raw.recycle()
+        return rotated
     }
 
     private fun averageNormalized(list: List<FloatArray>): FloatArray {
@@ -550,6 +633,7 @@ class FaceVerifyActivity : AppCompatActivity() {
             completeAndFinish(false, "DESTROYED_PUBLIC")
         }
         runCatching { faceDetector.close() }
+        runCatching { faceEmbedder.close() }
         runCatching { cameraExecutor.shutdown() }
         super.onDestroy()
     }

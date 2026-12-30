@@ -76,8 +76,8 @@ object DatabasePassphraseManager {
                 throw error
             }
         } catch (e: Exception) {
-            if (e is IOException) throw e
             Log.e(TAG, "Error encrypting new database passphrase: ${e.message}", e)
+            throw e
         }
 
         return rawPassphrase
@@ -184,7 +184,11 @@ object DatabasePassphraseManager {
             val schemaCursor = sourceDb.rawQuery("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", null)
             while (schemaCursor.moveToNext()) {
                 val createSql = schemaCursor.getString(0) ?: continue
-                try { targetDb.execSQL(createSql) } catch (_: Exception) {}
+                try {
+                    targetDb.execSQL(createSql)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Schema statement skipped during SQLCipher migration: ${e.message}")
+                }
             }
             schemaCursor.close()
 

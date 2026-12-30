@@ -1,5 +1,7 @@
 package com.jarvis.mobile.domain.notification
 
+import com.jarvis.mobile.voice.persona.VoicePersona
+
 /**
  * Formats spoken notification text with strict Guest vs Owner privacy separation.
  * - Guest (unverified): generic alerts only, never exposes sender, content, amount, or counterparty.
@@ -82,7 +84,7 @@ object NotificationSpeechFormatter {
         title: String,
         text: String,
         isOwner: Boolean,
-        address: String = "Thưa ngài"
+        address: String = VoicePersona.resolveCapitalizedAddress(null, null)
     ): String? {
         if (category == NotificationCategory.ADVERTISEMENT) return null
 

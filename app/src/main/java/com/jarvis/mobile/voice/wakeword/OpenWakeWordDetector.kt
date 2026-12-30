@@ -42,7 +42,7 @@ data class WakeResult(
 class OpenWakeWordDetector(
     context: Context,
     private val threshold: Float = 0.40f,
-    private val thresholdJarvis: Float = 0.50f,
+    private val thresholdJarvis: Float = 0.55f,
     private val thresholdAssistant: Float = 0.55f,
     @Volatile private var sensitivity: Float = 0.55f, // Sensitivity slider 0.1..0.9
     private val melModel: String = "oww/melspectrogram.onnx",
@@ -65,7 +65,7 @@ class OpenWakeWordDetector(
         private const val EMB_DIM = 96
         private const val EMB_WINDOW = 16       // number of embeddings for classifier
         private const val COOLDOWN_MS = 2000L
-        private const val REQUIRED_CONSECUTIVE_FRAMES = 2 // Multi-frame verification (2x80ms = 160ms)
+        private const val REQUIRED_CONSECUTIVE_FRAMES = 3 // Multi-frame verification (3x80ms = 240ms)
     }
 
     private val env = OrtEnvironment.getEnvironment()
@@ -336,7 +336,7 @@ class OpenWakeWordDetector(
                 ShortArray(buffer.size) { buffer[it].toInt().coerceIn(-32768, 32767).toShort() }
             )
             if (periodic < 0.32) return
-            val gain = (12000f / maxAmp).coerceAtMost(4.0f)
+            val gain = (12000f / maxAmp).coerceAtMost(2.0f)
             for (i in buffer.indices) {
                 buffer[i] *= gain
             }
@@ -404,7 +404,7 @@ class OpenWakeWordDetector(
         }
 
         val recentVad = sileroVad.recentMaxProb()
-        val heyTriggered = scoreHey >= effectiveThresholdHey && recentVad >= 0.30f
+        val heyTriggered = scoreHey >= effectiveThresholdHey && recentVad >= 0.45f
         val jarvisTriggered = !isMediaPlaying && scoreJarvis >= effectiveThresholdJarvis && recentVad >= 0.50f
         val assistantTriggered = scoreAssistant >= effectiveThresholdAssistant && recentVad >= 0.50f
 
@@ -447,18 +447,16 @@ class OpenWakeWordDetector(
     private fun computeEffectiveThresholds(isMediaPlaying: Boolean): Triple<Float, Float, Float> {
         val sensitivityScale = (1.5f - sensitivity).coerceIn(0.6f, 1.3f)
         val effectiveHey = if (isMediaPlaying) {
-            (threshold * sensitivityScale + 0.15f).coerceAtLeast(0.35f)
+            (threshold * sensitivityScale + 0.15f).coerceAtLeast(0.50f)
         } else {
-            (threshold * sensitivityScale).coerceAtLeast(0.22f)
+            (threshold * sensitivityScale).coerceAtLeast(0.35f)
         }
-        // Live SM-S928N logs showed the synthetic jarvis.onnx model firing 0.85-0.89 on
-        // TikTok/YouTube audio while hey_jarvis.onnx stayed near 0. Require a near-1.0 bar
-        // for jarvis.onnx during active media playback so speaker audio does not false-wake.
+        // Decouple single-word jarvis.onnx from hey_jarvis.onnx: the 1-word classifier
+        // has a higher false-accept rate on ambient speech, so keep its floor stricter.
         val effectiveJarvis = if (isMediaPlaying) {
             0.95f
         } else {
-            // Match hey_jarvis sensitivity on the retrained v3 real-speech model.
-            effectiveHey
+            (thresholdJarvis * sensitivityScale).coerceAtLeast(0.50f)
         }
         val mediaOffsetAssistant = if (isMediaPlaying) 0.25f else 0.0f
         val effectiveAssistant = (thresholdAssistant * sensitivityScale + mediaOffsetAssistant).coerceAtLeast(if (isMediaPlaying) 0.65f else 0.45f)
@@ -512,8 +510,8 @@ object WakeWordDetectorFactory {
     fun create(
         context: Context,
         porcupineKey: String?,
-        threshold: Float = 0.3f,
-        thresholdJarvis: Float = 0.35f,
+        threshold: Float = 0.40f,
+        thresholdJarvis: Float = 0.55f,
         thresholdAssistant: Float = 0.55f,
         sensitivity: Float = 0.55f,
         isMediaPlayingProvider: (() -> Boolean)? = null,

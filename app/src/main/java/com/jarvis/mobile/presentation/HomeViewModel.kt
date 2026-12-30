@@ -964,6 +964,7 @@ class HomeViewModel @JvmOverloads constructor(
     }
 
     override fun onWakeChange(settings: WakeSettings) {
+        val previousEnabled = _ui.value.wake.enabled
         _ui.value = _ui.value.copy(wake = settings)
         viewModelScope.launch {
             settingsRepo?.saveWakeSettings(settings)
@@ -972,6 +973,9 @@ class HomeViewModel @JvmOverloads constructor(
             if (!hasMic && settings.enabled) {
                 Log.w(TAG, "RECORD_AUDIO not granted. Cannot start JarvisService in onWakeChange.")
                 return@launch
+            }
+            if (previousEnabled != settings.enabled) {
+                boundService?.setWakeWordEnabled(settings.enabled)
             }
             val intent = Intent(getApplication(), JarvisService::class.java).apply {
                 action = if (settings.enabled) JarvisService.ACTION_START else JarvisService.ACTION_STOP

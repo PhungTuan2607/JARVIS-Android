@@ -95,17 +95,34 @@ class BluetoothAudioRouter(context: Context) {
      */
     fun restoreNormalRouting() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val hadCommDevice = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.communicationDevice != null
+            } else {
+                false
+            }
+            @Suppress("DEPRECATION")
+            val hadLegacySco = audioManager.isBluetoothScoOn
+            val hadNonNormalMode = audioManager.mode != AudioManager.MODE_NORMAL
+
+            if (!hadCommDevice && !hadLegacySco && !hadNonNormalMode) {
+                return
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hadCommDevice) {
                 audioManager.clearCommunicationDevice()
                 Log.i(TAG, "Communication device cleared")
             }
-            @Suppress("DEPRECATION")
-            audioManager.isBluetoothScoOn = false
-            @Suppress("DEPRECATION")
-            audioManager.stopBluetoothSco()
-            Log.i(TAG, "Bluetooth SCO stopped")
+            if (hadLegacySco) {
+                @Suppress("DEPRECATION")
+                audioManager.isBluetoothScoOn = false
+                @Suppress("DEPRECATION")
+                audioManager.stopBluetoothSco()
+                Log.i(TAG, "Bluetooth SCO stopped")
+            }
 
-            audioManager.mode = AudioManager.MODE_NORMAL
+            if (hadNonNormalMode) {
+                audioManager.mode = AudioManager.MODE_NORMAL
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to restore normal audio routing: ${e.message}")
         }

@@ -12,7 +12,7 @@ class AlarmReceiverTest {
             AlarmReceiver.buildReminderNotificationText("uống nước")
         )
         assertEquals(
-            "Thưa ngài, đã đến giờ: uống nước",
+            "Thưa quý khách, đã đến giờ: uống nước",
             AlarmReceiver.buildReminderTtsText("uống nước")
         )
     }
@@ -22,7 +22,7 @@ class AlarmReceiverTest {
         val raw = "Thưa ngài, đã đặt nhắc nhở uống nước vào lúc 15:00"
         assertEquals("uống nước", AlarmReceiver.extractReminderName(raw))
         assertEquals("Đến giờ: uống nước", AlarmReceiver.buildReminderNotificationText(raw))
-        assertEquals("Thưa ngài, đã đến giờ: uống nước", AlarmReceiver.buildReminderTtsText(raw))
+        assertEquals("Thưa quý khách, đã đến giờ: uống nước", AlarmReceiver.buildReminderTtsText(raw))
     }
 
     @Test
@@ -32,7 +32,7 @@ class AlarmReceiverTest {
             AlarmReceiver.buildReminderNotificationText(null)
         )
         assertEquals(
-            "Thưa ngài, đã đến giờ: nhắc nhở của chủ nhân",
+            "Thưa quý khách, đã đến giờ: nhắc nhở của chủ nhân",
             AlarmReceiver.buildReminderTtsText("   ")
         )
     }

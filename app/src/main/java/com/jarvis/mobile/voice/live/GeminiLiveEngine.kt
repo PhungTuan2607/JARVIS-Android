@@ -7,6 +7,9 @@ import android.util.Base64
 import android.util.Log
 import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.voice.audio.AudioPipeline
+import com.jarvis.mobile.voice.persona.PersonaChannel
+import com.jarvis.mobile.voice.persona.PersonaContext
+import com.jarvis.mobile.voice.persona.PersonaPrompts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,7 +33,8 @@ import java.util.concurrent.TimeUnit
 class GeminiLiveEngine(
     private val context: Context? = null,
     private val apiKey: String = BuildConfig.GEMINI_API_KEY,
-    private val liveModel: String = BuildConfig.GEMINI_LIVE_MODEL
+    private val liveModel: String = BuildConfig.GEMINI_LIVE_MODEL,
+    private val personaContext: PersonaContext = PersonaContext(channel = PersonaChannel.LIVE)
 ) {
 
     companion object {
@@ -178,23 +182,33 @@ class GeminiLiveEngine(
                     })
                 })
                 put("systemInstruction", JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("text", "Bạn là J.A.R.V.I.S, hệ thống quản gia trí tuệ nhân tạo. Nói tiếng Việt lịch sự, tự nhiên, ngắn gọn. Xưng 'tôi' và gọi 'anh' (hoặc 'chị').")))
+                    put("parts", JSONArray().put(JSONObject().put("text", PersonaPrompts.buildCompactSystemPrompt(personaContext))))
                 })
                 put("tools", JSONArray().put(JSONObject().apply {
-                    put("functionDeclarations", JSONArray().put(JSONObject().apply {
-                        put("name", "ask_brain")
-                        put("description", "Thực thi công cụ hệ thống hoặc tác vụ bộ não")
-                        put("parameters", JSONObject().apply {
-                            put("type", "OBJECT")
-                            put("properties", JSONObject().apply {
-                                put("task", JSONObject().apply {
-                                    put("type", "STRING")
-                                    put("description", "Nội dung câu hỏi hoặc tác vụ cần thực hiện")
+                    put("functionDeclarations", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("name", "ask_brain")
+                            put("description", "Thực thi công cụ hệ thống hoặc tác vụ bộ não")
+                            put("parameters", JSONObject().apply {
+                                put("type", "OBJECT")
+                                put("properties", JSONObject().apply {
+                                    put("task", JSONObject().apply {
+                                        put("type", "STRING")
+                                        put("description", "Nội dung câu hỏi hoặc tác vụ cần thực hiện")
+                                    })
                                 })
+                                put("required", JSONArray().put("task"))
                             })
-                            put("required", JSONArray().put("task"))
                         })
-                    }))
+                        put(JSONObject().apply {
+                            put("name", "end_conversation")
+                            put("description", "Kết thúc phiên trò chuyện giọng nói hiện tại và chuyển về chế độ chờ (Standby) khi người dùng cho phép nghỉ hoặc chào tạm biệt.")
+                            put("parameters", JSONObject().apply {
+                                put("type", "OBJECT")
+                                put("properties", JSONObject())
+                            })
+                        })
+                    })
                 }))
             }
 

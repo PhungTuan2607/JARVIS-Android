@@ -179,6 +179,38 @@ class MultiPhraseEnrollmentManager(
                     )
                 )
 
+                // Also enroll companion ECAPA-TDNN template for Stage 3 CAM++ + ECAPA ensemble.
+                val secondaryBackend = verifier.secondaryBackendName
+                if (secondaryBackend != null) {
+                    val secondaryEmbeddings = phrasesPcmList.mapNotNull { chunks ->
+                        val emb = verifier.extractSecondaryEmbedding(chunks)
+                        emb.takeIf { it.isNotEmpty() && it.any { v -> v != 0f } }
+                    }
+                    if (secondaryEmbeddings.isNotEmpty()) {
+                        val secMean = computeMeanEmbedding(secondaryEmbeddings)
+                        val secScores = secondaryEmbeddings.map { verifier.calculateCosineSimilarity(it, secMean) }
+                        val secMin = secScores.minOrNull() ?: 1.0f
+                        val secThreshold = (secMin - 0.10f).coerceIn(0.60f, 0.90f)
+                        val secEncrypted = cipher.encrypt(verifier.floatArrayToBytes(secMean))
+                        speakersDb.ownerTemplateDao().insertTemplate(
+                            OwnerTemplateEntity(
+                                id = ownerId + ONNXSpeakerVerifier.ECAPA_TEMPLATE_ID_OFFSET,
+                                name = speakerName,
+                                embedding = secEncrypted,
+                                createdAt = System.currentTimeMillis(),
+                                thresholdOverride = secThreshold,
+                                backend = secondaryBackend,
+                                dimension = secMean.size
+                            )
+                        )
+                        Log.i(
+                            "EnrollmentManager",
+                            "Enrolled companion $secondaryBackend template (id=${ownerId + ONNXSpeakerVerifier.ECAPA_TEMPLATE_ID_OFFSET}) " +
+                                "for ownerId=$ownerId: dim=${secMean.size} threshold=$secThreshold"
+                        )
+                    }
+                }
+
                 // Backward-compatibility: if ownerId == 1, update legacy speakers table
                 if (ownerId == 1) {
                     speakersDb.speakerDao().deleteOwnerSpeaker()

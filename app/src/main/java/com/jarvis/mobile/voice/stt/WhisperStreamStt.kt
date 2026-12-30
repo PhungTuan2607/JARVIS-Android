@@ -44,7 +44,7 @@ class WhisperStreamStt(
                 Log.w(TAG, "Low heap memory ($freeMemRatio free ratio), fallback to Google STT")
                 null
             } else {
-                runCatching { LocalWhisperEngine(context) }
+                runCatching { LocalWhisperEngine.getInstance(context) }
                     .onSuccess { engine ->
                         if (engine.isReady) {
                             Log.i(TAG, "LocalWhisperEngine initialized successfully (${engine.modelSizeBytes / (1024 * 1024)} MB)")
@@ -66,7 +66,7 @@ class WhisperStreamStt(
         val engine = localEngine
 
         if (!useWhisper || engine == null || !engine.isReady) {
-            Log.i(TAG, "STT engine=google, chunkMs=0, latencyMs=0, textLen=0 (Whisper local model missing [>35MB], delegating to AndroidSpeechToText)")
+            Log.i(TAG, "STT engine=google, delegating to AndroidSpeechToText (Whisper local model missing [>35MB])")
             fallbackStt.startListening(listener)
             return
         }
@@ -84,8 +84,12 @@ class WhisperStreamStt(
         val useWhisper = (sttEngineType == SttEngineType.WHISPER_LOCAL || (sttEngineType == SttEngineType.AUTO && isWhisperModelAvailable)) || forceWhisper
         val engine = localEngine
 
-        if (!useWhisper || engine == null || !engine.isReady) {
-            Log.i(TAG, "STT engine=google, chunkMs=0, latencyMs=0, textLen=0 (Whisper local model missing [>35MB], delegating to AndroidSpeechToText)")
+        if (!useWhisper || engine == null || !engine.isReady || !audioPipeline.isRunning()) {
+            val reason = when {
+                !audioPipeline.isRunning() -> "audioPipeline stopped/released"
+                else -> "Whisper local model missing [>35MB]"
+            }
+            Log.i(TAG, "STT engine=google, delegating to AndroidSpeechToText ($reason)")
             fallbackStt.startListening(listener)
             return
         }

@@ -51,6 +51,17 @@ class TaskManagerTest {
         override suspend fun getAllTasks(): List<TaskEntity> = tasks.values.toList()
 
         override suspend fun getTaskById(taskId: String): TaskEntity? = tasks[taskId]
+
+        override suspend fun deleteTaskById(taskId: String): Int {
+            return if (tasks.remove(taskId) != null) 1 else 0
+        }
+
+        override suspend fun clearFinishedTasks(): Int {
+            val finishedStatuses = setOf("SUCCEEDED", "FAILED", "CANCELLED")
+            val toRemove = tasks.values.filter { it.status in finishedStatuses }.map { it.id }
+            toRemove.forEach { tasks.remove(it) }
+            return toRemove.size
+        }
     }
 
     @Test

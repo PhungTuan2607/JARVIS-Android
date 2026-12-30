@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.jarvis.mobile.voice.persona.PersonaPrompts
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -19,23 +20,7 @@ class AndroidTextToSpeech(
     companion object {
         private const val TAG = "AndroidTextToSpeech"
 
-        fun stripMarkdown(text: String): String {
-            if (text.isBlank()) return ""
-            return text
-                .replace(Regex("""```[a-zA-Z]*\n?[\s\S]*?```"""), " ")
-                .replace(Regex("""`[^`]+`"""), " ")
-                .replace(Regex("""\[([^]]+)\]\([^)]+\)"""), "$1")
-                .replace(Regex("""\[\d+]"""), "")
-                .replace(Regex("""#+\s*"""), "")
-                .replace(Regex("""\*{1,3}"""), "")
-                .replace(Regex("""_{1,3}"""), "")
-                .replace(Regex("""~{1,2}"""), "")
-                .replace(Regex("""^---\s*$""", RegexOption.MULTILINE), "")
-                .replace(Regex("""^\s*[-+*]\s+""", RegexOption.MULTILINE), "")
-                .replace(Regex("""^\s*\d+\.\s+""", RegexOption.MULTILINE), "")
-                .replace(Regex("""\n{3,}"""), "\n\n")
-                .trim()
-        }
+        fun stripMarkdown(text: String): String = PersonaPrompts.cleanForSpeech(text)
     }
 
     private val appContext = context.applicationContext
@@ -71,7 +56,8 @@ class AndroidTextToSpeech(
                         result != TextToSpeech.LANG_NOT_SUPPORTED
 
                 val attributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    // USAGE_MEDIA avoids Samsung Buds3 Pro LE Audio INSTR<->VOICEA disconnects
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
                 engine?.setAudioAttributes(attributes)

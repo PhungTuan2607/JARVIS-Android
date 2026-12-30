@@ -52,12 +52,14 @@ class VoiceProfileManager(
      */
     fun adaptVolumeToNoiseFloor(ambientNoiseRms: Double, currentHour: Int): Float {
         val targetRatio = when {
-            // Night time (22:00 - 06:00) or quiet room (< 80 RMS) -> Soft volume (~40%)
-            currentHour >= 22 || currentHour < 6 || ambientNoiseRms < 80.0 -> 0.40f
-            // Noisy room (> 600 RMS) -> Boost volume (~85%)
-            ambientNoiseRms > 600.0 -> 0.85f
-            // Normal environment -> Medium volume (~70%)
-            else -> 0.70f
+            // Night time (22:00 - 06:00) -> Gentle volume (55%)
+            currentHour >= 22 || currentHour < 6 -> 0.55f
+            // Quiet room (< 80 RMS) -> Clear volume (75%, avoids barely audible output on earbuds)
+            ambientNoiseRms < 80.0 -> 0.75f
+            // Noisy room (> 600 RMS) -> Full volume (100%)
+            ambientNoiseRms > 600.0 -> 1.0f
+            // Normal environment -> High clear volume (90%)
+            else -> 0.90f
         }
         safeLog("Calculated adaptive TTS volume ratio $targetRatio (noiseFloorRms=${"%.0f".format(ambientNoiseRms)}, hour=$currentHour)")
         return targetRatio

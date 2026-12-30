@@ -49,6 +49,9 @@ import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.MainActivity
 import com.jarvis.mobile.overlay.WakeOverlayManager
 import com.jarvis.mobile.service.JarvisNotificationListener
+import com.jarvis.mobile.voice.persona.PersonaChannel
+import com.jarvis.mobile.voice.persona.PersonaContext
+import com.jarvis.mobile.voice.persona.PersonaPrompts
 import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.core.navigation.LauncherIntentFactory
 import com.jarvis.mobile.brain.LocalBrain
@@ -87,6 +90,7 @@ import com.jarvis.mobile.voice.tts.TextToSpeechEngine
 import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
 import com.jarvis.mobile.voice.verifier.SpeakerVerifier
 import com.jarvis.mobile.voice.verifier.VerificationReason
+import com.jarvis.mobile.voice.wakeword.WakeKeywordVerifier
 import com.jarvis.mobile.voice.wakeword.WakeWordDetector
 import com.jarvis.mobile.voice.wakeword.WakeWordDetectorFactory
 import kotlinx.coroutines.CompletableDeferred
@@ -289,6 +293,8 @@ class JarvisService : Service() {
         const val EXTRA_FACE_VERIFIED = "extra_face_verified"
         const val EXTRA_FACE_METHOD = "extra_face_method"
         const val EXTRA_FACE_DETECTED_MS = "extra_face_detected_ms"
+        const val EXTRA_FACE_OWNER_ID = "extra_face_owner_id"
+        const val EXTRA_FACE_OWNER_LABEL = "extra_face_owner_label"
         private const val TIMEOUT_LISTENING_NO_SPEECH_MS = 15000L
         private const val TIMEOUT_THINKING_MS = 90000L
         private const val TTS_AUDIO_TAIL_DELAY_MS = 300L
@@ -338,6 +344,7 @@ class JarvisService : Service() {
 
             val sleepPhrases = setOf(
                 "ngủ", "ngủ đi", "đi ngủ", "đi ngủ đi", "ngủ thôi", "đi ngủ thôi", "ngủ đi jarvis",
+                "ngừng", "ngừng đi", "ngừng nghe", "dừng nghe", "tạm nghỉ", "nghỉ đi",
                 "tắt mic", "tắt mic đi", "tắt micro", "tắt micro đi",
                 "mute", "mute mic", "tạm dừng thu âm"
             )
@@ -573,6 +580,7 @@ class JarvisService : Service() {
     private var audioPipeline: AudioPipeline? = null
     private var audioRouteManager: AudioRouteManager? = null
     private var detector: WakeWordDetector? = null
+    private var wakeKeywordVerifier: WakeKeywordVerifier? = null
     private var sttEngine: SttEngine? = null
     private var currentSttEngineType: SttEngineType = SttEngineType.AUTO
     private var tts: TextToSpeechEngine? = null
@@ -614,6 +622,7 @@ class JarvisService : Service() {
     private var isListeningForConfirmation = false
     private var isFollowUpListening = false
     private var followUpTurnCount = 0
+    private var endSessionAfterSpeech = false
     private var lastSpeechWasProactive = false
     private var lastSpeechWasError = false
     // Lưu trữ in-memory tác vụ thoại đang chờ phê duyệt (tránh mất trạng thái RAM)
@@ -678,6 +687,8 @@ class JarvisService : Service() {
     private var screenStateReceiver: BroadcastReceiver? = null
     private var geminiLiveEngine: GeminiLiveEngine? = null
     private var isLiveModeEnabled = false
+    private var preferLiveMode = true
+    private var liveFallbackUntilElapsedMs = 0L
     private var mediaSession: MediaSessionCompat? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var connectivityManager: ConnectivityManager? = null
@@ -936,10 +947,10 @@ class JarvisService : Service() {
         detector = WakeWordDetectorFactory.create(
             context = this,
             porcupineKey = accessKey,
-            // "hey jarvis" scored ~0.25 in live tests but the old 0.35 floor never fired.
-            // Keep the two-word phrase responsive; owner verification still gates access.
-            threshold = minOf(currentThreshold, 0.25f),
-            thresholdJarvis = minOf(currentThreshold, 0.35f),
+            // Respect user-configured threshold with safe lower floors for 24/7 operation.
+            // Keep single-word "jarvis" stricter than two-word "hey jarvis" to curb false wakes.
+            threshold = maxOf(currentThreshold, 0.40f),
+            thresholdJarvis = maxOf(currentThreshold + 0.15f, 0.55f),
             thresholdAssistant = maxOf(0.55f, currentThreshold),
             sensitivity = wakeSensitivity,
             isMediaPlayingProvider = isExternalMediaPlaying,
@@ -950,6 +961,7 @@ class JarvisService : Service() {
         if (detector == null) {
             Log.i(TAG, "WakeWordDetectorFactory returned null. Tap-only mode active.")
         }
+        wakeKeywordVerifier = WakeKeywordVerifier(this)
 
         val screenReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -995,6 +1007,7 @@ class JarvisService : Service() {
                 alwaysOnBackground = wakeSettings.background || wakeSettings.alwaysOnBackground
                 wakeOwnerOnly = wakeSettings.ownerOnly
                 headsetButtonEnabled = wakeSettings.headsetButton
+                _wakeWordOn.value = wakeEnabledSetting && !userMutedSetting && !isLiveModeEnabled
                 (detector as? com.jarvis.mobile.voice.wakeword.OpenWakeWordDetector)?.updateSensitivity(wakeSettings.sensitivity)
                 syncBackgroundWakeLock()
             }
@@ -1002,6 +1015,7 @@ class JarvisService : Service() {
         scope.launch {
             repo.isUserMutedFlow.collect { muted ->
                 userMutedSetting = muted
+                _wakeWordOn.value = wakeEnabledSetting && !userMutedSetting && !isLiveModeEnabled
                 syncBackgroundWakeLock()
             }
         }
@@ -1075,13 +1089,16 @@ class JarvisService : Service() {
                 Log.i(TAG, "TTS done: scoActive=${audioRouteManager?.isScoActive()}, route=${audioRouteManager?.currentState()}")
                 val wasProactive = lastSpeechWasProactive
                 val wasError = lastSpeechWasError || activeErrorSpeech
+                val shouldEndSession = endSessionAfterSpeech
                 lastSpeechWasProactive = false
                 lastSpeechWasError = false
+                endSessionAfterSpeech = false
                 isSentenceStreamingActive = false
                 pendingSentenceQueue.clear()
                 activeErrorSpeech = false
                 _audioLevel.value = 0f
                 val canFollowUp = !awaitingConfirmation && !restoreMutedAfterSpeech &&
+                    !shouldEndSession &&
                     !wasProactive && !wasError &&
                     _isVoiceMode.value &&
                     followUpTurnCount < 4 &&
@@ -1230,6 +1247,7 @@ class JarvisService : Service() {
                 if (isUserMuted || !isWakeEnabled) {
                     transitionToMuted(fromUserAction = false)
                 } else {
+                    _wakeWordOn.value = !isLiveModeEnabled
                     transitionToStandby()
                 }
             }
@@ -1274,13 +1292,16 @@ class JarvisService : Service() {
                 val verified = intent.getBooleanExtra(EXTRA_FACE_VERIFIED, false)
                 val method = intent.getStringExtra(EXTRA_FACE_METHOD) ?: "FACE"
                 val detectedMs = intent.getLongExtra(EXTRA_FACE_DETECTED_MS, System.currentTimeMillis())
-                Log.i(TAG, "FACE_VERIFY_RESULT verified=$verified method=$method detectedMs=$detectedMs")
+                val faceOwnerId = intent.getIntExtra(EXTRA_FACE_OWNER_ID, 1).coerceIn(1, 2)
+                val faceOwnerLabel = intent.getStringExtra(EXTRA_FACE_OWNER_LABEL)?.ifBlank { null }
+                    ?: "Chủ nhân $faceOwnerId"
+                Log.i(TAG, "FACE_VERIFY_RESULT verified=$verified ownerId=$faceOwnerId label=$faceOwnerLabel method=$method detectedMs=$detectedMs")
                 if (verified) {
                     lastSpeakerIsOwner = true
-                    lastSpeakerOwnerId = 1
-                    lastSpeakerName = "Ngài ($method)"
+                    lastSpeakerOwnerId = faceOwnerId
+                    lastSpeakerName = "$faceOwnerLabel ($method)"
                     ownerVerifiedAtElapsedMs = SystemClock.elapsedRealtime()
-                    ownerVerifiedId = 1
+                    ownerVerifiedId = faceOwnerId
                     ownerGrantedByTrustedBt = false
                     scheduleOwnerNotificationRefresh()
                     triggerHapticFeedback(HapticPattern.TICK)
@@ -1319,7 +1340,17 @@ class JarvisService : Service() {
         }
 
         if (geminiLiveEngine == null) {
-            geminiLiveEngine = GeminiLiveEngine(context = this)
+            val liveOwnerId = getVerifiedOwnerId()
+            val livePersona = PersonaContext(
+                ownerId = liveOwnerId,
+                speakerName = lastSpeakerName,
+                isOwner = liveOwnerId != null,
+                channel = PersonaChannel.LIVE
+            )
+            geminiLiveEngine = GeminiLiveEngine(
+                context = this,
+                personaContext = livePersona
+            )
         }
 
         geminiLiveEngine?.connect(object : GeminiLiveEngine.Listener {
@@ -1341,8 +1372,28 @@ class JarvisService : Service() {
 
             override fun onLiveToolCallReceived(callId: String, toolName: String, args: JSONObject) {
                 scope.launch(Dispatchers.IO) {
-                    val task = args.optString("task", args.toString())
                     val liveOwnerId = getVerifiedOwnerId()
+                    if (toolName == "end_conversation") {
+                        val livePersona = PersonaContext(
+                            ownerId = liveOwnerId,
+                            speakerName = lastSpeakerName,
+                            isOwner = liveOwnerId != null,
+                            channel = PersonaChannel.LIVE
+                        )
+                        val hour = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).hour
+                        val farewell = VoicePersona.resolveFarewell(livePersona, hour)
+                        geminiLiveEngine?.sendToolResponse(
+                            callId,
+                            JSONObject().put("status", "ending").put("farewell", farewell)
+                        )
+                        mainHandler.postDelayed({
+                            stopLiveSession()
+                            isLiveModeEnabled = false
+                            transitionToStandby()
+                        }, 1200L)
+                        return@launch
+                    }
+                    val task = args.optString("task", args.toString())
                     val liveOwnerVerifiedAt = getOwnerVerifiedAtElapsedMs()
                     val responseJson = try {
                         val reply = withTimeout(90_000L) {
@@ -1357,10 +1408,17 @@ class JarvisService : Service() {
                                 )
                             )
                         }
-                        JSONObject().put("reply", reply?.text ?: "Đã thực thi tác vụ.")
+                        if (reply?.endSession == true) {
+                            mainHandler.postDelayed({
+                                stopLiveSession()
+                                isLiveModeEnabled = false
+                                transitionToStandby()
+                            }, 1200L)
+                        }
+                        JSONObject().put("reply", reply?.spokenText ?: reply?.text ?: "Đã thực thi tác vụ.")
                     } catch (e: TimeoutCancellationException) {
                         Log.w(TAG, "Live tool call timed out after 90000ms")
-                        JSONObject().put("error", "Hệ thống phản hồi quá chậm, vui lòng thử lại.")
+                        JSONObject().put("error", "Hệ thống phản hồi quá chậm, xin thử lại.")
                     } catch (e: Exception) {
                         Log.e(TAG, "Live tool call error: ${e.message}", e)
                         JSONObject().put("error", "Không thể thực thi tác vụ lúc này.")
@@ -1370,11 +1428,14 @@ class JarvisService : Service() {
             }
 
             override fun onLiveError(message: String) {
-                Log.e(TAG, "Gemini Live Error: $message")
-                handleVoiceError(
-                    hudMessage = "Lỗi Gemini Live: $message",
-                    speakText = "Lỗi kết nối Gemini Live Mode."
-                )
+                Log.e(TAG, "Gemini Live Error: $message -> falling back to standard REST voice mode")
+                stopLiveSession()
+                isLiveModeEnabled = false
+                liveFallbackUntilElapsedMs = SystemClock.elapsedRealtime() + 30_000L
+                _wakeWordOn.value = true
+                mainHandler.post {
+                    transitionToListening(System.currentTimeMillis())
+                }
             }
 
             override fun onLiveSessionEnded() {
@@ -1403,8 +1464,12 @@ class JarvisService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     private fun updateState(newState: JarvisState) {
+        val prevState = _state.value
         _state.value = newState
-        updateNotificationContent(newState)
+        // Avoid hammering NotificationManager on every STT partial update (causes main-thread jank)
+        if (!(prevState is JarvisState.Listening && newState is JarvisState.Listening)) {
+            updateNotificationContent(newState)
+        }
         wakeOverlayManager?.updateState(
             state = newState,
             isVerifying = isVerifyingSpeaker,
@@ -1433,6 +1498,9 @@ class JarvisService : Service() {
         bargeInJob = null
         listeningSetupJob?.cancel()
         cancelTimeouts()
+        isSentenceStreamingActive = false
+        pendingSentenceQueue.clear()
+        endSessionAfterSpeech = false
         activeErrorSpeech = false
         _audioLevel.value = 0f
         audioRouteManager?.applyForState(AudioRouteState.STANDBY)
@@ -1478,9 +1546,8 @@ class JarvisService : Service() {
                             val speechCheck = AudioUtils.hasSpeechEnergy(
                                 chunks = preRollChunks,
                                 noiseFloorRms = noiseFloor,
-                                // Allow far-field wake calls in quiet rooms (100+ RMS is still > +6 dB SNR
-                                // above a 40-50 RMS noise floor). Speaker verification still gates access.
-                                minRmsThreshold = 100.0,
+                                // Require clearer speech energy above ambient floor to reduce distant TV/chatter wakes.
+                                minRmsThreshold = 140.0,
                                 minSpeechFrames = 2,
                                 minSpeechDurationMs = 40L
                             )
@@ -1649,6 +1716,22 @@ class JarvisService : Service() {
                 updateNotificationContent(JarvisState.Handoff)
                 val startTime = System.currentTimeMillis()
                 val preRollChunks = audioPipeline?.readPcmSince(keywordStartMs).orEmpty()
+
+                // Stage 2: offline Whisper keyword confirmation (runs when a real model is installed).
+                val keywordResult = wakeKeywordVerifier?.verify(preRollChunks)
+                if (keywordResult != null && keywordResult.modelActive && !keywordResult.accepted) {
+                    isVerifyingSpeaker = false
+                    Log.i(
+                        TAG,
+                        "STAGE2 rejected reason=${keywordResult.reason} transcript='${keywordResult.transcript}' -> silent return to Standby"
+                    )
+                    mainHandler.post {
+                        if (_state.value is JarvisState.Handoff) transitionToStandby(hapticOnListeningEnd = false)
+                    }
+                    return@launch
+                }
+
+                // Stage 3: CAM++ + ECAPA-TDNN speaker ensemble + ReplaySpoof verification.
                 val result = verifier?.verifySpeaker(preRollChunks, detectedMs)
                 val verifyTimeMs = System.currentTimeMillis() - startTime
                 isVerifyingSpeaker = false
@@ -1705,40 +1788,40 @@ class JarvisService : Service() {
                 } else {
                     ownerVerifiedAtElapsedMs = 0L
                     ownerVerifiedId = null
-                    triggerHapticFeedback(HapticPattern.DOUBLE_PULSE)
-                    playVerifyTone(passed = false)
                     cancelOwnerNotificationRefresh()
-                }
-                updateNotificationContent(_state.value)
-
-                if (wakeSource == WakeSource.WAKE_WORD && !isOwner) {
-                    if (!wakeOwnerOnly) {
-                        Log.i(TAG, "wakeOwnerOnly=false -> skipping FaceVerifyActivity popup, continuing in PUBLIC mode")
-                    } else if (android.provider.Settings.canDrawOverlays(this@JarvisService)) {
-                        Log.i(TAG, "SOFT_CAMPP miss (score=$verifyScore reason=$verifyReason) -> launching FaceVerifyActivity popup")
+                    if (wakeSource == WakeSource.WAKE_WORD) {
+                        // Silently reject non-owner / false wake triggers and return to Standby
+                        // without haptic, tone, FaceVerify popup, or PUBLIC listening fallback.
+                        updateNotificationContent(_state.value)
+                        Log.i(TAG, "VERIFY non-owner for WAKE_WORD (score=$verifyScore reason=$verifyReason) -> silent return to Standby")
                         mainHandler.post {
-                            try {
-                                startActivity(
-                                    com.jarvis.mobile.security.FaceVerifyActivity
-                                        .createVerifyIntent(this@JarvisService, detectedMs)
-                                )
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Failed to launch FaceVerifyActivity, falling back to PUBLIC listening: ${e.message}")
-                                transitionToListening(detectedMs)
+                            if (_state.value is JarvisState.Handoff) {
+                                transitionToStandby(hapticOnListeningEnd = false)
                             }
                         }
                         return@launch
-                    } else {
-                        Log.i(TAG, "SOFT_CAMPP miss & no overlay permission -> continuing in PUBLIC mode")
                     }
+                    triggerHapticFeedback(HapticPattern.DOUBLE_PULSE)
+                    playVerifyTone(passed = false)
                 }
+                updateNotificationContent(_state.value)
             }
 
-            // Manual UI_MIC, CLAP/MEDIA and verified/public guests may continue to Listening;
-            // wind/gate-inconclusive wakes returned above before reaching this point.
-            mainHandler.postDelayed({
-                transitionToListening(detectedMs)
-            }, 100L)
+            // Default voice path: try Gemini 3.8 Live Extended Thinking first (unlimited RPM/RPD, 65K TPM).
+            // If Live fails or is cooling down, onLiveError automatically falls back to REST (Gemma 4 31B -> Flash-Lite -> Local).
+            val shouldUseLive = preferLiveMode &&
+                BuildConfig.GEMINI_API_KEY.isNotBlank() &&
+                SystemClock.elapsedRealtime() >= liveFallbackUntilElapsedMs
+            if (shouldUseLive) {
+                isLiveModeEnabled = true
+                mainHandler.postDelayed({
+                    startLiveSession()
+                }, 100L)
+            } else {
+                mainHandler.postDelayed({
+                    transitionToListening(detectedMs)
+                }, 100L)
+            }
         }
     }
 
@@ -2040,6 +2123,9 @@ class JarvisService : Service() {
         thinkingJob?.cancel()
         listeningSetupJob?.cancel()
         cancelTimeouts()
+        isSentenceStreamingActive = false
+        pendingSentenceQueue.clear()
+        endSessionAfterSpeech = false
         audioRouteManager?.applyForState(AudioRouteState.THINKING)
         _audioLevel.value = 0f
         try {
@@ -2205,7 +2291,7 @@ class JarvisService : Service() {
                     awaitingConfirmation = true
                     _conversationVersion.value += 1
                     if (hasMicPermission) {
-                        val confirmQuestion = if (reply.text.isNotBlank()) reply.text else "JARVIS xin phép: ${reply.pendingActionName ?: "thực hiện thao tác"}. Bạn đồng ý không?"
+                        val confirmQuestion = if (reply.text.isNotBlank()) reply.text else "JARVIS xin phép: ${reply.pendingActionName ?: "thực hiện thao tác"}. Xác nhận chứ?"
                         transitionToSpeaking(confirmQuestion)
                     } else {
                         _isInteractingViaVoice.value = false
@@ -2233,7 +2319,9 @@ class JarvisService : Service() {
                     }
                     lastSpeechWasProactive = false
                     lastSpeechWasError = false
-                    transitionToSpeaking(replyText)
+                    endSessionAfterSpeech = reply.endSession
+                    val textToSpeak = reply.spokenText.takeIf { it.isNotBlank() } ?: PersonaPrompts.cleanForSpeech(replyText)
+                    transitionToSpeaking(textToSpeak)
                 } else {
                     handleVoiceError(
                         hudMessage = "Không nhận được phản hồi từ hệ thống",
@@ -2430,7 +2518,7 @@ class JarvisService : Service() {
         val clean = AndroidTextToSpeech.stripMarkdown(sentence)
         if (clean.isBlank()) return
 
-        if (!isSentenceStreamingActive) {
+        if (!isSentenceStreamingActive || _state.value !is JarvisState.Speaking) {
             pendingSentenceQueue.add(clean)
             startSentenceStreaming()
         } else {
@@ -2524,9 +2612,11 @@ class JarvisService : Service() {
         cancelTimeouts()
         _audioLevel.value = 0f
         sttEngine?.stopListening()
+        audioRouteManager?.applyForState(AudioRouteState.SPEAKING)
+        audioFocusManager?.requestFocus()
         activeErrorSpeech = true
         updateState(JarvisState.Error(message = hudMessage))
-        Log.i(TAG, "TTS error feedback started (chars=${speakText.length})")
+        Log.i(TAG, "TTS error feedback started (chars=${speakText.length}, route=${audioRouteManager?.currentState()})")
         tts?.speak(speakText)
     }
 
@@ -3076,6 +3166,8 @@ class JarvisService : Service() {
         Log.d(TAG, "JarvisService onDestroy")
         wakeOverlayManager?.destroy()
         wakeOverlayManager = null
+        wakeKeywordVerifier?.close()
+        wakeKeywordVerifier = null
         cancelOwnerNotificationRefresh()
         listeningSetupJob?.cancel()
         audioRouteManager?.applyForState(AudioRouteState.MUTED)

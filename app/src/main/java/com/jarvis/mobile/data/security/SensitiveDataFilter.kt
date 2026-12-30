@@ -43,17 +43,25 @@ object SensitiveDataFilter {
     }
 
     private fun isWhitelistedNumericPattern(fullInput: String, matchText: String, digits: String): Boolean {
-        val lower = fullInput.lowercase(Locale.getDefault())
+        val trimmedMatch = matchText.trim()
 
-        // Whitelist phone numbers (starts with 09, 08, 07, 03, 05 or +84)
+        // Whitelist phone numbers (starts with 0 or 84)
         if (digits.startsWith("0") && digits.length in 10..11) return true
         if (digits.startsWith("84") && digits.length in 11..12) return true
 
-        // Whitelist dates (e.g. 26/11/2026, 2026-11-26)
-        if (lower.contains("/") || lower.contains("-") || lower.contains("tháng") || lower.contains("ngày")) return true
+        // Whitelist date formats strictly (e.g. 26/11/2026 or 2026-11-26), NOT hyphenated credit cards
+        val dateRegex = Regex("""^(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})$""")
+        if (dateRegex.matches(trimmedMatch)) return true
 
-        // Whitelist monetary amounts (e.g. 100.000đ, 500k, 10 triệu)
-        if (lower.contains("đ") || lower.contains("vnd") || lower.contains("k") || lower.contains("triệu") || lower.contains("tỷ")) return true
+        // Whitelist currency suffix directly attached to the matched number (e.g. 100.000đ, 500k, 10 triệu)
+        val matchIndex = fullInput.indexOf(matchText)
+        if (matchIndex >= 0) {
+            val afterStart = matchIndex + matchText.length
+            val after = fullInput.substring(afterStart, (afterStart + 10).coerceAtMost(fullInput.length))
+                .lowercase(Locale.getDefault())
+            val currencySuffixRegex = Regex("""^\s*(?:đ|vnd|usd|k|triệu|tỷ)\b""")
+            if (currencySuffixRegex.containsMatchIn(after)) return true
+        }
 
         return false
     }

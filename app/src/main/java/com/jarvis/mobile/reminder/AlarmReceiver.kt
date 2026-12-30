@@ -20,6 +20,7 @@ import com.jarvis.mobile.data.local.JarvisDatabase
 import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.audio.AudioRouteManager
 import com.jarvis.mobile.voice.audio.AudioRouteState
+import com.jarvis.mobile.voice.persona.VoicePersona
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,7 +43,7 @@ class AlarmReceiver : BroadcastReceiver() {
             if (cleaned.isBlank()) return DEFAULT_REMINDER_NAME
 
             val creationPrefixRegex = Regex(
-                """^(?:thưa\s+ngài[,:]?\s*)?(?:đã\s+đặt\s+(?:nhắc\s+nhở|nhắc\s+việc|báo\s+thức)\s+)""",
+                """^(?:thưa\s+(?:ngài|cô\s+chủ|quý\s+khách)[,:]?\s*)?(?:đã\s+đặt\s+(?:nhắc\s+nhở|nhắc\s+việc|báo\s+thức)\s+)""",
                 RegexOption.IGNORE_CASE
             )
             cleaned = creationPrefixRegex.replace(cleaned, "").trim()
@@ -58,7 +59,8 @@ class AlarmReceiver : BroadcastReceiver() {
         }
 
         internal fun buildReminderTtsText(rawMessage: String?): String {
-            return "Thưa ngài, đã đến giờ: ${extractReminderName(rawMessage)}"
+            val addr = VoicePersona.resolveCapitalizedAddress(null, null)
+            return "$addr, đã đến giờ: ${extractReminderName(rawMessage)}"
         }
     }
 

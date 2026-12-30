@@ -39,6 +39,8 @@ class ONNXSpeakerVerifier(
         private const val TAG = "ONNXSpeakerVerifier"
         const val DEFAULT_OWNER_THRESHOLD = 0.85f
         const val DEFAULT_CAMPP_THRESHOLD = 0.55f
+        const val DEFAULT_ECAPA_THRESHOLD = 0.70f
+        const val ECAPA_TEMPLATE_ID_OFFSET = 10
         const val MIN_ADAPTIVE_THRESHOLD = 0.28f
         const val MAX_ADAPTIVE_THRESHOLD = 0.95f
         const val HIGH_NOISE_FLOOR_RMS = 400.0
@@ -65,13 +67,34 @@ class ONNXSpeakerVerifier(
             Log.i(TAG, "Using MFCC Speaker Embedding fallback backend")
             return MfccEmbedding()
         }
+
+        private fun createSecondaryEmbeddingEngine(context: Context?, primary: SpeakerEmbedding): SpeakerEmbedding? {
+            if (context == null || primary !is CamppOnnxEmbedding) return null
+            return try {
+                val assets = runCatching { context.assets.list("")?.toSet().orEmpty() }.getOrDefault(emptySet())
+                if ("ecapa.onnx" in assets) {
+                    Log.i(TAG, "Initializing secondary ECAPA-TDNN ONNX backend for CAM++ + ECAPA ensemble")
+                    EcapaOnnxEmbedding(context)
+                } else {
+                    null
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Secondary ECAPA-TDNN initialization failed (continuing with CAM++ only): ${e.message}")
+                null
+            }
+        }
     }
 
     private val embeddingEngine: SpeakerEmbedding = createEmbeddingEngine(context)
+    private val secondaryEmbeddingEngine: SpeakerEmbedding? = createSecondaryEmbeddingEngine(context, embeddingEngine)
     val backendName: String = when (embeddingEngine) {
         is CamppOnnxEmbedding -> "CAMPP"
         is EcapaOnnxEmbedding -> "ECAPA"
         else -> "MFCC"
+    }
+    val secondaryBackendName: String? = when (secondaryEmbeddingEngine) {
+        is EcapaOnnxEmbedding -> "ECAPA"
+        else -> null
     }
     private val effectiveDefaultThreshold: Float =
         if (embeddingEngine is CamppOnnxEmbedding && ownerThresholdScore == DEFAULT_OWNER_THRESHOLD) {
@@ -87,6 +110,18 @@ class ONNXSpeakerVerifier(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Embedding extraction failed; returning zero vector", e)
+            FloatArray(0)
+        }
+    }
+
+    suspend fun extractSecondaryEmbedding(pcmChunks: List<ByteArray>): FloatArray = withContext(Dispatchers.Default) {
+        val secondary = secondaryEmbeddingEngine ?: return@withContext FloatArray(0)
+        try {
+            secondary.extract(pcmChunks)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Secondary embedding extraction failed; returning zero vector", e)
             FloatArray(0)
         }
     }
@@ -300,11 +335,16 @@ class ONNXSpeakerVerifier(
             var bestTemplate: OwnerTemplateEntity? = null
             var compatibleTemplateCount = 0
             var skippedTemplateCount = 0
+            val secondaryTemplates = mutableListOf<OwnerTemplateEntity>()
 
             for (template in templates) {
                 if (!template.metadataTrusted) {
                     skippedTemplateCount++
                     Log.w(TAG, "Skipping untrusted legacy template id=${template.id}: metadataTrusted=false; owner must re-enroll")
+                    continue
+                }
+                if (secondaryBackendName != null && template.backend == secondaryBackendName) {
+                    secondaryTemplates.add(template)
                     continue
                 }
                 try {
@@ -330,7 +370,48 @@ class ONNXSpeakerVerifier(
 
             val baseThreshold = bestTemplate?.thresholdOverride ?: effectiveDefaultThreshold
             val effectiveThreshold = computeAdaptiveThreshold(noiseFloorRms, baseThreshold)
-            val isMatch = bestScore >= effectiveThreshold && bestTemplate != null
+            var isMatch = bestScore >= effectiveThreshold && bestTemplate != null
+            var reportedScore = bestScore
+            var reportedBackend = backendName
+
+            // Stage 3 Ensemble: when both CAM++ and ECAPA-TDNN are loaded AND the owner has enrolled
+            // ECAPA templates, require BOTH models to agree (strict AND gate).
+            if (secondaryEmbeddingEngine != null && secondaryBackendName != null) {
+                if (secondaryTemplates.isEmpty()) {
+                    Log.w(TAG, "ECAPA-TDNN ensemble active but 0 ECAPA templates enrolled; using $backendName until owner re-enrolls")
+                } else {
+                    val secondaryEmbedding = extractSecondaryEmbedding(pcmChunks)
+                    var secBestScore = 0f
+                    var secBestTemplate: OwnerTemplateEntity? = null
+                    for (template in secondaryTemplates) {
+                        try {
+                            val decryptedBytes = cipher.decrypt(template.embedding)
+                            val tplEmb = bytesToFloatArray(decryptedBytes)
+                            if (template.dimension != secondaryEmbedding.size || tplEmb.size != secondaryEmbedding.size) continue
+                            val sim = calculateCosineSimilarity(secondaryEmbedding, tplEmb)
+                            if (sim > secBestScore) {
+                                secBestScore = sim
+                                secBestTemplate = template
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Error decrypting secondary ECAPA template id=${template.id}: ${e.message}", e)
+                        }
+                    }
+                    val secBaseThreshold = secBestTemplate?.thresholdOverride ?: DEFAULT_ECAPA_THRESHOLD
+                    val secThreshold = computeAdaptiveThreshold(noiseFloorRms, secBaseThreshold)
+                    val secMatch = secBestScore >= secThreshold && secBestTemplate != null
+                    isMatch = isMatch && secMatch
+                    reportedScore = minOf(bestScore, secBestScore)
+                    reportedBackend = "${backendName}+${secondaryBackendName}"
+                    Log.i(
+                        TAG,
+                        "VERIFY_ENSEMBLE campp=${"%.3f".format(Locale.US, bestScore)}/${"%.3f".format(Locale.US, effectiveThreshold)} " +
+                            "ecapa=${"%.3f".format(Locale.US, secBestScore)}/${"%.3f".format(Locale.US, secThreshold)} " +
+                            "decision=${if (isMatch) "OWNER" else "PUBLIC_ONLY"}"
+                    )
+                }
+            }
+
             val resultReason = when {
                 isMatch && bestTemplate != null -> VerificationReason.OWNER_MATCH
                 bestTemplate == null && currentEmbedding.isEmpty() -> VerificationReason.EMBEDDING_EMPTY
@@ -355,12 +436,12 @@ class ONNXSpeakerVerifier(
             if (isMatch && bestTemplate != null) {
                 Log.i(
                     TAG,
-                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=OWNER owner=${bestTemplate.name} (id=${bestTemplate.id}) $commonObservation"
+                    "VERIFY backend=$reportedBackend score=$reportedScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=OWNER owner=${bestTemplate.name} (id=${bestTemplate.id}) $commonObservation"
                 )
                 VerificationResult(
                     ownerId = bestTemplate.id,
                     name = bestTemplate.name,
-                    score = bestScore,
+                    score = reportedScore,
                     matchedTemplateId = bestTemplate.id,
                     appliedThreshold = effectiveThreshold,
                     noiseFloorRms = noiseFloorRms,
@@ -376,18 +457,18 @@ class ONNXSpeakerVerifier(
                     templateCount = templates.size,
                     compatibleTemplateCount = compatibleTemplateCount,
                     skippedTemplateCount = skippedTemplateCount,
-                    backend = backendName,
+                    backend = reportedBackend,
                     embeddingDimension = currentEmbedding.size
                 )
             } else {
                 Log.i(
                     TAG,
-                    "VERIFY backend=$backendName score=$bestScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY $commonObservation"
+                    "VERIFY backend=$reportedBackend score=$reportedScore threshold=$effectiveThreshold base=$baseThreshold noiseFloor=$noiseFloorRms decision=PUBLIC_ONLY $commonObservation"
                 )
                 VerificationResult(
                     ownerId = null,
                     name = null,
-                    score = bestScore,
+                    score = reportedScore,
                     matchedTemplateId = null,
                     appliedThreshold = effectiveThreshold,
                     noiseFloorRms = noiseFloorRms,
@@ -403,7 +484,7 @@ class ONNXSpeakerVerifier(
                     templateCount = templates.size,
                     compatibleTemplateCount = compatibleTemplateCount,
                     skippedTemplateCount = skippedTemplateCount,
-                    backend = backendName,
+                    backend = reportedBackend,
                     embeddingDimension = currentEmbedding.size
                 )
             }

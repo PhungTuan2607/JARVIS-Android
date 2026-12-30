@@ -9,63 +9,264 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sqrt
 
+data class FaceTemplate(
+    val ownerId: Int,
+    val label: String,
+    val embedding: FloatArray,
+    val backend: String,
+    val dimension: Int,
+    val createdAt: Long = 0L
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+        other as FaceTemplate
+        return ownerId == other.ownerId &&
+            label == other.label &&
+            embedding.contentEquals(other.embedding) &&
+            backend == other.backend &&
+            dimension == other.dimension &&
+            createdAt == other.createdAt
+    }
+
+    override fun hashCode(): Int {
+        var result = ownerId
+        result = 31 * result + label.hashCode()
+        result = 31 * result + embedding.contentHashCode()
+        result = 31 * result + backend.hashCode()
+        result = 31 * result + dimension
+        result = 31 * result + createdAt.hashCode()
+        return result
+    }
+}
+
+data class FaceMatchResult(
+    val ownerId: Int,
+    val label: String,
+    val score: Float,
+    val backend: String,
+    val threshold: Float
+)
+
 /**
- * Lightweight encrypted on-device facial geometry embedding store.
- * Uses ML Kit Face landmarks (normalized scale/translation-invariant ratios)
- * encrypted via SpeakerCipher (AES-GCM) so face enrollment & verification
- * work offline with zero extra model downloads.
+ * Encrypted on-device face template store supporting up to 2 distinct Face IDs (ownerId = 1 or 2).
+ * Supports both ONNX neural face embeddings ([BACKEND_ONNX]) and the legacy 12-dim ML Kit
+ * landmark fallback ([BACKEND_LANDMARK_12]), preventing cross-backend vector comparisons.
  */
 object FaceEmbeddingStore {
     private const val PREFS_NAME = "jarvis_face_auth"
-    private const val KEY_EMBEDDING = "owner_face_template_v1"
-    const val MATCH_THRESHOLD = 0.96f
+    private const val LEGACY_KEY_EMBEDDING = "owner_face_template_v1"
 
-    fun isEnrolled(context: Context): Boolean {
+    const val BACKEND_ONNX = OnnxFaceEmbedder.BACKEND_NAME
+    const val BACKEND_LANDMARK_12 = "LANDMARK_12"
+
+    const val ONNX_MATCH_THRESHOLD = 0.50f
+    const val LANDMARK_MATCH_THRESHOLD = 0.96f
+    const val MATCH_THRESHOLD = ONNX_MATCH_THRESHOLD
+
+    val SUPPORTED_OWNER_IDS = listOf(1, 2)
+
+    private fun keyEmbedding(ownerId: Int) = "owner_face_template_id_$ownerId"
+    private fun keyLabel(ownerId: Int) = "owner_face_label_id_$ownerId"
+    private fun keyBackend(ownerId: Int) = "owner_face_backend_id_$ownerId"
+    private fun keyCreatedAt(ownerId: Int) = "owner_face_created_id_$ownerId"
+
+    fun validateOwnerId(ownerId: Int): Int {
+        require(ownerId in SUPPORTED_OWNER_IDS) {
+            "ownerId must be 1 or 2 (got $ownerId)"
+        }
+        return ownerId
+    }
+
+    fun defaultLabel(ownerId: Int): String = "Chủ nhân $ownerId"
+
+    fun getThresholdForBackend(backend: String): Float {
+        return when (backend) {
+            BACKEND_ONNX -> ONNX_MATCH_THRESHOLD
+            else -> LANDMARK_MATCH_THRESHOLD
+        }
+    }
+
+    fun isEnrolled(context: Context): Boolean = isAnyEnrolled(context)
+
+    fun isAnyEnrolled(context: Context): Boolean {
+        return SUPPORTED_OWNER_IDS.any { isEnrolled(context, it) }
+    }
+
+    fun isEnrolled(context: Context, ownerId: Int): Boolean {
+        val id = validateOwnerId(ownerId)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return !prefs.getString(KEY_EMBEDDING, null).isNullOrBlank()
+        if (!prefs.getString(keyEmbedding(id), null).isNullOrBlank()) {
+            return true
+        }
+        return id == 1 && !prefs.getString(LEGACY_KEY_EMBEDDING, null).isNullOrBlank()
     }
 
     fun clear(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .remove(KEY_EMBEDDING)
-            .apply()
+        clearAll(context)
     }
 
-    fun saveTemplate(context: Context, embedding: FloatArray, cipher: SpeakerCipher = SpeakerCipher()): Boolean {
+    fun clearAll(context: Context) {
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        for (id in SUPPORTED_OWNER_IDS) {
+            editor.remove(keyEmbedding(id))
+                .remove(keyLabel(id))
+                .remove(keyBackend(id))
+                .remove(keyCreatedAt(id))
+        }
+        editor.remove(LEGACY_KEY_EMBEDDING).apply()
+    }
+
+    fun clear(context: Context, ownerId: Int) {
+        val id = validateOwnerId(ownerId)
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(keyEmbedding(id))
+            .remove(keyLabel(id))
+            .remove(keyBackend(id))
+            .remove(keyCreatedAt(id))
+        if (id == 1) {
+            editor.remove(LEGACY_KEY_EMBEDDING)
+        }
+        editor.apply()
+    }
+
+    /**
+     * Backward-compatible save into ownerId = 1.
+     */
+    fun saveTemplate(
+        context: Context,
+        embedding: FloatArray,
+        cipher: SpeakerCipher = SpeakerCipher()
+    ): Boolean {
+        return saveTemplate(
+            context = context,
+            ownerId = 1,
+            embedding = embedding,
+            backend = BACKEND_LANDMARK_12,
+            label = defaultLabel(1),
+            cipher = cipher
+        )
+    }
+
+    fun saveTemplate(
+        context: Context,
+        ownerId: Int,
+        embedding: FloatArray,
+        backend: String,
+        label: String = defaultLabel(ownerId),
+        cipher: SpeakerCipher = SpeakerCipher()
+    ): Boolean {
+        val id = validateOwnerId(ownerId)
         if (embedding.isEmpty()) return false
         return try {
-            val buf = ByteBuffer.allocate(embedding.size * 4).order(ByteOrder.LITTLE_ENDIAN)
-            embedding.forEach { buf.putFloat(it) }
+            val normalized = l2Normalize(embedding)
+            val buf = ByteBuffer.allocate(normalized.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+            normalized.forEach { buf.putFloat(it) }
             val encrypted = cipher.encrypt(buf.array())
             val b64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_EMBEDDING, b64)
-                .apply()
+            val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(keyEmbedding(id), b64)
+                .putString(keyLabel(id), label.ifBlank { defaultLabel(id) })
+                .putString(keyBackend(id), backend)
+                .putLong(keyCreatedAt(id), System.currentTimeMillis())
+            if (id == 1) {
+                editor.remove(LEGACY_KEY_EMBEDDING)
+            }
+            editor.apply()
             true
         } catch (_: Exception) {
             false
         }
     }
 
+    /**
+     * Backward-compatible loader returning ownerId = 1's raw embedding.
+     */
     fun loadTemplate(context: Context, cipher: SpeakerCipher = SpeakerCipher()): FloatArray? {
+        return loadTemplate(context, ownerId = 1, cipher = cipher)?.embedding
+    }
+
+    fun loadTemplate(
+        context: Context,
+        ownerId: Int,
+        cipher: SpeakerCipher = SpeakerCipher()
+    ): FaceTemplate? {
+        val id = validateOwnerId(ownerId)
         return try {
-            val b64 = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_EMBEDDING, null) ?: return null
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val versionedB64 = prefs.getString(keyEmbedding(id), null)
+            val b64 = versionedB64 ?: if (id == 1) prefs.getString(LEGACY_KEY_EMBEDDING, null) else null
+            if (b64.isNullOrBlank()) return null
+
             val encrypted = Base64.decode(b64, Base64.NO_WRAP)
             val raw = cipher.decrypt(encrypted)
             val floats = FloatArray(raw.size / 4)
             ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(floats)
-            floats
+            if (floats.isEmpty()) return null
+
+            val backend = if (versionedB64 != null) {
+                prefs.getString(keyBackend(id), BACKEND_LANDMARK_12) ?: BACKEND_LANDMARK_12
+            } else {
+                BACKEND_LANDMARK_12
+            }
+            val label = prefs.getString(keyLabel(id), null)?.ifBlank { null } ?: defaultLabel(id)
+            val createdAt = prefs.getLong(keyCreatedAt(id), 0L)
+
+            FaceTemplate(
+                ownerId = id,
+                label = label,
+                embedding = floats,
+                backend = backend,
+                dimension = floats.size,
+                createdAt = createdAt
+            )
         } catch (_: Exception) {
             null
         }
     }
 
+    fun loadAllTemplates(
+        context: Context,
+        cipher: SpeakerCipher = SpeakerCipher()
+    ): List<FaceTemplate> {
+        return SUPPORTED_OWNER_IDS.mapNotNull { id ->
+            loadTemplate(context, ownerId = id, cipher = cipher)
+        }
+    }
+
     /**
-     * Extracts a 12-dim L2-normalized geometric descriptor from ML Kit landmarks.
-     * Requires both eyes, nose base, and mouth corners.
+     * Pure matching helper (easy to unit test without Android framework).
+     * Never compares vectors with different backends or dimensions.
+     */
+    fun findBestMatch(
+        templates: List<FaceTemplate>,
+        queryEmbedding: FloatArray,
+        queryBackend: String,
+        thresholdOverride: Float? = null
+    ): FaceMatchResult? {
+        if (templates.isEmpty() || queryEmbedding.isEmpty()) return null
+        val threshold = thresholdOverride ?: getThresholdForBackend(queryBackend)
+        var best: FaceMatchResult? = null
+        for (tpl in templates) {
+            if (tpl.backend != queryBackend) continue
+            if (tpl.embedding.size != queryEmbedding.size) continue
+            val score = cosineSimilarity(queryEmbedding, tpl.embedding)
+            if (best == null || score > best.score) {
+                best = FaceMatchResult(
+                    ownerId = tpl.ownerId,
+                    label = tpl.label,
+                    score = score,
+                    backend = tpl.backend,
+                    threshold = threshold
+                )
+            }
+        }
+        return best
+    }
+
+    /**
+     * Fallback 12-dim L2-normalized geometric descriptor from ML Kit landmarks.
+     * Used only when the ONNX face embedding model is not yet bundled.
      */
     fun extractDescriptor(face: Face): FloatArray? {
         val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position ?: return null

@@ -1,29 +1,36 @@
-# Technical Debt & Architecture Notes (JARVIS V2.0)
+# Technical Debt & Architecture Notes (JARVIS Mobile)
 
-Tài liệu ghi nhận các khoản nợ kỹ thuật (Technical Debt) cần được tái cấu trúc và tối ưu trong các phiên bản phát triển tiếp theo của JARVIS Android.
+Cập nhật sau đợt audit ngày 2026-12-31.
 
----
+## Đã hoàn thành trong đợt audit 2026-12-31
+- Hỗ trợ 2 Face ID độc lập (`ownerId = 1` và `2`) với model chính hãng **Qualcomm AI Hub MobileFaceNet** đóng gói sẵn tại `app/src/main/assets/models/face_embedding.onnx` (`4.12 MB`, `ir_version: 10`, `opset: 21`).
+- Vá lỗi bypass số thẻ tín dụng trong `SensitiveDataFilter.kt` + thêm `SensitiveDataFilterTest.kt`.
+- Vá lỗi nuốt ngoại lệ lưu passphrase trong `DatabasePassphraseManager.kt`.
+- Thêm `res/xml/network_security_config.xml` (chặn cleartext HTTP) và gắn vào `AndroidManifest.xml`.
+- Sửa `WorkflowReceiver.speakResult()` chờ TTS hoàn tất (bounded 10s) trước khi `pendingResult.finish()`.
+- Chuyển `ACTION_BATTERY_CHANGED` sang đăng ký động trong `JarvisApplication.onCreate()` (chuẩn Android 8+).
+- Đồng bộ 5 unit test (`NotificationSpeechFormatterTest`, `AlarmReceiverTest`).
+- Xóa dependency trùng `okhttp:4.12.0` trong `app/build.gradle.kts`, bổ sung `.gitignore`, dọn file backup/staging trong `app/src/main/assets/oww/`.
 
-## 1. Phụ thuộc vòng giữa các gói (4 cặp Circular Dependency)
-Hiện tại dự án có 4 cặp gói phụ thuộc lẫn nhau, vi phạm nguyên tắc Clean Architecture và làm tăng độ phức tạp khi bảo trì:
-- **`data` <-> `ui`**: Một số lớp UI truy cập trực tiếp các Data Source/Entity thay vì qua Repository/Use Case; ngược lại một số callback trong data phụ thuộc UI state.
-- **`presentation` <-> `ui`**: Phân chia chưa triệt để giữa tầng Presentation (ViewModel, State) và tệp giao diện UI (Compose Composable/Activity).
-- **`brain` <-> `data`**: `LocalBrain` vừa gọi DAO/Database trực tiếp vừa được tham chiếu trong Repository/Data layer.
-- **`root` <-> `voice`**: Gói gốc (`com.jarvis.mobile`) và gói `voice` tham chiếu chéo lẫn nhau trong quá trình khởi tạo Service và Application context.
-
-*Định hướng khắc phục:* Áp dụng triệt để Clean Architecture (phân tách `domain`, `data`, `presentation`), dùng Dependency Injection (Hilt/Koin) để đảo ngược phụ thuộc (Inversion of Control).
-
----
-
-## 2. Trùng lặp Interface Speech-To-Text (STT)
-Đang tồn tại 2 interface cùng đảm nhiệm chức năng nhận dạng giọng nói:
-- `SttEngine`
-- `SpeechToTextEngine`
-
-*Định hướng khắc phục:* Gộp 2 interface thành 1 interface duy nhất (ví dụ: `SttEngine` thuộc `domain/voice`), chuẩn hóa contract và cập nhật tất cả implementation (Vosk, Android SpeechRecognizer, Sherpa-ONNX, v.v.).
-
----
-
-## 3. Trải nghiệm người dùng (UX) đối với nút Wake Word
-- **Vấn đề:** Vị trí đặt nút Wake Word / Kích hoạt giọng nói trên một số màn hình chính nằm ở góc trên hoặc vị trí xa tầm với, gây khó khăn khi thao tác bằng 1 tay trên các thiết bị màn hình lớn (phablet / thiết bị gập).
-- *Định hướng khắc phục:* Điều chỉnh layout đưa nút Floating Action Button (FAB) hoặc Wake Word Trigger xuống khu vực thumb-zone (1/3 dưới màn hình), hỗ trợ cử chỉ (gesture) hoặc tuỳ chỉnh vị trí nút theo thói quen người dùng.
+## Nợ kỹ thuật dài hạn (chưa refactor trong đợt hotfix)
+1. **14 cặp phụ thuộc vòng (Circular Dependencies):**
+   - `brain <-> core`, `brain <-> voice`, `core <-> domain`
+   - `data <-> domain`, `data <-> work`
+   - `domain <-> engine`, `domain <-> tools`, `domain <-> voice`
+   - `engine <-> voice`, `overlay <-> voice`, `receiver <-> voice`, `service <-> voice`
+   - `tools <-> voice`, `tools <-> work`
+   - *Định hướng:* đưa interface/contract về `domain` và dùng DI (Hilt/Koin) để đảo ngược phụ thuộc.
+2. **4 God Classes cần tách nhỏ:**
+   - `tools/ToolExecutor.kt` (~4.6k dòng)
+   - `voice/service/JarvisService.kt` (~3.2k dòng)
+   - `brain/LocalBrain.kt` (~2.9k dòng)
+   - `presentation/HomeViewModel.kt` (~2.3k dòng)
+3. **Dung lượng assets giọng nói:**
+   - `ecapa.onnx` (~79.6 MB) và `campp.onnx` (~27.0 MB) hiện đóng gói thẳng trong APK; cân nhắc chuyển sang tải theo yêu cầu (on-demand download).
+4. **Hợp nhất điều phối voice:**
+   - `VoiceManager` vẫn được tham chiếu ở `HomeViewModel.kt:496` song song với `JarvisService`.
+5. **Tối ưu UX nút Wake Word:**
+   - Đưa nút kích hoạt giọng nói xuống thumb-zone (1/3 dưới màn hình).
+6. **Xác thực sinh trắc học & credentials:**
+   - `GEMINI_API_KEY` / `TAVILY_API_KEY` vẫn nhúng vào `BuildConfig` ở bản `debug` (`release` để rỗng).
+   - Duy trì `BiometricPrompt` phần cứng (Class 3) cho các thao tác nhạy cảm.

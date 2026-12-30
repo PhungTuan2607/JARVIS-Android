@@ -33,12 +33,12 @@ val geminiApiKey = localProperties.getProperty(
 
 val geminiModel = localProperties.getProperty(
     "GEMINI_MODEL",
-    "gemini-3.5-flash-lite"
+    "gemma-4-31b-it"
 )
 
 val geminiFallbackModel = localProperties.getProperty(
     "GEMINI_FALLBACK_MODEL",
-    "gemini-3.1-flash-lite"
+    "gemini-3.5-flash-lite"
 )
 
 val geminiThinkingLevel = localProperties.getProperty(
@@ -71,6 +71,12 @@ android {
 
     androidResources {
         noCompress += "gguf"
+    }
+
+    packaging {
+        jniLibs {
+            pickFirsts += listOf("**/libonnxruntime.so")
+        }
     }
 
     defaultConfig {
@@ -122,7 +128,7 @@ android {
         buildConfigField(
             "String",
             "GEMINI_LIVE_MODEL",
-            "\"models/gemini-2.0-flash-exp\""
+            "\"models/gemini-3.8-live-extended-thinking\""
         )
 
         buildConfigField(
@@ -266,7 +272,7 @@ dependencies {
     implementation("androidx.graphics:graphics-path:1.0.1")
     implementation("androidx.media:media:1.7.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("com.github.jeziellago:compose-markdown:0.3.4")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
