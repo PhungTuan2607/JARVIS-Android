@@ -659,6 +659,44 @@ fun JarvisHomeScreen(
             ) { Icon(Icons.Filled.Mic, contentDescription = null, tint = JC.OnBlue, modifier = Modifier.size(30.dp)) }
         }
 
+        // Nút nhanh Wake/Mic ở vùng ngón cái (1/3 dưới màn hình) khi menu đóng
+        if (!introRunning && shownPanel == null && !menuOpen && p < 0.05f) {
+            val isSpeaking = orbState == OrbState.Speaking
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 22.dp)
+                    .graphicsLayer { alpha = (1f - introSmooth(0f, 0.05f, p)) * (1f - pe) * iC }
+                    .clip(CircleShape)
+                    .background(JC.Blue.copy(alpha = 0.14f))
+                    .border(1.dp, tint.copy(alpha = 0.45f), CircleShape)
+                    .clickable {
+                        if (isSpeaking) actions.onStopSpeaking() else actions.onMic()
+                    }
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .semantics {
+                        contentDescription = if (isSpeaking) "Dừng nói" else "Kích hoạt giọng nói"
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Mic,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = if (isSpeaking) "DỪNG NÓI" else "NÓI NGAY",
+                    color = tint,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    letterSpacing = 2.sp,
+                )
+            }
+        }
+
         // Chạm bất kỳ đâu trong cảnh mở = bỏ qua
         if (introRunning && ti < 9.2f) {
             Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { skipIntro() })

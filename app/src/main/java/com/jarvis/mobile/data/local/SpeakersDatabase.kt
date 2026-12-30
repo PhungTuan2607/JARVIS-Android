@@ -21,7 +21,7 @@ import net.sqlcipher.database.SupportFactory
 @Database(
     entities = [SpeakerEntity::class, OwnerTemplateEntity::class],
     version = 5,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class SpeakersDatabase : RoomDatabase() {
 

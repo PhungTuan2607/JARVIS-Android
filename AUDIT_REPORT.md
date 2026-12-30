@@ -15,11 +15,11 @@ Phạm vi: `app/src/main/java/com/jarvis/mobile/`, Android manifest và cấu h�
 | F-007 | `VoiceState/VoiceStatus` và `JarvisState` cùng biểu diễn trạng thái voice | Cao | Codex | Cần thống nhất nguồn state |
 | F-008 | Gemini API key được đưa vào `BuildConfig` của debug APK | Cao | Codex | Cần thay bằng credential an toàn hơn |
 | F-009 | Gemini Live đặt API key trong URL WebSocket | Cao | Codex | Cần xem xét cơ chế cấp credential |
-| F-010 | Chưa có cấu hình network security rõ ràng hoặc certificate pinning | Trung bình | Codex | Chưa xử lý |
+| F-010 | Chưa có cấu hình network security rõ ràng hoặc certificate pinning | Trung bình | Codex | Đã thêm `network_security_config.xml` (chặn cleartext HTTP); chưa pinning |
 | F-011 | Ba component được exported cần rà soát bề mặt nhận intent | Trung bình | Codex | Rà soát Boot/MediaButton receiver |
-| F-012 | Release tắt R8 minification; file rules được tham chiếu nhưng không có trong workspace | Trung bình | Codex | Cần xác minh cấu hình release |
+| F-012 | Release tắt R8 minification; file rules được tham chiếu nhưng không có trong workspace | Trung bình | Codex | Đã bật R8/shrinkResources và có `app/proguard-rules.pro` |
 | F-013 | Không phát hiện WebView hoặc deep link trong mã nguồn đã quét | Thông tin | Codex | Đã ghi nhận; không phải lỗ hổng |
-| F-014 | Cơ sở dữ liệu `speakers.db` không cấu hình SQLCipher | Trung bình | Codex | Cần đánh giá metadata/embedding lưu trữ |
+| F-014 | Cơ sở dữ liệu `speakers.db` không cấu hình SQLCipher | Trung bình | Codex | Đã mã hóa toàn DB bằng SQLCipher (`SupportFactory`) và bật `exportSchema = true` |
 
 ## Chi tiết từng vấn đề
 

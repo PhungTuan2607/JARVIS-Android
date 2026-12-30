@@ -2,6 +2,12 @@
 
 Cập nhật sau đợt audit ngày 2026-12-31.
 
+## Đã hoàn thành trong đợt nâng cấp 2026-12-31 (v2)
+- Bật `exportSchema = true` cho `SpeakersDatabase` và đồng bộ trạng thái `F-010`, `F-012`, `F-014` trong `AUDIT_REPORT.md`.
+- Tách nhóm module đầu tiên từ `ToolExecutor.kt` sang `app/src/main/java/com/jarvis/mobile/tools/handlers/` (`WeatherToolHandler`, `DurationToolUtils`, `ToolArgsSupport`), giảm ~187 dòng trong `ToolExecutor.kt`.
+- Thêm nút nhanh **NÓI NGAY / DỪNG NÓI** ở vùng ngón cái (đáy màn hình) trên `JarvisHomeScreen.kt`.
+- Bổ sung 3 bộ unit test cho `tools/handlers/` và thêm workflow GitHub Actions `.github/workflows/ci.yml` chạy `testDebugUnitTest`.
+
 ## Đã hoàn thành trong đợt audit 2026-12-31
 - Hỗ trợ 2 Face ID độc lập (`ownerId = 1` và `2`) với model chính hãng **Qualcomm AI Hub MobileFaceNet** đóng gói sẵn tại `app/src/main/assets/models/face_embedding.onnx` (`4.12 MB`, `ir_version: 10`, `opset: 21`).
 - Vá lỗi bypass số thẻ tín dụng trong `SensitiveDataFilter.kt` + thêm `SensitiveDataFilterTest.kt`.
