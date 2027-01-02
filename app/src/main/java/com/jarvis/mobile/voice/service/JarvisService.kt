@@ -76,6 +76,7 @@ import com.jarvis.mobile.domain.repository.ChatRepository
 import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.policy.PolicyEngine
 import com.jarvis.mobile.tools.ToolExecutor
+import com.jarvis.mobile.core.telemetry.LatencyTracer
 import com.jarvis.mobile.voice.audio.AudioFocusManager
 import com.jarvis.mobile.voice.audio.AudioPipeline
 import com.jarvis.mobile.voice.audio.AudioRouteManager
@@ -535,6 +536,21 @@ class JarvisService : Service() {
             cancelOwnerNotificationRefresh()
             Log.i(TAG, "Owner session granted in headset-persistent mode (60m limit bypassed)")
         }
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val repo = settingsRepository ?: SettingsRepositoryImpl(applicationContext)
+                val appContainer = com.jarvis.mobile.core.di.AppContainer(applicationContext)
+                val engine = com.jarvis.mobile.domain.proactive.BriefingEngine(
+                    contextSnapshotProvider = appContainer.contextSnapshotProvider,
+                    settingsRepository = repo,
+                    brain = appContainer.brain,
+                    speakCallback = { msg -> speakProactiveMessage(msg) }
+                )
+                engine.onOwnerAuthenticated(isOwner = true)
+            }.onFailure { e ->
+                Log.w(TAG, "BriefingEngine trigger failed: ${e.message}")
+            }
+        }
     }
 
     private fun touchOwnerSession(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
@@ -928,7 +944,7 @@ class JarvisService : Service() {
     private val powerConnectionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action
-            Log.e("PROACTIVE_DEBUG", "PowerReceiver: Nhận sự kiện $action")
+            Log.d(TAG, "PowerReceiver received event: $action")
             if (action == Intent.ACTION_POWER_CONNECTED) {
                 ProactiveEventEngine.getInstance(this@JarvisService).onEventOccurred("POWER_CONNECTED", "Thiết bị đã cắm sạc")
             } else if (action == Intent.ACTION_POWER_DISCONNECTED) {
@@ -1067,8 +1083,7 @@ class JarvisService : Service() {
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onLost(network: Network) {
                     super.onLost(network)
-                    Log.d("ProactiveDebug", "Network lost detected via NetworkCallback")
-                    Log.e("PROACTIVE_DEBUG", "1. NetworkCallback: Mất mạng rồi! Đang gọi ProactiveEventEngine")
+                    Log.d(TAG, "Network lost detected via NetworkCallback; notifying ProactiveEventEngine")
                     ProactiveEventEngine.getInstance(this@JarvisService).onEventOccurred("NETWORK_LOST", "Mất kết nối mạng")
                 }
             }
@@ -1441,12 +1456,12 @@ class JarvisService : Service() {
         if (text.isBlank()) return
         mainHandler.post {
             val currentState = _state.value
-            Log.e("PROACTIVE_DEBUG", "4. Chuẩn bị phát âm. Trạng thái Service hiện tại: $currentState")
+            Log.d(TAG, "Preparing proactive speech. Service state: $currentState")
             if (currentState is JarvisState.Speaking ||
                 currentState is JarvisState.Listening ||
                 currentState is JarvisState.Thinking
             ) {
-                Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Service đang bận (Listening/Speaking/Thinking)")
+                Log.d(TAG, "Proactive speech blocked: service busy ($currentState)")
                 Log.i(TAG, "Proactive message skipped: JARVIS is currently busy in state $currentState")
                 return@post
             }
@@ -2303,6 +2318,7 @@ class JarvisService : Service() {
 
                     override fun onEndOfSpeech() {
                         if (activeSessionId != listeningSessionId || finalizedListeningSessionId == activeSessionId) return
+                        LatencyTracer.startTurn()
                         Log.i(TAG, "STT endOfSpeech triggerTimestamp=$startTimestampMs timerActive=${listeningTimeoutRunnable != null}")
                         _audioLevel.value = 0f
                         armListeningTimeout("awaiting_final_after_eos", 5000L, startTimestampMs) {
@@ -2501,6 +2517,7 @@ class JarvisService : Service() {
             Log.w(TAG, "Failed to pause AudioPipeline before Thinking: ${e.message}")
         }
         val initialThinkingStatus = if (ResearchOrchestrator.isResearchIntent(prompt)) "Đang nghiên cứu sâu..." else prompt
+        LatencyTracer.mark(LatencyTracer.Milestone.STT_TEXT_READY)
         updateState(JarvisState.Thinking(prompt = initialThinkingStatus))
         playThinkingCue()
         val isOwner = isOwnerSessionAuthenticated()
@@ -2920,6 +2937,7 @@ class JarvisService : Service() {
         audioRouteManager?.applyForState(AudioRouteState.SPEAKING)
 
         val firstSentence = sentencesToSpeak.firstOrNull().orEmpty()
+        LatencyTracer.mark(LatencyTracer.Milestone.TTS_START)
         updateState(JarvisState.Speaking(text = firstSentence))
 
         tts?.speakStreaming(sentencesToSpeak, flush = true)
@@ -2954,6 +2972,7 @@ class JarvisService : Service() {
         Log.i(TAG, "TTS start: scoActive=${audioRouteManager?.isScoActive()}, route=${audioRouteManager?.currentState()}")
 
         val cleanText = AndroidTextToSpeech.stripMarkdown(text)
+        LatencyTracer.mark(LatencyTracer.Milestone.TTS_START)
         updateState(JarvisState.Speaking(text = cleanText))
         Log.i(TAG, "TTS started (chars=${cleanText.length}, isProactive=$isProactive)")
 

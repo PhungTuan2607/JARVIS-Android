@@ -95,7 +95,7 @@ import android.util.Log
         OwnerMemoryEntity::class,
         OwnerConversationEntity::class
     ],
-    version = 27,
+    version = 28,
     exportSchema = true
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -395,6 +395,12 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_27_28 = object : Migration(27, 28) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `todos` ADD COLUMN `dueAt` INTEGER DEFAULT NULL")
+            }
+        }
+
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
                 try {
@@ -434,7 +440,8 @@ abstract class JarvisDatabase : RoomDatabase() {
                             MIGRATION_23_24,
                             MIGRATION_24_25,
                             MIGRATION_25_26,
-                            MIGRATION_26_27
+                            MIGRATION_26_27,
+                            MIGRATION_27_28
                         )
                         .build()
                     runCatching {

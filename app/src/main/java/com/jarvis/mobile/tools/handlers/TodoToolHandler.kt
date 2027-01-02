@@ -43,22 +43,48 @@ class TodoToolHandler(
             )
         }
 
+        val dueAt = parseDueAt(args)
         val id = withContext(ioDispatcher) {
-            db?.todoDao()?.insert(TodoEntity(title = title))
+            db?.todoDao()?.insert(TodoEntity(title = title, dueAt = dueAt))
                 ?: nextTodoId.getAndIncrement().also {
                     inMemoryTodos.add(it to title)
                 }
         }
 
+        val response = JSONObject()
+            .put("success", true)
+            .put("id", id)
+            .put("title", title)
+            .put("message", "Đã thêm việc '$title' vào danh sách cần làm.")
+        if (dueAt != null) {
+            response.put("dueAt", dueAt)
+        }
         return TodoActionResult(
-            data = JSONObject()
-                .put("success", true)
-                .put("id", id)
-                .put("title", title)
-                .put("message", "Đã thêm việc '$title' vào danh sách cần làm."),
+            data = response,
             auditInput = title,
             auditDecision = "ALLOWED"
         )
+    }
+
+    private fun parseDueAt(args: JSONObject): Long? {
+        val raw = args.opt("dueAt") ?: args.opt("due_at") ?: args.opt("deadline") ?: return null
+        return when (raw) {
+            is Number -> raw.toLong().takeIf { it > 0L }
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isBlank()) return null
+                trimmed.toLongOrNull()?.takeIf { it > 0L }
+                    ?: runCatching { java.time.Instant.parse(trimmed).toEpochMilli() }.getOrNull()
+                    ?: runCatching { java.time.OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()
+                    ?: runCatching {
+                        java.time.LocalDateTime.parse(trimmed)
+                            .atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
+                            .toInstant()
+                            .toEpochMilli()
+                    }.getOrNull()
+            }
+            else -> null
+        }
     }
 
     suspend fun listTodos(): TodoActionResult {

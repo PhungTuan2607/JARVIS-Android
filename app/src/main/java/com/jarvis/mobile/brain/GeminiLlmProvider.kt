@@ -2,6 +2,7 @@ package com.jarvis.mobile.brain
 
 import android.content.Context
 import android.util.Log
+import com.jarvis.mobile.core.telemetry.LatencyTracer
 import com.jarvis.mobile.domain.brain.LlmProvider
 import com.jarvis.mobile.domain.brain.LlmRequest
 import com.jarvis.mobile.domain.brain.LlmResult
@@ -345,11 +346,13 @@ class GeminiLlmProvider(
 
         Log.i("JARVIS_HTTP", "Requesting model='$targetModel' (API credential redacted)")
 
+        LatencyTracer.mark(LatencyTracer.Milestone.LLM_REQUEST_SENT)
         val httpResponse = httpClient.post(
             urlStr = urlStr,
             apiKey = apiKey,
             bodyJson = requestBody.toString()
         )
+        LatencyTracer.mark(LatencyTracer.Milestone.LLM_FIRST_TOKEN)
 
         val status = httpResponse.statusCode
         val responseBody = httpResponse.body

@@ -1,5 +1,8 @@
 package com.jarvis.mobile.tools
 
+import com.jarvis.mobile.data.context.AndroidContextSnapshotProvider
+import com.jarvis.mobile.domain.proactive.BriefingEngine
+import com.jarvis.mobile.domain.proactive.BriefingType
 import com.jarvis.mobile.tools.handlers.DurationToolUtils
 import com.jarvis.mobile.tools.handlers.TodoToolHandler
 import com.jarvis.mobile.tools.handlers.ToolArgsSupport
@@ -1335,6 +1338,29 @@ class ToolExecutor(
                 res
             }
 
+            "get_briefing" -> {
+                val typeRaw = args.optString("type", "MORNING").uppercase()
+                val briefingType = if (typeRaw == "EVENING") BriefingType.EVENING else BriefingType.MORNING
+                val repo = settingsRepository ?: context?.let { SettingsRepositoryImpl(it.applicationContext) }
+                val res = if (repo == null || context == null) {
+                    errorResult("Chưa sẵn sàng dữ liệu bản tin.")
+                } else {
+                    val engine = BriefingEngine(
+                        contextSnapshotProvider = AndroidContextSnapshotProvider(context, db, repo, clock = clock),
+                        settingsRepository = repo,
+                        clock = clock
+                    )
+                    val briefing = engine.trigger(type = briefingType, isOwner = isOwner, manual = true)
+                    ToolResult(
+                        JSONObject()
+                            .put("success", briefing.spoken)
+                            .put("message", briefing.text ?: "Không thể đọc bản tin lúc này.")
+                    )
+                }
+                logAction("get_briefing", typeRaw, riskCode, if (res.data.optBoolean("success")) "ALLOWED" else "SKIPPED", res.data.toString())
+                res
+            }
+
             "get_weather" -> {
                 val location = args.optString("location").trim()
 
@@ -1346,7 +1372,18 @@ class ToolExecutor(
 
                 val res = try {
                     withContext(ioDispatcher) {
-                        ToolResult(getWeather(location))
+                        val weatherJson = getWeather(location)
+                        if (weatherJson.optBoolean("success", false)) {
+                            val temp = weatherJson.optDouble("temperature_c", Double.NaN)
+                            val desc = weatherJson.optString("weather_description", "")
+                            if (!temp.isNaN()) {
+                                val repo = settingsRepository ?: context?.let { SettingsRepositoryImpl(it.applicationContext) }
+                                runCatching {
+                                    repo?.saveWeatherCache(temp, desc, clock.millis())
+                                }
+                            }
+                        }
+                        ToolResult(weatherJson)
                     }
                 } catch (e: Exception) {
                     errorResult("Không thể lấy dữ liệu thời tiết: ${e.message ?: "Lỗi mạng"}")

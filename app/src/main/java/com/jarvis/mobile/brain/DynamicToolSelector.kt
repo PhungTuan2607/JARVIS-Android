@@ -101,6 +101,10 @@ object DynamicToolSelector {
         ToolDomain(
             keywords = setOf("thời tiết", "thoi tiet", "mưa", "nắng", "nhiệt độ", "weather"),
             tools = setOf("get_weather")
+        ),
+        ToolDomain(
+            keywords = setOf("bản tin", "ban tin", "tóm tắt hôm nay", "hôm nay có gì", "briefing"),
+            tools = setOf("get_briefing")
         )
     )
 

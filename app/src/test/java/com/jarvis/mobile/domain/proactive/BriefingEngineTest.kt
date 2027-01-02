@@ -149,4 +149,27 @@ class BriefingEngineTest {
         engine.suppressToday()
         verify(settings).saveBriefingSuppressedDate("2027-01-02")
     }
+
+    @Test
+    fun `policy engine registers get_briefing as LEVEL_0_VIEW`() {
+        val policy = com.jarvis.mobile.policy.PolicyEngine()
+        assertEquals(com.jarvis.mobile.policy.RiskLevel.LEVEL_0_VIEW, policy.getRiskLevel("get_briefing"))
+    }
+
+    @Test
+    fun `manual briefing works outside morning window`() = runTest {
+        val eveningClock = Clock.fixed(Instant.parse("2027-01-02T14:00:00Z"), zone) // 21:00 +07:00
+        val settings: SettingsRepository = mock()
+        val engine = BriefingEngine(
+            contextSnapshotProvider = fakeSnapshotProvider(),
+            settingsRepository = settings,
+            clock = eveningClock
+        )
+        val autoRes = engine.onOwnerAuthenticated(isOwner = true)
+        assertFalse(autoRes.spoken)
+        assertEquals("outside_morning_window", autoRes.skipReason)
+
+        val manualRes = engine.trigger(BriefingType.MORNING, isOwner = true, manual = true)
+        assertTrue(manualRes.spoken)
+    }
 }

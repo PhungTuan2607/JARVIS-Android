@@ -25,6 +25,9 @@ interface TodoDao {
     @Query("SELECT * FROM todos WHERE isCompleted = 0 ORDER BY createdAt DESC")
     suspend fun getPending(): List<TodoEntity>
 
+    @Query("SELECT COUNT(*) FROM todos WHERE isCompleted = 0 AND dueAt IS NOT NULL AND dueAt < :nowMillis")
+    suspend fun countOverdue(nowMillis: Long): Int
+
     @Query("SELECT * FROM todos ORDER BY createdAt DESC")
     fun getAll(): Flow<List<TodoEntity>>
 

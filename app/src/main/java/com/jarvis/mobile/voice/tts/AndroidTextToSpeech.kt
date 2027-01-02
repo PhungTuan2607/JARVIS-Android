@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.jarvis.mobile.core.telemetry.LatencyTracer
 import com.jarvis.mobile.voice.persona.PersonaPrompts
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -95,6 +96,7 @@ class AndroidTextToSpeech(
                                 utteranceMap.remove(utteranceId)
                             }
                             if (utteranceId == lastQueuedUtteranceId && utteranceMap.isEmpty()) {
+                                LatencyTracer.mark(LatencyTracer.Milestone.TTS_END)
                                 this@AndroidTextToSpeech.listener?.onSpeechCompleted()
                             }
                         }

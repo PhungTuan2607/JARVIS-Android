@@ -2048,6 +2048,30 @@ class LocalBrain(
 
         declarations.put(
             JSONObject()
+                .put("name", "get_briefing")
+                .put(
+                    "description",
+                    "Đọc bản tin sáng hoặc tóm tắt cuối ngày (việc quá hạn, lịch, nhắc nhở, thời tiết cache)."
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put(
+                                    "type",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "MORNING hoặc EVENING (mặc định MORNING).")
+                                )
+                        )
+                )
+        )
+
+        declarations.put(
+            JSONObject()
                 .put("name", "end_conversation")
                 .put(
                     "description",

@@ -54,6 +54,21 @@ class EventImportanceScorerTest {
     }
 
     @Test
+    fun `banking and important message notifications are never dropped or grouped`() {
+        val bankIn = EventImportanceScorer.score("NOTIFICATION_TRANSACTION_IN", millisSinceLastSameType = 5_000L)
+        val bankOut = EventImportanceScorer.score("NOTIFICATION_TRANSACTION_OUT", millisSinceLastSameType = 5_000L)
+        val missedCall = EventImportanceScorer.score("NOTIFICATION_MISSED_CALL", millisSinceLastSameType = 5_000L)
+        val realMsg = EventImportanceScorer.score("NOTIFICATION_REAL_MESSAGE")
+        val ad = EventImportanceScorer.score("NOTIFICATION_ADVERTISEMENT")
+
+        assertEquals(ProactiveDecision.SPEAK_NOW, bankIn.decision)
+        assertEquals(ProactiveDecision.SPEAK_NOW, bankOut.decision)
+        assertEquals(ProactiveDecision.SPEAK_NOW, missedCall.decision)
+        assertEquals(ProactiveDecision.SPEAK_NOW, realMsg.decision)
+        assertEquals(ProactiveDecision.SKIP, ad.decision)
+    }
+
+    @Test
     fun `summarizeGroupedEvents combines events into single Vietnamese sentence`() {
         val summary = EventImportanceScorer.summarizeGroupedEvents(
             listOf("NOTIFICATION:zalo", "NOTIFICATION:mail", "NETWORK_LOST"),

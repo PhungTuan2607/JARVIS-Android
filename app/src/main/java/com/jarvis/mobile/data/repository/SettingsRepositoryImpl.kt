@@ -9,9 +9,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.jarvis.mobile.domain.model.SttEngineType
@@ -71,6 +73,9 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val BRIEFING_LAST_MORNING_DATE = stringPreferencesKey("briefing_last_morning_date")
         private val BRIEFING_LAST_EVENING_DATE = stringPreferencesKey("briefing_last_evening_date")
         private val BRIEFING_SUPPRESSED_DATE = stringPreferencesKey("briefing_suppressed_date")
+        private val WEATHER_CACHE_TEMP_C = doublePreferencesKey("weather_cache_temp_c")
+        private val WEATHER_CACHE_SUMMARY = stringPreferencesKey("weather_cache_summary")
+        private val WEATHER_CACHE_UPDATED_AT = longPreferencesKey("weather_cache_updated_at")
 
         private val DEFAULT_ALLOWED_APPS = setOf(
             "com.zing.zalo",
@@ -358,6 +363,22 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
     override suspend fun saveBriefingSuppressedDate(dateIso: String) {
         context.dataStore.edit { prefs ->
             prefs[BRIEFING_SUPPRESSED_DATE] = dateIso
+        }
+    }
+
+    override suspend fun getWeatherCache(): Triple<Double, String, Long>? {
+        val prefs = context.dataStore.data.first()
+        val temp = prefs[WEATHER_CACHE_TEMP_C] ?: return null
+        val summary = prefs[WEATHER_CACHE_SUMMARY].orEmpty()
+        val updatedAt = prefs[WEATHER_CACHE_UPDATED_AT] ?: return null
+        return Triple(temp, summary, updatedAt)
+    }
+
+    override suspend fun saveWeatherCache(tempC: Double, summary: String, updatedAtMillis: Long) {
+        context.dataStore.edit { prefs ->
+            prefs[WEATHER_CACHE_TEMP_C] = tempC
+            prefs[WEATHER_CACHE_SUMMARY] = summary
+            prefs[WEATHER_CACHE_UPDATED_AT] = updatedAtMillis
         }
     }
 

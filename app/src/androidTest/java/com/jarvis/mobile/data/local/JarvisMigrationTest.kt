@@ -147,4 +147,28 @@ class JarvisMigrationTest {
             assertTrue(found)
         }
     }
+
+    @Test
+    fun migrate27To28PreservesLegacyTodosWithNullDueAt() {
+        val dbName = "migration-27-28"
+        helper.createDatabase(dbName, 27).apply {
+            execSQL(
+                "INSERT INTO todos (title, isCompleted, createdAt) VALUES ('Old todo', 0, 1000)"
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(
+            dbName,
+            28,
+            true,
+            JarvisDatabase.MIGRATION_27_28
+        )
+        db.query("SELECT title, isCompleted, dueAt FROM todos WHERE title = 'Old todo'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("Old todo", cursor.getString(0))
+            assertEquals(0, cursor.getInt(1))
+            assertTrue(cursor.isNull(2))
+        }
+    }
 }

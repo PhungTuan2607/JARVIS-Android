@@ -34,6 +34,7 @@ class AndroidContextSnapshotProvider(
 
     companion object {
         private const val TWO_HOURS_MS = 2 * 60 * 60 * 1000L
+        private const val THREE_HOURS_MS = 3 * 60 * 60 * 1000L
         private const val NEXT_EVENT_WINDOW_MS = 24 * 60 * 60 * 1000L
         private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     }
@@ -55,7 +56,22 @@ class AndroidContextSnapshotProvider(
         } else {
             null
         }
+        val database = db
+        val overdueTodoCount = if (nowMillis != null && database != null) {
+            runCatching { database.todoDao().countOverdue(nowMillis) }.getOrNull()
+        } else {
+            null
+        }
         val repo = settingsRepository
+        val cachedWeather = if (nowMillis != null && repo != null) {
+            runCatching {
+                repo.getWeatherCache()?.takeIf { (_, _, updatedAt) ->
+                    updatedAt <= nowMillis && (nowMillis - updatedAt) <= THREE_HOURS_MS
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
         val isQuietHours = if (nowZdt != null && repo != null) {
             runCatching {
                 val (start, end) = repo.getQuietHours()
@@ -74,13 +90,11 @@ class AndroidContextSnapshotProvider(
             isCharging = batteryInfo?.second,
             audioRoute = audioRoute,
             nextEvent = nextEvent,
-            // TodoEntity currently has no due-date column.
-            overdueTodoCount = null,
+            overdueTodoCount = overdueTodoCount,
             upcomingRemindersCount2h = upcomingReminders2h,
             isQuietHours = isQuietHours,
-            // WeatherToolHandler currently has no local cache; provider must not call network.
-            weatherTempC = null,
-            weatherSummary = null
+            weatherTempC = cachedWeather?.first,
+            weatherSummary = cachedWeather?.second?.takeIf { it.isNotBlank() }
         )
     }
 

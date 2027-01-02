@@ -59,5 +59,7 @@ interface SettingsRepository {
     suspend fun saveLastBriefingDate(type: String, dateIso: String) {}
     suspend fun getBriefingSuppressedDate(): String? = null
     suspend fun saveBriefingSuppressedDate(dateIso: String) {}
+    suspend fun getWeatherCache(): Triple<Double, String, Long>? = null
+    suspend fun saveWeatherCache(tempC: Double, summary: String, updatedAtMillis: Long) {}
     suspend fun runCleanupNow(context: Context)
 }
