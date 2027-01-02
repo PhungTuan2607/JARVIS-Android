@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="owner_session_active">Phiên chủ nhân còn hạn</string>
-    <string name="owner_session_expired">Phiên chủ nhân hết hạn</string>
-    <string name="owner_voice_enrolled">Đã có mẫu owner</string>
-    <string name="owner_voice_not_enrolled">Chưa có mẫu owner</string>
-    <string name="owner_enrollment_title">Đăng ký mẫu giọng chủ nhân (Hỏi &amp; Đáp)</string>
+    <string name="owner_session_active">Phiên đã mở khóa</string>
+    <string name="owner_session_expired">Chưa xác minh</string>
+    <string name="owner_voice_enrolled">Đã có mẫu giọng</string>
+    <string name="owner_voice_not_enrolled">Chưa có mẫu giọng</string>
+    <string name="owner_enrollment_title">Đăng ký mẫu giọng (Hỏi &amp; Đáp)</string>
     <string name="owner_enrollment_progress">Câu hỏi %1$d/%2$d</string>
     <string name="owner_enrollment_phrase_1">Hôm nay bạn ăn gì?</string>
     <string name="owner_enrollment_phrase_2">Bạn thích màu gì?</string>
@@ -15,6 +15,6 @@
     <string name="owner_enrollment_start">Bắt đầu</string>
     <string name="owner_enrollment_cancel">Hủy</string>
     <string name="owner_enrollment_close">Đóng</string>
-    <string name="jarvis_accessibility_description">Cho phép J.A.R.V.I.S đọc màn hình và tự động thực hiện các thao tác cảm ứng theo lệnh giọng nói của ngài.</string>
+    <string name="jarvis_accessibility_description">Cho phép J.A.R.V.I.S đọc màn hình và tự động thực hiện các thao tác cảm ứng theo lệnh giọng nói của bạn.</string>
     <string name="jarvis_accessibility_service_label">J.A.R.V.I.S Automation Control</string>
 </resources>

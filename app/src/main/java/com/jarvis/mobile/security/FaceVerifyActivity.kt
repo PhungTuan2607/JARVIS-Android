@@ -23,7 +23,18 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,8 +46,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -101,7 +118,8 @@ class FaceVerifyActivity : AppCompatActivity() {
     private lateinit var cameraExecutor: ExecutorService
     private var previewView: PreviewView? = null
     private var hasReportedResult = false
-    private var isFinishingSuccess = false
+    private var isFinishingSuccess by mutableStateOf(false)
+    private var remainingSeconds by mutableStateOf(15)
 
     private var mode by mutableStateOf(MODE_VERIFY)
     private var targetOwnerId by mutableStateOf(1)
@@ -139,7 +157,7 @@ class FaceVerifyActivity : AppCompatActivity() {
             startCameraIfReady()
         } else {
             accentColor = COLOR_ORANGE
-            statusText = "Chưa có quyền Camera. Bạn có thể dùng Vân tay hoặc Public."
+            statusText = "Chưa có quyền Camera. Bạn có thể dùng Vân tay hoặc Khách."
         }
     }
 
@@ -171,7 +189,7 @@ class FaceVerifyActivity : AppCompatActivity() {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (mode == MODE_VERIFY && !isFaceEnrolled) {
-            statusText = "Chưa đăng ký khuôn mặt. Bấm Đăng ký, Vân tay hoặc Public."
+            statusText = "Chưa đăng ký khuôn mặt. Bấm Đăng ký, Vân tay hoặc Khách."
             accentColor = COLOR_ORANGE
         } else if (mode == MODE_ENROLL) {
             statusText = "Giữ mặt trong khung để đăng ký $targetOwnerLabel..."
@@ -194,6 +212,53 @@ class FaceVerifyActivity : AppCompatActivity() {
     @Composable
     private fun FaceVerifyPopupUi() {
         val animatedAccent by animateColorAsState(accentColor, label = "face_accent")
+        val infiniteTransition = rememberInfiniteTransition(label = "face_verify_anim")
+        val dotAlpha by infiniteTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "dot_alpha"
+        )
+        val rotationDuration = if (accentColor == COLOR_PURPLE) 750 else 1600
+        val sweepAngle by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = rotationDuration, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "arc_rotation"
+        )
+        val scanProgress by infiniteTransition.animateFloat(
+            initialValue = 0.14f,
+            targetValue = 0.84f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "scan_line"
+        )
+
+        LaunchedEffect(mode) {
+            if (mode == MODE_VERIFY) {
+                remainingSeconds = 15
+                while (remainingSeconds > 0 && !isFinishingSuccess && !hasReportedResult) {
+                    kotlinx.coroutines.delay(1000L)
+                    remainingSeconds = (remainingSeconds - 1).coerceAtLeast(0)
+                }
+            }
+        }
+
+        val arcSweepDegrees = when {
+            isFinishingSuccess -> 360f
+            accentColor == COLOR_ORANGE -> 170f
+            accentColor == COLOR_PURPLE -> 140f
+            else -> 110f
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -232,11 +297,16 @@ class FaceVerifyActivity : AppCompatActivity() {
                         Box(
                             modifier = Modifier
                                 .size(9.dp)
+                                .alpha(if (isFinishingSuccess) 1f else dotAlpha)
                                 .clip(CircleShape)
                                 .background(animatedAccent)
                         )
                         Text(
-                            text = if (mode == MODE_ENROLL) "ĐĂNG KÝ ${targetOwnerLabel.uppercase()}" else "XÁC THỰC CHỦ NHÂN",
+                            text = when {
+                                isFinishingSuccess -> "ĐÃ XÁC MINH"
+                                mode == MODE_ENROLL -> "ĐĂNG KÝ ${targetOwnerLabel.uppercase()}"
+                                else -> "XÁC MINH DANH TÍNH"
+                            },
                             color = animatedAccent,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
@@ -244,41 +314,120 @@ class FaceVerifyActivity : AppCompatActivity() {
                             letterSpacing = 1.sp
                         )
                     }
-                    Text(
-                        text = if (activeBackend == FaceEmbeddingStore.BACKEND_ONNX) "ONNX" else "FALLBACK",
-                        color = Color(0xFF94A3B8),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (mode == MODE_VERIFY && !isFinishingSuccess) {
+                            Text(
+                                text = "${remainingSeconds}s",
+                                color = Color(0xFF6F93B8),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Text(
+                            text = if (activeBackend == FaceEmbeddingStore.BACKEND_ONNX) "CAO" else "CƠ BẢN",
+                            color = Color(0xFF94A3B8),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                    }
                 }
 
-                // Circular/Oval Camera Preview
+                // Circular/Oval Camera Preview with Animated Liveness Ring
                 Box(
-                    modifier = Modifier
-                        .size(210.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF0B192C))
-                        .border(3.dp, animatedAccent, CircleShape),
+                    modifier = Modifier.size(226.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (hasCameraPermission && (mode == MODE_ENROLL || isFaceEnrolled)) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PreviewView(ctx).apply {
-                                    scaleType = PreviewView.ScaleType.FILL_CENTER
-                                    previewView = this
-                                    post { startCameraIfReady() }
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokePx = 3.5.dp.toPx()
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.08f),
+                            style = Stroke(width = strokePx)
+                        )
+                        drawArc(
+                            color = animatedAccent,
+                            startAngle = if (isFinishingSuccess) -90f else sweepAngle - 90f,
+                            sweepAngle = arcSweepDegrees,
+                            useCenter = false,
+                            style = Stroke(width = strokePx + 0.5.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(204.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0B192C)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (hasCameraPermission && (mode == MODE_ENROLL || isFaceEnrolled)) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PreviewView(ctx).apply {
+                                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                                        previewView = this
+                                        post { startCameraIfReady() }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = if (!hasCameraPermission) "Cần quyền\nCamera" else "Chưa có\nmẫu mặt",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+
+                        // Vertical scan line while actively scanning
+                        if (hasCameraPermission && (mode == MODE_ENROLL || isFaceEnrolled) && !isFinishingSuccess) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val yPos = size.height * scanProgress
+                                drawLine(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            animatedAccent.copy(alpha = 0.85f),
+                                            Color.Transparent
+                                        )
+                                    ),
+                                    start = Offset(size.width * 0.12f, yPos),
+                                    end = Offset(size.width * 0.88f, yPos),
+                                    strokeWidth = 2.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                        }
+
+                        // Animated checkmark overlay on success
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isFinishingSuccess,
+                            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.5f, animationSpec = tween(320)),
+                            exit = fadeOut()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(COLOR_TEAL.copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.size(64.dp)) {
+                                    val path = Path().apply {
+                                        moveTo(size.width * 0.22f, size.height * 0.52f)
+                                        lineTo(size.width * 0.42f, size.height * 0.72f)
+                                        lineTo(size.width * 0.78f, size.height * 0.30f)
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = COLOR_TEAL,
+                                        style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+                                    )
                                 }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Text(
-                            text = if (!hasCameraPermission) "Cần quyền\nCamera" else "Chưa có\nmẫu mặt",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center
-                        )
+                            }
+                        }
                     }
                 }
 
@@ -328,7 +477,7 @@ class FaceVerifyActivity : AppCompatActivity() {
                             colors = ButtonDefaults.buttonColors(containerColor = COLOR_BLUE.copy(alpha = 0.22f)),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Public", color = COLOR_BLUE, fontSize = 12.sp)
+                            Text("Khách", color = COLOR_BLUE, fontSize = 12.sp)
                         }
                     }
                     if (!isFaceEnrolled) {
@@ -425,10 +574,11 @@ class FaceVerifyActivity : AppCompatActivity() {
                     return@addOnSuccessListener
                 }
 
-                val leftOpen = face.leftEyeOpenProbability ?: 1f
-                val rightOpen = face.rightEyeOpenProbability ?: 1f
-                val eyesOpen = leftOpen > 0.65f && rightOpen > 0.65f
-                val eyesClosed = leftOpen < 0.30f && rightOpen < 0.30f
+                val leftOpen = face.leftEyeOpenProbability ?: -1f
+                val rightOpen = face.rightEyeOpenProbability ?: -1f
+                val validEyeState = leftOpen >= 0f && rightOpen >= 0f
+                val eyesOpen = validEyeState && leftOpen > 0.65f && rightOpen > 0.65f
+                val eyesClosed = validEyeState && leftOpen < 0.30f && rightOpen < 0.30f
 
                 if (eyesOpen && !sawBlink) sawEyesOpen = true
                 if (sawEyesOpen && eyesClosed) {
@@ -568,8 +718,8 @@ class FaceVerifyActivity : AppCompatActivity() {
             }
         )
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Xác thực chủ nhân J.A.R.V.I.S")
-            .setSubtitle("Mở quyền Owner Session")
+            .setTitle("Xác minh danh tính J.A.R.V.I.S")
+            .setSubtitle("Mở quyền truy cập hồ sơ cá nhân")
             .setAllowedAuthenticators(
                 BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
             )

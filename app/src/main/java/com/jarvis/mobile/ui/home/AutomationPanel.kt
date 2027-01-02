@@ -166,7 +166,7 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                     ShizukuStatus.CONNECTED -> Triple(
                         "Shizuku: Sẵn sàng",
                         JC.Green,
-                        "Shizuku đang hoạt động ổn định. JARVIS có thể tự động thao tác trên màn hình khi ngài yêu cầu."
+                        "Shizuku đang hoạt động ổn định. JARVIS có thể tự động thao tác trên màn hình khi bạn yêu cầu."
                     )
                     ShizukuStatus.NEED_SYNC -> Triple(
                         "Shizuku: Chưa ủy quyền",
@@ -284,7 +284,7 @@ internal fun AutomationPanel(ui: HomeUiState, actions: HomeActions) {
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Hỏi ý kiến ngài trước khi thực hiện các hành động nhạy cảm",
+                            text = "Hỏi ý kiến bạn trước khi thực hiện các hành động nhạy cảm",
                             color = JC.TextBody,
                             fontSize = 12.sp
                         )

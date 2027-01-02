@@ -2,6 +2,7 @@ package com.jarvis.mobile.security
 
 import android.content.Context
 import android.util.Base64
+import android.util.Log
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceLandmark
 import com.jarvis.mobile.data.security.SpeakerCipher
@@ -54,8 +55,11 @@ data class FaceMatchResult(
  * landmark fallback ([BACKEND_LANDMARK_12]), preventing cross-backend vector comparisons.
  */
 object FaceEmbeddingStore {
+    private const val TAG = "FaceEmbeddingStore"
     private const val PREFS_NAME = "jarvis_face_auth"
     private const val LEGACY_KEY_EMBEDDING = "owner_face_template_v1"
+    const val FACE_KEY_ALIAS = "jarvis_face_key"
+    private const val LEGACY_SPEAKER_KEY_ALIAS = "jarvis_speaker_key"
 
     const val BACKEND_ONNX = OnnxFaceEmbedder.BACKEND_NAME
     const val BACKEND_LANDMARK_12 = "LANDMARK_12"
@@ -78,7 +82,7 @@ object FaceEmbeddingStore {
         return ownerId
     }
 
-    fun defaultLabel(ownerId: Int): String = "Chủ nhân $ownerId"
+    fun defaultLabel(ownerId: Int): String = "Hồ sơ $ownerId"
 
     fun getThresholdForBackend(backend: String): Float {
         return when (backend) {
@@ -114,7 +118,7 @@ object FaceEmbeddingStore {
                 .remove(keyBackend(id))
                 .remove(keyCreatedAt(id))
         }
-        editor.remove(LEGACY_KEY_EMBEDDING).apply()
+        editor.remove(LEGACY_KEY_EMBEDDING).commit()
     }
 
     fun clear(context: Context, ownerId: Int) {
@@ -127,7 +131,7 @@ object FaceEmbeddingStore {
         if (id == 1) {
             editor.remove(LEGACY_KEY_EMBEDDING)
         }
-        editor.apply()
+        editor.commit()
     }
 
     /**
@@ -136,7 +140,7 @@ object FaceEmbeddingStore {
     fun saveTemplate(
         context: Context,
         embedding: FloatArray,
-        cipher: SpeakerCipher = SpeakerCipher()
+        cipher: SpeakerCipher = SpeakerCipher(FACE_KEY_ALIAS)
     ): Boolean {
         return saveTemplate(
             context = context,
@@ -154,7 +158,7 @@ object FaceEmbeddingStore {
         embedding: FloatArray,
         backend: String,
         label: String = defaultLabel(ownerId),
-        cipher: SpeakerCipher = SpeakerCipher()
+        cipher: SpeakerCipher = SpeakerCipher(FACE_KEY_ALIAS)
     ): Boolean {
         val id = validateOwnerId(ownerId)
         if (embedding.isEmpty()) return false
@@ -172,9 +176,9 @@ object FaceEmbeddingStore {
             if (id == 1) {
                 editor.remove(LEGACY_KEY_EMBEDDING)
             }
-            editor.apply()
-            true
-        } catch (_: Exception) {
+            editor.commit()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save face template for profile $id: ${e.message}", e)
             false
         }
     }
@@ -182,14 +186,14 @@ object FaceEmbeddingStore {
     /**
      * Backward-compatible loader returning ownerId = 1's raw embedding.
      */
-    fun loadTemplate(context: Context, cipher: SpeakerCipher = SpeakerCipher()): FloatArray? {
+    fun loadTemplate(context: Context, cipher: SpeakerCipher = SpeakerCipher(FACE_KEY_ALIAS)): FloatArray? {
         return loadTemplate(context, ownerId = 1, cipher = cipher)?.embedding
     }
 
     fun loadTemplate(
         context: Context,
         ownerId: Int,
-        cipher: SpeakerCipher = SpeakerCipher()
+        cipher: SpeakerCipher = SpeakerCipher(FACE_KEY_ALIAS)
     ): FaceTemplate? {
         val id = validateOwnerId(ownerId)
         return try {
@@ -199,7 +203,16 @@ object FaceEmbeddingStore {
             if (b64.isNullOrBlank()) return null
 
             val encrypted = Base64.decode(b64, Base64.NO_WRAP)
-            val raw = cipher.decrypt(encrypted)
+            val raw = try {
+                cipher.decrypt(encrypted)
+            } catch (primaryErr: Exception) {
+                // Backward-compatibility for templates encrypted with legacy speaker key alias
+                try {
+                    SpeakerCipher(LEGACY_SPEAKER_KEY_ALIAS).decrypt(encrypted)
+                } catch (_: Exception) {
+                    throw primaryErr
+                }
+            }
             val floats = FloatArray(raw.size / 4)
             ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(floats)
             if (floats.isEmpty()) return null
@@ -220,14 +233,15 @@ object FaceEmbeddingStore {
                 dimension = floats.size,
                 createdAt = createdAt
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load face template for profile $id: ${e.message}", e)
             null
         }
     }
 
     fun loadAllTemplates(
         context: Context,
-        cipher: SpeakerCipher = SpeakerCipher()
+        cipher: SpeakerCipher = SpeakerCipher(FACE_KEY_ALIAS)
     ): List<FaceTemplate> {
         return SUPPORTED_OWNER_IDS.mapNotNull { id ->
             loadTemplate(context, ownerId = id, cipher = cipher)

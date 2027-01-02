@@ -90,10 +90,16 @@ class JarvisMigrationTest {
         )
 
         // Verify SQLCipher can open with passphrase
-        net.sqlcipher.database.SQLiteDatabase.loadLibs(context)
+        System.loadLibrary("sqlcipher")
         val passStr = String(passphrase, Charsets.UTF_8)
-        val nullFactory: net.sqlcipher.database.SQLiteDatabase.CursorFactory? = null
-        val encryptedDb = net.sqlcipher.database.SQLiteDatabase.openDatabase(dbFile.absolutePath, passStr, nullFactory, net.sqlcipher.database.SQLiteDatabase.OPEN_READONLY)
+        val nullFactory: net.zetetic.database.sqlcipher.SQLiteDatabase.CursorFactory? = null
+        val encryptedDb = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
+            dbFile.absolutePath,
+            passStr,
+            nullFactory,
+            net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY,
+            null
+        )
         val cursor = encryptedDb.rawQuery("SELECT name FROM sample WHERE id = 1", null)
         assertTrue(cursor.moveToFirst())
         assertEquals("JARVIS", cursor.getString(0))

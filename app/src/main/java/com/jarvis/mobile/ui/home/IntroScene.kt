@@ -28,14 +28,14 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /*
- * Cảnh mở app (thiết kế I1). Thời gian it tính bằng giây:
- *  0.3–1.6  vòng hạt hiện dần (to hơn 28%), 0.9–2.15 gợn mạnh rồi lặng
- *  2.7–3.85 bầy hạt quét trái → phải, chữ J A R V I S lóe lên lần lượt theo bầy hạt
- *  3.85–4.2 bầy hạt về mép trái · 4.2–5.0 viết đủ JARVIS bằng hạt
- *  3.6–6.6  tiêu đề "JARVIS" + "Just A Rather Very Intelligent System" ở trên
- *  5.6–6.6  chữ tan ra, vòng hạt thu về kích thước thường
- *  6.2–9.5  5 nút menu bay ra đúng vị trí rồi mờ đi (vẽ trong JarvisHomeScreen)
- *  9.2–11.2 hạt ký ức, LISTENING, phụ đề hiện dần
+ * Cảnh mở app (thiết kế I1 — nhịp gốc 11.2s, khóa kích thước Orb 100%). Thời gian it tính bằng giây:
+ *  0.3–1.6   vòng hạt hiện dần (giữ nguyên 100%), 0.9–2.15 gợn mạnh rồi lặng
+ *  2.7–3.85  bầy hạt quét trái → phải, chữ J A R V I S lóe lên lần lượt theo bầy hạt
+ *  3.85–4.2  bầy hạt về mép trái · 4.2–5.0 viết đủ JARVIS bằng hạt
+ *  3.6–6.6   tiêu đề "JARVIS" + "Just A Rather Very Intelligent System" ở trên
+ *  5.7–7.0   chữ tan ra nhẹ và đều (không phanh khựng, không phóng nhanh)
+ *  6.2–9.5   5 nút menu bay ra đúng vị trí rồi mờ đi (vẽ trong JarvisHomeScreen)
+ *  9.2–11.2  hạt ký ức, nhãn trạng thái, phụ đề hiện dần
  */
 internal const val INTRO_END = 11.2f
 
@@ -49,15 +49,29 @@ internal fun introSmooth(a: Float, b: Float, x: Float): Float {
 
 private fun easeOut3(x: Float) = 1 - (1 - x).pow(3)
 
-/** Hệ số phóng to vòng hạt trong cảnh mở. */
-internal fun introOrbScale(it: Float) =
-    (0.88f + 0.12f * easeOut3(introSmooth(0.4f, 2.0f, it))) * (1f + 0.28f * (1f - introSmooth(5.6f, 6.5f, it)))
+/** Giữ cố định kích thước vòng hạt 100% xuyên suốt intro → standby → mở menu. */
+internal fun introOrbScale(@Suppress("UNUSED_PARAMETER") it: Float): Float = 1f
 
-/** Độ gợn của vòng hạt trong cảnh mở (truyền vào VoiceOrb.wobble). Kết thúc = 1.0. */
+/** Độ gợn liên tục (không làm tròn bậc 0.1) để chuyển mượt sang Standby (wobble = 1.0). */
 internal fun introWobble(it: Float): Float {
-    val w = 0.3f + 1.7f * introSmooth(0.9f, 1.25f, it) * (1 - introSmooth(1.8f, 2.15f, it)) +
-        0.8f * introSmooth(2.6f, 3.0f, it) - 0.1f * introSmooth(5.8f, 6.6f, it)
-    return (w * 10).roundToInt() / 10f
+    val pulse = introSmooth(0.9f, 1.25f, it) * (1f - introSmooth(1.8f, 2.15f, it))
+    val scanLift = introSmooth(2.6f, 3.0f, it) * (1f - introSmooth(5.8f, 6.6f, it))
+    return 0.3f + 1.7f * pulse + 0.8f * scanLift + 0.7f * introSmooth(5.8f, 6.6f, it)
+}
+
+/** Bộ đệm tái sử dụng mỗi frame để tránh cấp phát Path / ArrayList liên tục khi vẽ intro. */
+internal class IntroScratch {
+    val ornatePath = Path()
+    val lines = Array(8) { ArrayList<Offset>(256) }
+    val dots = Array(4) { ArrayList<Offset>(256) }
+    val tickPts = Array(4) { ArrayList<Offset>(64) }
+
+    fun clear() {
+        ornatePath.reset()
+        lines.forEach { it.clear() }
+        dots.forEach { it.clear() }
+        tickPts.forEach { it.clear() }
+    }
 }
 
 /** Các điểm tạo thành chữ JARVIS (toạ độ dp, tâm ở giữa chữ). */
@@ -116,15 +130,24 @@ private fun lerpI(a: Float, b: Float, k: Float) = a + (b - a) * k
  * Vẽ lớp hiệu ứng cảnh mở (vòng hoa văn, bầy hạt, chữ JARVIS bằng hạt).
  * @param cx, cy tâm vòng hạt (px) · @param dp số px mỗi dp · @param tint màu trạng thái
  */
-internal fun DrawScope.drawIntroScene(tp: IntroText?, it: Float, cx: Float, cy: Float, dp: Float, tint: Color) {
+internal fun DrawScope.drawIntroScene(
+    tp: IntroText?,
+    it: Float,
+    cx: Float,
+    cy: Float,
+    dp: Float,
+    tint: Color,
+    scratch: IntroScratch = IntroScratch(),
+) {
+    scratch.clear()
     val sm = ::introSmooth
     val pale = Color(0xFFD2EBFF)
-    val r1 = 126f * dp * (1 + 0.28f * (1 - sm(5.6f, 6.5f, it)))
+    val r1 = 126f * dp
 
     // Vòng hoa văn quanh lõi cầu
     val orn = 0.24f * sm(1.0f, 2.0f, it) * (1 - sm(5.8f, 6.6f, it))
     if (orn > 0.01f) {
-        val path = Path()
+        val path = scratch.ornatePath
         for (i in 0..144) {
             val a = i / 144f * 2 * PI.toFloat()
             val r = 0.5f * r1 + 3.4f * dp * abs(sin(a * 6 + it * 0.35f))
@@ -137,7 +160,9 @@ internal fun DrawScope.drawIntroScene(tp: IntroText?, it: Float, cx: Float, cy: 
 
     val tw = tp.w * dp
     val left = cx - tw / 2
+    val p0 = 2.7f; val p1 = 3.85f
     val w0 = 4.2f; val w1 = 5.0f
+    val dStart = 5.7f; val dEnd = 7.0f
 
     // Vệt sáng dưới chữ khi viết xong
     val pres = sm(4.3f, 5.0f, it) * (1 - sm(5.7f, 6.5f, it))
@@ -153,21 +178,20 @@ internal fun DrawScope.drawIntroScene(tp: IntroText?, it: Float, cx: Float, cy: 
     }
 
     // Đầu bầy hạt
-    val p0 = 2.7f; val p1 = 3.85f
     val xl = left - 10 * dp; val xr = left + tw + 10 * dp
     val hx: Float; val hy: Float
     when {
         it < p0 -> { hx = xl; hy = cy + 6 * dp }
         it < p1 -> { val k = (it - p0) / (p1 - p0); hx = lerpI(xl, xr, k); hy = cy + sin(k * 9) * 4 * dp }
-        it < w0 -> { hx = lerpI(xr, left - 6 * dp, sm(p1 + 0.05f, w0, it)); hy = cy }
+        it < w0 -> { hx = lerpI(xr, left - 6 * dp, sm(p1 + 0.04f, w0, it)); hy = cy }
         else -> { hx = left - 6 * dp + (tw + 12 * dp) * ((it - w0) / (w1 - w0)).coerceIn(0f, 1f); hy = cy }
     }
     val sa = sm(2.5f, 2.8f, it) * (1 - sm(w1, w1 + 0.5f, it)) *
         (1 - 0.85f * sm(3.75f, 3.9f, it) * (1 - sm(4.0f, 4.15f, it)))
     if (sa > 0.01f) {
-        val wide = if (it < w0) 1.3f else 0.6f
+        val wide = if (it < w0) 1.3f else 0.65f
         for (i in 0 until 72) {
-            val a0 = hh(i * 3.7f) * 6.283f + it * (0.8f + hh(i.toFloat()) * 1.6f)
+            val a0 = hh(i * 3.7f) * 6.283f + it * (0.9f + hh(i.toFloat()) * 1.5f)
             val rr = hh(i * 5.1f + 1).pow(0.7f) * (if (it < w0) 15f else 9f) * dp
             val col = if (i % 4 != 0) tint else pale
             drawCircle(
@@ -181,43 +205,54 @@ internal fun DrawScope.drawIntroScene(tp: IntroText?, it: Float, cx: Float, cy: 
         drawCircle(tint.copy(alpha = sa * 0.9f), 5 * dp, Offset(hx, hy))
     }
 
-    // Chữ JARVIS: lóe theo bầy hạt khi quét, rồi hạt bay vào thành nét
-    val pass = it >= p0 - 0.2f && it <= p1 + 0.3f
-    val lines = Array(8) { ArrayList<Offset>() }
-    val dots = Array(4) { ArrayList<Offset>() }
+    if (it > dEnd + 0.2f) return
+
+    // Chữ JARVIS: lóe theo bầy hạt khi quét, bay vào thành nét, tan ra có quán tính + xoáy nhẹ
+    val pass = it >= p0 - 0.2f && it <= p1 + 0.25f
+    val lines = scratch.lines
+    val dots = scratch.dots
     for (i in 0 until tp.n) {
         val h = tp.h[i]
         val tx = cx + tp.x[i] * dp; val ty = cy + tp.y[i] * dp
-        val st = w0 + ((tp.x[i] + tp.w / 2) / tp.w).coerceIn(0f, 1f) * (w1 - w0) - 0.1f + h * 0.06f
-        val k = sm(st, st + 0.3f + 0.12f * h, it)
-        var x = 0f; var y = 0f; var a = 0f; var tick = false
+        val st = w0 + ((tp.x[i] + tp.w / 2) / tp.w).coerceIn(0f, 1f) * (w1 - w0) - 0.1f + h * 0.05f
+        val k = sm(st, st + 0.28f + 0.12f * h, it)
+        var x = 0f; var y = 0f; var a = 0f; var tickLen = 0f
         if (k > 0) {
             val e = easeOut3(k)
             x = lerpI(tx - 20 * dp + (hh(i + 9f) - 0.5f) * 16 * dp, tx, e)
             y = lerpI(cy + (hh(i + 17f) - 0.5f) * 44 * dp, ty, e) + sin(k * PI.toFloat()) * (hh(i + 29f) - 0.5f) * 14 * dp
-            a = 0.25f + 0.75f * k; tick = k > 0.97f
+            a = 0.25f + 0.75f * k
+            tickLen = if (k > 0.97f) 1.7f * dp else 0f
         } else if (pass) {
             val dx = (hx - tx) / dp
-            val w = sm(-12f, 4f, dx) * (1 - sm(10f, 46f, dx))
-            if (w > 0.02f && hh(i * 1.7f + floor(it * 24)) < 0.3f + 0.7f * w) {
-                x = tx + (hh(i + 5f) - 0.5f) * 2.5f * dp * (1 - w); y = ty; a = 0.9f * w; tick = true
+            val w = sm(-12f, 4f, dx) * (1 - sm(10f, 44f, dx))
+            if (w > 0.02f && hh(i * 1.7f + floor(it * 24)) < 0.35f + 0.65f * w) {
+                x = tx + (hh(i + 5f) - 0.5f) * 2.5f * dp * (1 - w); y = ty; a = 0.9f * w; tickLen = 1.7f * dp
             }
         }
         if (a <= 0f) continue
-        if (it > 5.7f) {
-            val kd = sm(5.7f + h * 0.35f, 6.55f, it)
-            if (kd > 0) {
-                val ang = atan2(tp.y[i], tp.x[i]) + (hh(i + 41f) - 0.5f) * 1.4f
-                val d = (40 + 110 * hh(i + 53f)) * dp * kd
-                x += cos(ang) * d; y += sin(ang) * d
-                a *= (1 - kd).pow(1.5f); tick = tick && kd < 0.2f
+        if (it > dStart) {
+            val delay = h * 0.24f
+            val lin = ((it - (dStart + delay)) / (dEnd - dStart - delay)).coerceIn(0f, 1f)
+            if (lin > 0f) {
+                // Trôi ra nhẹ và đều (không phóng nhanh đột ngột, không phanh khựng ở cuối)
+                val drift = lin * 0.72f + (1f - (1f - lin).pow(2)) * 0.28f
+                val baseAng = atan2(tp.y[i], tp.x[i]) + (hh(i + 41f) - 0.5f) * 0.9f
+                val swirl = lin * 0.22f * (if (i % 2 == 0) 1f else -1f)
+                val ang = baseAng + swirl
+                val d = (38f + 102f * hh(i + 53f)) * dp * drift
+                x += cos(ang) * d
+                y += sin(ang) * d - lin * 10f * dp * (0.4f + 0.6f * h)
+                a *= (1f - lin).pow(1.25f)
+                tickLen *= (1f - lin * 1.6f).coerceIn(0f, 1f)
             }
         }
-        if (tick) {
+        if (a <= 0.01f) continue
+        if (tickLen > 0.25f) {
             val sh = 0.5f + 0.5f * sin(tp.x[i] * 0.045f - it * 5.5f)
             y += sin(tp.x[i] * 0.09f + it * 7 + tp.y[i] * 0.7f) * 0.8f * dp
             val b = (if (sh > 0.62f) 4 else 0) + min(3, floor(a * 3.99f).toInt())
-            lines[b] += Offset(x - 1.7f * dp, y); lines[b] += Offset(x + 1.7f * dp, y)
+            lines[b] += Offset(x - tickLen, y); lines[b] += Offset(x + tickLen, y)
         } else {
             dots[min(3, floor(a * 3.99f).toInt())] += Offset(x, y)
         }

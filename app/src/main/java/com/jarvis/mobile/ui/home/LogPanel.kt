@@ -53,6 +53,8 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -141,7 +143,7 @@ private data class LogCluster(
  * - Nhánh đang sáng: 5 lớp sóng mảnh lệch pha + bụi hạt nhỏ trôi dọc đường dẫn.
  * - Nhánh mờ: 1 nét mảnh tĩnh màu JC.Line.
  */
-private fun DrawScope.drawWobbleCircuitPath(
+internal fun DrawScope.drawWobbleCircuitPath(
     path: Path,
     isActive: Boolean,
     timeSec: Float,
@@ -239,6 +241,9 @@ internal fun LogPanel(
     actions: HomeActions,
     onResumed: () -> Unit,
     isDocked: Boolean = true,
+    isOwnerSessionActive: Boolean = false,
+    isOwnerVoiceEnrolled: Boolean = false,
+    wizardState: EnrollmentWizardUiState = EnrollmentWizardUiState(),
 ) {
     var selectedCluster by rememberSaveable { mutableStateOf<Int?>(null) }
     var activeTab by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -379,7 +384,13 @@ internal fun LogPanel(
                 4 -> KnowledgeBasePanel(ui, actions)
                 5 -> TaskPanel(ui, actions)
                 6 -> AutomationPanel(ui, actions)
-                7 -> PrivacyPanel(ui, actions)
+                7 -> PrivacyPanel(
+                    ui = ui,
+                    actions = actions,
+                    isOwnerSessionActive = isOwnerSessionActive,
+                    isOwnerVoiceEnrolled = isOwnerVoiceEnrolled,
+                    wizardState = wizardState,
+                )
                 else -> HealthPanel(ui, actions)
             }
         }
@@ -1213,11 +1224,12 @@ internal fun OutlineAction(text: String, modifier: Modifier, onClick: () -> Unit
     }
 }
 
-/** Tab Hệ thống (F4): chi phí Gemini, dừng khẩn cấp, sao lưu, nhật ký lệnh, xóa mẫu giọng. */
+/** Tab Hệ thống (F4): thu gọn theo accordion (chỉ giữ Gemini summary + Dừng khẩn cấp luôn hiện). */
 @Composable
 private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
     val context = LocalContext.current
     var isProcessing by remember { mutableStateOf(false) }
+    var openAccordion by rememberSaveable { mutableStateOf("") }
 
     fun runProcessingAction(action: ((() -> Unit) -> Unit)) {
         if (isProcessing) return
@@ -1227,81 +1239,101 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
 
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         ui.usage?.let { u ->
             item(key = "gemini_usage") {
-                Column(Modifier.fillMaxWidth().background(JC.Card, RoundedCornerShape(16.dp)).border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp)).padding(16.dp)) {
-                    Text("GEMINI HÔM NAY", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp, letterSpacing = 2.sp)
-                    Spacer(Modifier.height(12.dp))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(JC.Card, RoundedCornerShape(14.dp))
+                        .border(1.dp, JC.CardBorder, RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            Stat(String.format(Locale.US, "$%.4f", u.costUsd), "chi phí", 22)
-                        }
-                        Box(Modifier.width(1.dp).height(42.dp).background(JC.Divider))
-                        Box(Modifier.weight(1f).padding(start = 14.dp)) {
-                            Stat("${u.callsToday} / ${u.dailyLimit}", "lượt hôm nay", 22)
-                        }
+                        Text(
+                            "GEMINI HÔM NAY",
+                            color = JC.TextDim,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.6.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            String.format(Locale.US, "%.1fs TB", u.avgLatencyMs / 1000f),
+                            color = if (u.avgLatencyMs > 5000) JC.Amber else JC.Green,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                        )
                     }
-                    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(1.dp).background(JC.Divider))
+                    Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            Stat("${u.lastLatencyMs} ms", "gần nhất", 20, if (u.lastLatencyMs > 3000) JC.Amber else JC.Green)
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("${u.callsToday}/${u.dailyLimit}", color = JC.TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("lượt", color = JC.TextDim, fontSize = 10.sp)
                         }
-                        Box(Modifier.width(1.dp).height(42.dp).background(JC.Divider))
-                        Box(Modifier.weight(1f).padding(start = 14.dp)) {
-                            Stat(String.format(Locale.US, "%.1fs", u.avgLatencyMs / 1000f), "độ trễ TB", 20, if (u.avgLatencyMs > 5000) JC.Amber else JC.TextMain)
+                        Box(Modifier.width(1.dp).height(28.dp).background(JC.Divider))
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(String.format(Locale.US, "$%.4f", u.costUsd), color = JC.TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("chi phí", color = JC.TextDim, fontSize = 10.sp)
+                        }
+                        Box(Modifier.width(1.dp).height(28.dp).background(JC.Divider))
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                "${u.lastLatencyMs}ms",
+                                color = if (u.lastLatencyMs > 3000) JC.Amber else JC.Green,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text("gần nhất", color = JC.TextDim, fontSize = 10.sp)
                         }
                     }
                     val frac = if (u.dailyLimit > 0) min(1f, u.callsToday / u.dailyLimit.toFloat()) else 0f
-                    Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(4.dp).background(JC.Divider, RoundedCornerShape(2.dp))) {
+                    Box(Modifier.padding(top = 12.dp).fillMaxWidth().height(4.dp).background(JC.Divider, RoundedCornerShape(2.dp))) {
                         Box(Modifier.fillMaxWidth(max(0.02f, frac)).height(4.dp).background(JC.Blue, RoundedCornerShape(2.dp)))
                     }
                 }
             }
         }
+
         item(key = "emergency_stop") {
             Row(
-                Modifier.fillMaxWidth().height(56.dp).background(JC.Red.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-                    .border(1.dp, JC.Red.copy(alpha = 0.55f), RoundedCornerShape(16.dp)).clickable(onClick = actions::onEmergencyStop),
-                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .background(JC.Red.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .border(1.dp, JC.Red.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .clickable(onClick = actions::onEmergencyStop),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.Warning, contentDescription = null, tint = JC.Red)
-                Spacer(Modifier.width(10.dp))
-                Text("DỪNG KHẨN CẤP", color = JC.Red, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+                Icon(Icons.Filled.Warning, contentDescription = null, tint = JC.Red, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "DỪNG KHẨN CẤP",
+                    color = JC.Red,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.2.sp,
+                )
             }
         }
-        item(key = "backup_actions") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlineAction("Xuất sao lưu", Modifier.weight(1f), { runProcessingAction(actions::onExportBackup) }, { Icon(Icons.Filled.Upload, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
-                OutlineAction("Khôi phục", Modifier.weight(1f), { runProcessingAction(actions::onRestoreBackup) }, { Icon(Icons.Filled.Download, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) }, enabled = !isProcessing)
-            }
-        }
-        item(key = "manual_cleanup") {
-            OutlineAction(
-                "Chạy dọn dẹp ngay",
-                Modifier.fillMaxWidth(),
-                {
-                    actions.onRunCleanupNow()
-                    Toast.makeText(context, "Đã kích hoạt dọn dẹp dữ liệu", Toast.LENGTH_SHORT).show()
-                },
-                { Icon(Icons.Filled.Delete, null, tint = JC.BlueLight, modifier = Modifier.size(18.dp)) },
-                enabled = !isProcessing
-            )
-        }
+
         if (ui.pendingApprovals.isNotEmpty()) {
             item(key = "approvals_card_header") {
                 SectionLabel("CHỜ PHÊ DUYỆT (${ui.pendingApprovals.size})")
             }
             items(ui.pendingApprovals, key = { it.id }) { item ->
                 Column(
-                    Modifier.fillMaxWidth()
-                        .background(JC.Card, RoundedCornerShape(16.dp))
-                        .border(1.dp, JC.Amber.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                    Modifier
+                        .fillMaxWidth()
+                        .background(JC.Card, RoundedCornerShape(14.dp))
+                        .border(1.dp, JC.Amber.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    Text(item.toolName, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(item.toolName, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                     if (item.details.isNotBlank()) {
                         Text(formatApprovalMessage(item.toolName, item.details), color = JC.IconDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     }
@@ -1310,7 +1342,10 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
                             runProcessingAction { onComplete -> actions.onRejectAction(item.id, onComplete) }
                         }, color = JC.Red, enabled = !isProcessing)
                         Box(
-                            Modifier.weight(1f).height(48.dp).background(JC.Blue, RoundedCornerShape(14.dp))
+                            Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .background(JC.Blue, RoundedCornerShape(12.dp))
                                 .clickable(enabled = !isProcessing) {
                                     runProcessingAction { onComplete -> actions.onApproveAction(item.id, onComplete) }
                                 },
@@ -1320,37 +1355,133 @@ private fun SystemTab(ui: HomeUiState, actions: HomeActions) {
                 }
             }
         }
-        item(key = "tool_logs_header") {
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)) {
-                Text("NHẬT KÝ LỆNH", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp, letterSpacing = 2.sp, modifier = Modifier.weight(1f))
-                Text("${ui.toolLogCount24h} lệnh / 24h", color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
-            }
-        }
-        if (ui.toolLogs.isEmpty()) {
-            item(key = "tool_logs_empty") {
-                Text("Chưa có lệnh nào", color = JC.TextDim, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
-            }
-        }
-        items(ui.toolLogs.take(30), key = { it.id }) { l ->
+
+        // Accordion 1: Bảo trì & Sao lưu
+        item(key = "acc_maintenance") {
+            val expanded = openAccordion == "maintenance"
             Column(
-                Modifier.fillMaxWidth()
-                    .background(JC.Card, RoundedCornerShape(16.dp))
-                    .border(1.dp, JC.CardBorder, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 16.dp, vertical = 11.dp)
+                Modifier
+                    .fillMaxWidth()
+                    .background(JC.Card, RoundedCornerShape(12.dp))
+                    .border(1.dp, if (expanded) JC.Line else JC.CardBorder, RoundedCornerShape(12.dp)),
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(l.tool, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                        if (l.detail.isNotBlank()) Text(l.detail, color = JC.IconDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { openAccordion = if (expanded) "" else "maintenance" }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "BẢO TRÌ & SAO LƯU",
+                        color = JC.BlueLight,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 1.3.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null,
+                        tint = JC.IconDim,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                AnimatedVisibility(visible = expanded, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                    Column(
+                        Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RowDivider()
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlineAction("Xuất sao lưu", Modifier.weight(1f), { runProcessingAction(actions::onExportBackup) }, { Icon(Icons.Filled.Upload, null, tint = JC.BlueLight, modifier = Modifier.size(16.dp)) }, enabled = !isProcessing)
+                            OutlineAction("Khôi phục", Modifier.weight(1f), { runProcessingAction(actions::onRestoreBackup) }, { Icon(Icons.Filled.Download, null, tint = JC.BlueLight, modifier = Modifier.size(16.dp)) }, enabled = !isProcessing)
+                        }
+                        OutlineAction(
+                            "Chạy dọn dẹp ngay",
+                            Modifier.fillMaxWidth(),
+                            {
+                                actions.onRunCleanupNow()
+                                Toast.makeText(context, "Đã kích hoạt dọn dẹp dữ liệu", Toast.LENGTH_SHORT).show()
+                            },
+                            { Icon(Icons.Filled.Delete, null, tint = JC.BlueLight, modifier = Modifier.size(16.dp)) },
+                            enabled = !isProcessing,
+                        )
                     }
-                    Text("R${l.risk}", color = JC.IconDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                        modifier = Modifier.border(1.dp, JC.Line, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
-                    Spacer(Modifier.width(8.dp))
-                    val ok = l.decision.equals("ALLOWED", true)
-                    Text(l.decision, color = if (ok) JC.Green else JC.Red, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                        modifier = Modifier.background((if (ok) JC.Green else JC.Red).copy(alpha = 0.10f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(shortTime(l.at), color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+            }
+        }
+
+        // Accordion 2: Nhật ký lệnh
+        item(key = "acc_tool_logs") {
+            val expanded = openAccordion == "logs"
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(JC.Card, RoundedCornerShape(12.dp))
+                    .border(1.dp, if (expanded) JC.Line else JC.CardBorder, RoundedCornerShape(12.dp)),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { openAccordion = if (expanded) "" else "logs" }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "NHẬT KÝ LỆNH · ${ui.toolLogCount24h}/24H",
+                        color = JC.BlueLight,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 1.3.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null,
+                        tint = JC.IconDim,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                AnimatedVisibility(visible = expanded, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                    Column(
+                        Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        RowDivider()
+                        if (ui.toolLogs.isEmpty()) {
+                            Text("Chưa có lệnh nào", color = JC.TextDim, fontSize = 12.5.sp, modifier = Modifier.padding(vertical = 8.dp))
+                        } else {
+                            ui.toolLogs.take(30).forEach { l ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(JC.Bg, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(l.tool, color = JC.TextMain, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
+                                        if (l.detail.isNotBlank()) {
+                                            Text(l.detail, color = JC.IconDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    val ok = l.decision.equals("ALLOWED", true)
+                                    Text(
+                                        l.decision,
+                                        color = if (ok) JC.Green else JC.Red,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.sp,
+                                        modifier = Modifier
+                                            .background((if (ok) JC.Green else JC.Red).copy(alpha = 0.10f), RoundedCornerShape(5.dp))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(shortTime(l.at), color = JC.TextDim, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

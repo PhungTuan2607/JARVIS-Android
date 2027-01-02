@@ -55,13 +55,20 @@ object NotificationSpeechFormatter {
             ?.trim()
             ?.removePrefix("+")
             ?.removePrefix("-")
+            ?.replace(Regex("""\s+"""), " ")
             ?.trim()
         val counterpartyRegex = if (isIncoming) FROM_COUNTERPARTY_REGEX else TO_COUNTERPARTY_REGEX
         val counterparty = counterpartyRegex.find(text)?.groupValues?.get(1)
             ?.trim()
-            ?.replace(Regex("""\s+(?:nội dung|nd|số dư|sd|lúc|vào lúc)\b.*$""", RegexOption.IGNORE_CASE), "")
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
+            ?.replace(
+                Regex(
+                    """\s*(?:nội\s*dung|nd|số\s*dư|sd|lúc|vào\s*lúc|mã\s*gd|gd|ref|tk\s*đích|tại|tai|qua|bằng)\b.*$""",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
+            ?.trim(' ', '.', ',', ':', ';', '-', '–')
+            ?.takeIf { it.isNotBlank() && it.length <= 36 }
         return TransactionDetails(amount = amountRaw, counterparty = counterparty)
     }
 
@@ -105,11 +112,11 @@ object NotificationSpeechFormatter {
                 val details = extractTransactionDetails(raw, isIncoming = true)
                 when {
                     details.amount != null && details.counterparty != null ->
-                        "$address, tài khoản vừa nhận ${details.amount} từ ${details.counterparty}."
+                        "$address, tôi đã nhận được ${details.amount} từ ${details.counterparty}."
                     details.amount != null ->
-                        "$address, tài khoản vừa nhận ${details.amount}."
+                        "$address, tài khoản vừa nhận được ${details.amount}."
                     else ->
-                        "$address, $appLabel báo tài khoản vừa có tiền vào: ${summarizeMessage(raw)}"
+                        "$address, $appLabel vừa ghi nhận một khoản tiền vào tài khoản."
                 }
             }
             NotificationCategory.TRANSACTION_OUT -> {
@@ -117,32 +124,32 @@ object NotificationSpeechFormatter {
                 val details = extractTransactionDetails(raw, isIncoming = false)
                 when {
                     details.amount != null && details.counterparty != null ->
-                        "$address, tài khoản vừa trừ ${details.amount} cho ${details.counterparty}."
+                        "$address, giao dịch chuyển ${details.amount} cho ${details.counterparty} đã hoàn tất."
                     details.amount != null ->
-                        "$address, tài khoản vừa trừ ${details.amount}."
+                        "$address, tài khoản vừa thanh toán ${details.amount}."
                     else ->
-                        "$address, $appLabel báo tài khoản vừa bị trừ tiền: ${summarizeMessage(raw)}"
+                        "$address, $appLabel vừa ghi nhận một giao dịch trừ tiền."
                 }
             }
             NotificationCategory.REAL_MESSAGE -> {
                 val sender = title.trim()
-                val summary = summarizeMessage(text)
+                val summary = summarizeMessage(text, maxWords = 12)
                 when {
                     sender.isNotBlank() && summary.isNotBlank() ->
-                        "$address, có tin nhắn từ $appLabel của $sender: $summary"
+                        "$address, $sender vừa nhắn: $summary"
                     sender.isNotBlank() ->
-                        "$address, có tin nhắn từ $appLabel của $sender."
+                        "$address, $sender vừa gửi tin nhắn qua $appLabel."
                     summary.isNotBlank() ->
-                        "$address, có tin nhắn từ $appLabel: $summary"
+                        "$address, có tin nhắn mới: $summary"
                     else ->
                         "$address, có tin nhắn mới từ $appLabel."
                 }
             }
             NotificationCategory.GENERAL, NotificationCategory.UNKNOWN -> {
                 val combined = listOf(title.trim(), text.trim()).filter { it.isNotBlank() }.joinToString(": ")
-                val summary = summarizeMessage(combined)
+                val summary = summarizeMessage(combined, maxWords = 12)
                 if (summary.isNotBlank()) {
-                    "$address, thông báo từ $appLabel: $summary"
+                    "$address, $appLabel: $summary"
                 } else {
                     "$address, có thông báo mới từ $appLabel."
                 }

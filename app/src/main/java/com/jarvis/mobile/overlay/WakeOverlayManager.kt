@@ -11,16 +11,22 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.TextView
 import com.jarvis.mobile.MainActivity
 import com.jarvis.mobile.R
+import com.jarvis.mobile.domain.notification.NotificationCategory
 import com.jarvis.mobile.voice.service.JarvisState
 
 /**
@@ -37,6 +43,7 @@ class WakeOverlayManager(private val context: Context) {
         private const val TAG = "WakeOverlayManager"
         private const val AUTO_HIDE_DELAY_MS = 2800L
         private const val SWITCH_NOTICE_MS = 2400L
+        private const val MAX_VISIBLE_TURNS = 2
 
         // Exact palette from VoiceOrbPreview.kt / HomeColors.kt
         const val COLOR_BLUE = 0xFF3FA9FF.toInt()
@@ -47,16 +54,16 @@ class WakeOverlayManager(private val context: Context) {
         const val COLOR_ERROR = 0xFFFF5A5F.toInt()
         const val COLOR_OFFLINE = 0xFF6B7280.toInt()
 
-        // Corner Dot colors
-        const val COLOR_GREEN = 0xFF36C99A.toInt() // Owner active
-        const val COLOR_WHITE = 0xFFFFFFFF.toInt() // Public
-        const val COLOR_RED = 0xFFFF5A5F.toInt()   // Verifying
+        // Role badge color
+        const val COLOR_GREEN = 0xFF36C99A.toInt() // Verified session
 
         private const val SURFACE_DARK = 0xF0071220.toInt()
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val handler = Handler(Looper.getMainLooper())
+
+    private data class ChatTurn(var user: String = "", var jarvis: String = "")
 
     // Dynamic Island views
     private var popupWrapper: View? = null
@@ -68,19 +75,39 @@ class WakeOverlayManager(private val context: Context) {
     private var waveformView: JarvisWaveformView? = null
     private var tvLlmSwitchNotice: TextView? = null
     private var dividerSubtitle: View? = null
+    private var turnOlderContainer: View? = null
+    private var tvOlderUser: TextView? = null
+    private var tvOlderJarvis: TextView? = null
+    private var dividerTurnGap: View? = null
+    private var turnCurrentContainer: View? = null
     private var tvUserSubtitle: TextView? = null
     private var tvJarvisSubtitle: TextView? = null
     private var btnClosePopup: View? = null
+
+    private val conversationTurns = ArrayDeque<ChatTurn>(MAX_VISIBLE_TURNS)
+    private var lastTurnStateWasListening = false
 
     private var orbPulseAnimator: ObjectAnimator? = null
     private var isPopupShowing = false
     private var isLocalLlm = false
     private var lastShownLocalLlm: Boolean? = null
 
-    // Corner Dot View
-    private var cornerDotView: View? = null
-    private var isDotShowing = false
-    private var currentDotColor = COLOR_WHITE
+    // Notification overlay views
+    private var notifWrapper: View? = null
+    private var notifRoot: View? = null
+    private var viewNotifDot: View? = null
+    private var tvNotifCategory: TextView? = null
+    private var tvNotifApp: TextView? = null
+    private var tvNotifTime: TextView? = null
+    private var tvNotifTitle: TextView? = null
+    private var tvNotifBody: TextView? = null
+    private var btnNotifSecondary: TextView? = null
+    private var btnNotifPrimary: TextView? = null
+    private var viewNotifProgress: View? = null
+    private var notifDotPulseAnimator: ObjectAnimator? = null
+    private var notifProgressAnimator: ValueAnimator? = null
+    private var isNotifShowing = false
+    private val notifAutoHideRunnable = Runnable { hideNotificationPopup() }
 
     private val autoHideRunnable = Runnable { hidePopup() }
     private val hideSwitchNoticeRunnable = Runnable {
@@ -146,7 +173,6 @@ class WakeOverlayManager(private val context: Context) {
         if (isAppInForeground()) {
             handler.post {
                 if (isPopupShowing) hidePopup()
-                hideCornerDot()
             }
             return
         }
@@ -156,55 +182,71 @@ class WakeOverlayManager(private val context: Context) {
         }
 
         handler.post {
-            val newDotColor = when {
-                isVerifying -> COLOR_RED
-                isOwnerActive -> COLOR_GREEN
-                else -> COLOR_WHITE
-            }
-            updateCornerDotColor(newDotColor)
-
             val accent = colorForState(state)
             when (state) {
                 is JarvisState.Listening -> {
                     handler.removeCallbacks(autoHideRunnable)
+                    hideNotificationPopup()
                     showPopup()
                     applyIslandTheme(accent, "LISTENING", isOwnerActive, pulseOrb = true)
                     waveformView?.visibility = View.VISIBLE
                     waveformView?.setBarColor(accent)
                     waveformView?.setMode(active = true, synthetic = false)
                     val userText = state.partialText
-                    setSubtitleViews(
+                    updateTurnUser(
                         user = if (userText.isNotBlank()) "Bạn: $userText" else "Bạn: ...",
-                        jarvis = ""
+                        isNewListeningEntry = !lastTurnStateWasListening
                     )
+                    lastTurnStateWasListening = true
                 }
 
                 is JarvisState.Thinking -> {
                     handler.removeCallbacks(autoHideRunnable)
+                    hideNotificationPopup()
                     showPopup()
                     applyIslandTheme(accent, "THINKING", isOwnerActive, pulseOrb = true)
                     waveformView?.setMode(active = false)
                     waveformView?.visibility = View.GONE
-                    setSubtitleViews(user = "", jarvis = state.prompt)
+                    lastTurnStateWasListening = false
+                    updateTurnJarvis(
+                        jarvis = state.prompt.ifBlank { "Đang suy nghĩ..." }.let {
+                            if (it.startsWith("Jarvis:")) it else "Jarvis: $it"
+                        }
+                    )
                 }
 
                 is JarvisState.Speaking -> {
                     handler.removeCallbacks(autoHideRunnable)
+                    hideNotificationPopup()
                     showPopup()
                     applyIslandTheme(accent, "SPEAKING", isOwnerActive, pulseOrb = true)
                     waveformView?.visibility = View.VISIBLE
                     waveformView?.setBarColor(accent)
                     waveformView?.setMode(active = true, synthetic = true)
-                    setSubtitleViews(user = "", jarvis = state.text)
+                    lastTurnStateWasListening = false
+                    updateTurnJarvis(
+                        jarvis = state.text.let {
+                            when {
+                                it.isBlank() -> ""
+                                it.startsWith("Jarvis:") -> it
+                                else -> "Jarvis: $it"
+                            }
+                        }
+                    )
                 }
 
                 is JarvisState.Handoff -> {
                     handler.removeCallbacks(autoHideRunnable)
+                    hideNotificationPopup()
+                    if (!isPopupShowing) {
+                        conversationTurns.clear()
+                    }
                     showPopup()
                     applyIslandTheme(accent, "J.A.R.V.I.S", isOwnerActive, pulseOrb = true)
                     waveformView?.setMode(active = false)
                     waveformView?.visibility = View.GONE
-                    setSubtitleViews(user = "Bạn: ...", jarvis = "")
+                    lastTurnStateWasListening = false
+                    updateTurnUser(user = "Bạn: ...", isNewListeningEntry = true)
                 }
 
                 is JarvisState.WaitingApproval -> {
@@ -213,7 +255,12 @@ class WakeOverlayManager(private val context: Context) {
                     applyIslandTheme(accent, "APPROVAL", isOwnerActive, pulseOrb = true)
                     waveformView?.setMode(active = false)
                     waveformView?.visibility = View.GONE
-                    setSubtitleViews(user = "", jarvis = state.message.ifBlank { state.pendingActionName })
+                    lastTurnStateWasListening = false
+                    updateTurnJarvis(
+                        jarvis = state.message.ifBlank { state.pendingActionName }.let {
+                            if (it.startsWith("Jarvis:")) it else "Jarvis: $it"
+                        }
+                    )
                 }
 
                 is JarvisState.Error -> {
@@ -221,11 +268,17 @@ class WakeOverlayManager(private val context: Context) {
                     applyIslandTheme(accent, "ERROR", isOwnerActive, pulseOrb = false)
                     waveformView?.setMode(active = false)
                     waveformView?.visibility = View.GONE
-                    setSubtitleViews(user = "", jarvis = state.message)
+                    lastTurnStateWasListening = false
+                    updateTurnJarvis(
+                        jarvis = state.message.let {
+                            if (it.isBlank() || it.startsWith("Jarvis:")) it else "Jarvis: $it"
+                        }
+                    )
                     scheduleAutoHide()
                 }
 
                 is JarvisState.Standby, is JarvisState.Muted -> {
+                    lastTurnStateWasListening = false
                     waveformView?.setMode(active = false)
                     waveformView?.visibility = View.GONE
                     if (isPopupShowing) {
@@ -236,18 +289,15 @@ class WakeOverlayManager(private val context: Context) {
                             pulseOrb = false
                         )
                         scheduleAutoHide()
-                    } else {
-                        updateCornerDotVisibility()
                     }
                 }
 
                 else -> {
+                    lastTurnStateWasListening = false
                     waveformView?.setMode(active = false)
                     waveformView?.visibility = View.GONE
                     if (isPopupShowing) {
                         scheduleAutoHide()
-                    } else {
-                        updateCornerDotVisibility()
                     }
                 }
             }
@@ -287,7 +337,7 @@ class WakeOverlayManager(private val context: Context) {
         applyLlmBadge()
 
         tvRoleBadge?.apply {
-            text = if (isOwnerActive) "OWNER" else "PUBLIC"
+            text = if (isOwnerActive) "ĐÃ MỞ" else "KHÁCH"
             val roleColor = if (isOwnerActive) COLOR_GREEN else 0xFF94A3B8.toInt()
             setTextColor(roleColor)
             background = GradientDrawable().apply {
@@ -336,17 +386,123 @@ class WakeOverlayManager(private val context: Context) {
         handler.postDelayed(hideSwitchNoticeRunnable, SWITCH_NOTICE_MS)
     }
 
-    private fun setSubtitleViews(user: String, jarvis: String) {
-        val hasUser = user.isNotBlank()
-        val hasJarvis = jarvis.isNotBlank()
-        dividerSubtitle?.visibility = if (hasUser || hasJarvis) View.VISIBLE else View.GONE
-        tvUserSubtitle?.apply {
-            text = user
-            visibility = if (hasUser) View.VISIBLE else View.GONE
+    private fun updateTurnUser(user: String, isNewListeningEntry: Boolean) {
+        var addedNewTurn = false
+        val last = conversationTurns.lastOrNull()
+        val shouldPushNew = when {
+            last == null -> true
+            isNewListeningEntry && (last.jarvis.isNotBlank() || last.user.isNotBlank()) -> true
+            else -> false
         }
-        tvJarvisSubtitle?.apply {
-            text = jarvis
-            visibility = if (hasJarvis) View.VISIBLE else View.GONE
+        if (shouldPushNew) {
+            if (conversationTurns.size >= MAX_VISIBLE_TURNS) {
+                conversationTurns.removeFirst()
+            }
+            conversationTurns.addLast(ChatTurn(user = user, jarvis = ""))
+            addedNewTurn = true
+        } else {
+            last?.user = user
+        }
+        renderTurns(animateBounds = addedNewTurn, animateNewTurnEntry = addedNewTurn)
+    }
+
+    private fun updateTurnJarvis(jarvis: String) {
+        if (jarvis.isBlank()) return
+        val last = conversationTurns.lastOrNull()
+        if (last == null) {
+            conversationTurns.addLast(ChatTurn(user = "", jarvis = jarvis))
+            renderTurns(animateBounds = true, animateNewTurnEntry = true)
+        } else {
+            val wasBlank = last.jarvis.isBlank()
+            last.jarvis = jarvis
+            renderTurns(animateBounds = wasBlank, animateNewTurnEntry = false)
+        }
+    }
+
+    private fun renderTurns(animateBounds: Boolean, animateNewTurnEntry: Boolean) {
+        val rootGroup = popupRoot as? ViewGroup
+        if (animateBounds && rootGroup != null && isPopupShowing) {
+            val transition = AutoTransition().apply {
+                duration = 280L
+                interpolator = DecelerateInterpolator()
+            }
+            TransitionManager.beginDelayedTransition(rootGroup, transition)
+        }
+
+        val hasAny = conversationTurns.isNotEmpty()
+        dividerSubtitle?.visibility = if (hasAny) View.VISIBLE else View.GONE
+
+        if (conversationTurns.size >= 2) {
+            val older = conversationTurns[0]
+            val current = conversationTurns[1]
+
+            turnOlderContainer?.visibility = View.VISIBLE
+            tvOlderUser?.apply {
+                text = older.user
+                visibility = if (older.user.isNotBlank()) View.VISIBLE else View.GONE
+            }
+            tvOlderJarvis?.apply {
+                text = older.jarvis
+                visibility = if (older.jarvis.isNotBlank()) View.VISIBLE else View.GONE
+            }
+            dividerTurnGap?.visibility = View.VISIBLE
+
+            turnCurrentContainer?.visibility = View.VISIBLE
+            tvUserSubtitle?.apply {
+                text = current.user
+                visibility = if (current.user.isNotBlank()) View.VISIBLE else View.GONE
+            }
+            tvJarvisSubtitle?.apply {
+                text = current.jarvis
+                visibility = if (current.jarvis.isNotBlank()) View.VISIBLE else View.GONE
+            }
+        } else if (conversationTurns.size == 1) {
+            val current = conversationTurns[0]
+            turnOlderContainer?.visibility = View.GONE
+            dividerTurnGap?.visibility = View.GONE
+
+            turnCurrentContainer?.visibility = View.VISIBLE
+            tvUserSubtitle?.apply {
+                text = current.user
+                visibility = if (current.user.isNotBlank()) View.VISIBLE else View.GONE
+            }
+            tvJarvisSubtitle?.apply {
+                text = current.jarvis
+                visibility = if (current.jarvis.isNotBlank()) View.VISIBLE else View.GONE
+            }
+        } else {
+            turnOlderContainer?.visibility = View.GONE
+            dividerTurnGap?.visibility = View.GONE
+            turnCurrentContainer?.visibility = View.GONE
+            tvUserSubtitle?.visibility = View.GONE
+            tvJarvisSubtitle?.visibility = View.GONE
+        }
+
+        if (animateNewTurnEntry) {
+            val density = context.resources.displayMetrics.density
+            turnCurrentContainer?.apply {
+                alpha = 0f
+                translationY = 10f * density
+                animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(260L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
+        }
+    }
+
+    private fun setSubtitleViews(user: String, jarvis: String) {
+        if (user.isNotBlank()) {
+            updateTurnUser(user, isNewListeningEntry = false)
+        }
+        if (jarvis.isNotBlank()) {
+            updateTurnJarvis(jarvis)
+        }
+        if (user.isBlank() && jarvis.isBlank()) {
+            conversationTurns.clear()
+            renderTurns(animateBounds = false, animateNewTurnEntry = false)
         }
     }
 
@@ -374,18 +530,20 @@ class WakeOverlayManager(private val context: Context) {
     fun setUserSubtitle(text: String) {
         if (!hasOverlayPermission()) return
         handler.post {
-            tvUserSubtitle?.text = text
-            tvUserSubtitle?.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
-            if (text.isNotBlank() && !isPopupShowing) showPopup()
+            if (text.isNotBlank()) {
+                updateTurnUser(text, isNewListeningEntry = false)
+                if (!isPopupShowing) showPopup()
+            }
         }
     }
 
     fun setJarvisSubtitle(text: String) {
         if (!hasOverlayPermission()) return
         handler.post {
-            tvJarvisSubtitle?.text = text
-            tvJarvisSubtitle?.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
-            if (text.isNotBlank() && !isPopupShowing) showPopup()
+            if (text.isNotBlank()) {
+                updateTurnJarvis(text)
+                if (!isPopupShowing) showPopup()
+            }
         }
     }
 
@@ -441,8 +599,6 @@ class WakeOverlayManager(private val context: Context) {
                     Log.e(TAG, "Failed to show popup overlay: ${e.message}")
                 }
             }
-
-            hideCornerDot()
         }
     }
 
@@ -473,7 +629,6 @@ class WakeOverlayManager(private val context: Context) {
                 }
             } else {
                 popupWrapper = null
-                updateCornerDotVisibility()
             }
         }
     }
@@ -486,9 +641,15 @@ class WakeOverlayManager(private val context: Context) {
             Log.e(TAG, "Failed to hide popup overlay: ${e.message}")
         } finally {
             isPopupShowing = false
+            lastTurnStateWasListening = false
+            conversationTurns.clear()
             popupWrapper = null
             popupRoot = null
-            updateCornerDotVisibility()
+            turnOlderContainer = null
+            tvOlderUser = null
+            tvOlderJarvis = null
+            dividerTurnGap = null
+            turnCurrentContainer = null
         }
     }
 
@@ -505,6 +666,11 @@ class WakeOverlayManager(private val context: Context) {
             waveformView = root.findViewById(R.id.waveformView)
             tvLlmSwitchNotice = root.findViewById(R.id.tvLlmSwitchNotice)
             dividerSubtitle = root.findViewById(R.id.dividerSubtitle)
+            turnOlderContainer = root.findViewById(R.id.turnOlderContainer)
+            tvOlderUser = root.findViewById(R.id.tvOlderUser)
+            tvOlderJarvis = root.findViewById(R.id.tvOlderJarvis)
+            dividerTurnGap = root.findViewById(R.id.dividerTurnGap)
+            turnCurrentContainer = root.findViewById(R.id.turnCurrentContainer)
             tvUserSubtitle = root.findViewById(R.id.tvUserSubtitle)
             tvJarvisSubtitle = root.findViewById(R.id.tvJarvisSubtitle)
             btnClosePopup = root.findViewById(R.id.btnClosePopup)
@@ -516,78 +682,231 @@ class WakeOverlayManager(private val context: Context) {
         }
     }
 
-    private fun updateCornerDotColor(color: Int) {
-        currentDotColor = color
-        cornerDotView?.let { dot ->
-            val bg = dot.background as? GradientDrawable ?: GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-            }
-            bg.setColor(color)
-            dot.background = bg
-        }
-        updateCornerDotVisibility()
-    }
-
-    private fun updateCornerDotVisibility() {
-        if (!hasOverlayPermission()) return
+    fun showNotificationPopup(
+        category: NotificationCategory,
+        appLabel: String,
+        title: String,
+        body: String,
+        isApproval: Boolean = false,
+        onPrimaryClick: (() -> Unit)? = null,
+        onSecondaryClick: (() -> Unit)? = null
+    ) {
+        if (!hasOverlayPermission() || isAppInForeground()) return
         handler.post {
-            if (!isPopupShowing) showCornerDot() else hideCornerDot()
-        }
-    }
+            // Do not interrupt an active voice popup unless it is an approval alert.
+            if (isPopupShowing && !isApproval) return@post
 
-    private fun showCornerDot() {
-        if (!hasOverlayPermission() || isPopupShowing || isAppInForeground()) return
-
-        if (cornerDotView == null) {
             val density = context.resources.displayMetrics.density
-            val sizePx = (12 * density).toInt()
-            cornerDotView = View(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(currentDotColor)
+            if (notifWrapper == null) {
+                createNotificationPopupView()
+            }
+            val view = notifWrapper ?: return@post
+
+            val (label, accent, primaryLabel, secondaryLabel, autoHideMs) = when {
+                isApproval -> NotifStyle("CẦN PHÊ DUYỆT", COLOR_ORANGE, "Duyệt", "Từ chối", 0L)
+                category == NotificationCategory.TRANSACTION_IN -> NotifStyle("TIỀN VÀO", COLOR_TEAL, "Đọc tóm tắt", "Ẩn", 6000L)
+                category == NotificationCategory.TRANSACTION_OUT -> NotifStyle("TIỀN RA", COLOR_ORANGE, "Chi tiết", "Ẩn", 6000L)
+                category == NotificationCategory.REAL_MESSAGE -> NotifStyle("TIN NHẮN", COLOR_BLUE, "Đọc to", "Bỏ qua", 5000L)
+                else -> NotifStyle("THÔNG BÁO", COLOR_BLUE, "Đọc to", "Đóng", 5000L)
+            }
+
+            notifRoot?.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 26f * density
+                setColor(SURFACE_DARK)
+                setStroke((1.5f * density).toInt().coerceAtLeast(1), withAlpha(accent, 210))
+            }
+
+            viewNotifDot?.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accent)
+            }
+            notifDotPulseAnimator?.cancel()
+            viewNotifDot?.let { dot ->
+                notifDotPulseAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.35f).apply {
+                    duration = 650L
+                    repeatMode = ValueAnimator.REVERSE
+                    repeatCount = ValueAnimator.INFINITE
+                    start()
                 }
             }
-            val marginPx = (16 * density).toInt()
-            val params = WindowManager.LayoutParams(
-                sizePx,
-                sizePx,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                x = marginPx
-                y = marginPx
+
+            tvNotifCategory?.text = label
+            tvNotifCategory?.setTextColor(accent)
+            tvNotifApp?.text = if (appLabel.isNotBlank()) "· $appLabel" else ""
+            tvNotifTime?.text = if (isApproval) "chờ" else "vừa xong"
+            tvNotifTitle?.text = title.ifBlank { label }
+            tvNotifBody?.text = body
+
+            btnNotifPrimary?.apply {
+                text = primaryLabel
+                setTextColor(0xFF03101D.toInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 99f * density
+                    setColor(accent)
+                }
+                setOnClickListener {
+                    onPrimaryClick?.invoke()
+                    hideNotificationPopup()
+                }
             }
-            try {
-                windowManager.addView(cornerDotView, params)
-                isDotShowing = true
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to show corner dot: ${e.message}")
+
+            btnNotifSecondary?.apply {
+                text = secondaryLabel
+                setTextColor(0xFF94A3B8.toInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 99f * density
+                    setColor(withAlpha(0xFF94A3B8.toInt(), 30))
+                    setStroke((1f * density).toInt().coerceAtLeast(1), withAlpha(0xFF94A3B8.toInt(), 75))
+                }
+                setOnClickListener {
+                    onSecondaryClick?.invoke()
+                    hideNotificationPopup()
+                }
             }
-        } else {
-            (cornerDotView?.background as? GradientDrawable)?.setColor(currentDotColor)
+
+            if (!isNotifShowing) {
+                try {
+                    val statusBarHeight = getStatusBarHeightPx()
+                    val params = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                        y = statusBarHeight + (8 * density).toInt()
+                    }
+                    notifRoot?.apply {
+                        alpha = 0f
+                        scaleX = 0.92f
+                        scaleY = 0.92f
+                        translationY = -18f * density
+                    }
+                    windowManager.addView(view, params)
+                    isNotifShowing = true
+                    notifRoot?.animate()
+                        ?.alpha(1f)
+                        ?.scaleX(1f)
+                        ?.scaleY(1f)
+                        ?.translationY(0f)
+                        ?.setDuration(240L)
+                        ?.setInterpolator(OvershootInterpolator(1.04f))
+                        ?.start()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to show notification popup: ${e.message}")
+                }
+            }
+
+            // Progress bar + auto-hide
+            handler.removeCallbacks(notifAutoHideRunnable)
+            notifProgressAnimator?.cancel()
+            val progressView = viewNotifProgress
+            if (progressView != null) {
+                progressView.setBackgroundColor(accent)
+                progressView.pivotX = 0f
+                if (autoHideMs > 0L) {
+                    progressView.alpha = 1f
+                    progressView.scaleX = 1f
+                    notifProgressAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
+                        duration = autoHideMs
+                        interpolator = LinearInterpolator()
+                        addUpdateListener { anim ->
+                            progressView.scaleX = anim.animatedValue as Float
+                        }
+                        start()
+                    }
+                    handler.postDelayed(notifAutoHideRunnable, autoHideMs)
+                } else {
+                    progressView.scaleX = 1f
+                    progressView.alpha = 0.45f
+                }
+            }
         }
     }
 
-    private fun hideCornerDot() {
-        if (isDotShowing && cornerDotView != null) {
-            try {
-                windowManager.removeView(cornerDotView)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to hide corner dot: ${e.message}")
-            } finally {
-                isDotShowing = false
-                cornerDotView = null
+    fun hideNotificationPopup() {
+        handler.post {
+            handler.removeCallbacks(notifAutoHideRunnable)
+            notifDotPulseAnimator?.cancel()
+            notifDotPulseAnimator = null
+            notifProgressAnimator?.cancel()
+            notifProgressAnimator = null
+            val view = notifWrapper
+            if (isNotifShowing && view != null) {
+                val root = notifRoot
+                if (root != null) {
+                    val density = context.resources.displayMetrics.density
+                    root.animate()
+                        .alpha(0f)
+                        .scaleX(0.94f)
+                        .scaleY(0.94f)
+                        .translationY(-16f * density)
+                        .setDuration(170L)
+                        .setInterpolator(AccelerateInterpolator())
+                        .withEndAction { removeNotificationViewNow(view) }
+                        .start()
+                } else {
+                    removeNotificationViewNow(view)
+                }
+            } else {
+                notifWrapper = null
+                notifRoot = null
             }
         }
     }
+
+    private fun removeNotificationViewNow(view: View) {
+        try {
+            windowManager.removeView(view)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to hide notification popup: ${e.message}")
+        } finally {
+            isNotifShowing = false
+            notifWrapper = null
+            notifRoot = null
+        }
+    }
+
+    private fun createNotificationPopupView() {
+        try {
+            val inflater = LayoutInflater.from(context)
+            val root = inflater.inflate(R.layout.overlay_notification_popup, null)
+            notifWrapper = root
+            notifRoot = root.findViewById(R.id.notifPopupRoot)
+            viewNotifDot = root.findViewById(R.id.viewNotifDot)
+            tvNotifCategory = root.findViewById(R.id.tvNotifCategory)
+            tvNotifApp = root.findViewById(R.id.tvNotifApp)
+            tvNotifTime = root.findViewById(R.id.tvNotifTime)
+            tvNotifTitle = root.findViewById(R.id.tvNotifTitle)
+            tvNotifBody = root.findViewById(R.id.tvNotifBody)
+            btnNotifSecondary = root.findViewById(R.id.btnNotifSecondary)
+            btnNotifPrimary = root.findViewById(R.id.btnNotifPrimary)
+            viewNotifProgress = root.findViewById(R.id.viewNotifProgress)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error inflating overlay_notification_popup layout: ${e.message}")
+        }
+    }
+
+    private data class NotifStyle(
+        val label: String,
+        val accent: Int,
+        val primaryLabel: String,
+        val secondaryLabel: String,
+        val autoHideMs: Long
+    )
 
     fun destroy() {
         handler.removeCallbacks(autoHideRunnable)
         handler.removeCallbacks(hideSwitchNoticeRunnable)
+        handler.removeCallbacks(notifAutoHideRunnable)
         startOrbPulse(false)
+        notifDotPulseAnimator?.cancel()
+        notifProgressAnimator?.cancel()
         hidePopup()
-        hideCornerDot()
+        hideNotificationPopup()
     }
 }

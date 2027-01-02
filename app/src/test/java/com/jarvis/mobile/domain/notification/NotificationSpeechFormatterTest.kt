@@ -72,7 +72,7 @@ class NotificationSpeechFormatterTest {
             text = "+500,000 VND từ Nguyen Van A",
             isOwner = true
         )
-        assertEquals("Thưa quý khách, tài khoản vừa nhận 500,000 VND từ Nguyen Van A.", txIn)
+        assertEquals("Thưa quý khách, tôi đã nhận được 500,000 VND từ Nguyen Van A.", txIn)
 
         val shortMsg = NotificationSpeechFormatter.formatSpeech(
             category = NotificationCategory.REAL_MESSAGE,
@@ -82,7 +82,7 @@ class NotificationSpeechFormatterTest {
             isOwner = true,
             address = "Thưa ngài"
         )
-        assertEquals("Thưa ngài, có tin nhắn từ Messenger của Lan: Mai họp lúc 9 giờ nhé", shortMsg)
+        assertEquals("Thưa ngài, Lan vừa nhắn: Mai họp lúc 9 giờ nhé", shortMsg)
 
         val longText = "Hôm nay chúng ta sẽ họp bàn rất kỹ về kế hoạch triển khai tính năng mới trong quý tới cùng toàn bộ đội ngũ kỹ thuật và sản phẩm."
         val longMsg = NotificationSpeechFormatter.formatSpeech(
@@ -93,7 +93,7 @@ class NotificationSpeechFormatterTest {
             isOwner = true,
             address = "Thưa ngài"
         )
-        assertTrue(longMsg!!.startsWith("Thưa ngài, có tin nhắn từ Zalo của Sếp:"))
+        assertTrue(longMsg!!.startsWith("Thưa ngài, Sếp vừa nhắn:"))
         assertTrue(longMsg.endsWith("..."))
     }
 }

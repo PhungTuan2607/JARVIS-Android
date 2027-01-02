@@ -11,7 +11,8 @@ import javax.crypto.spec.SecretKeySpec
 
 object BackupCipher {
 
-    private const val MAGIC = "JARVIS_BACKUP_V1"
+    private const val MAGIC_V1 = "JARVIS_BACKUP_V1"
+    private const val MAGIC_V2 = "JARVIS_BACKUP_V2"
     private const val SALT_SIZE = 16
     private const val IV_SIZE = 12
     private const val KEY_LENGTH = 256
@@ -32,7 +33,7 @@ object BackupCipher {
         cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
 
         val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-        val magicBytes = MAGIC.toByteArray(Charsets.UTF_8)
+        val magicBytes = MAGIC_V2.toByteArray(Charsets.UTF_8)
 
         val buffer = ByteBuffer.allocate(magicBytes.size + SALT_SIZE + IV_SIZE + cipherText.size)
         buffer.put(magicBytes)
@@ -44,16 +45,19 @@ object BackupCipher {
     }
 
     fun decrypt(encryptedBytes: ByteArray, password: String): String {
-        val magicBytes = MAGIC.toByteArray(Charsets.UTF_8)
-        if (encryptedBytes.size < magicBytes.size + SALT_SIZE + IV_SIZE) {
+        val v2Magic = MAGIC_V2.toByteArray(Charsets.UTF_8)
+        val v1Magic = MAGIC_V1.toByteArray(Charsets.UTF_8)
+        if (encryptedBytes.size < v2Magic.size + SALT_SIZE + IV_SIZE) {
             throw IllegalArgumentException("Invalid backup payload size")
         }
 
         val buffer = ByteBuffer.wrap(encryptedBytes)
-        val header = ByteArray(magicBytes.size)
+        val header = ByteArray(v2Magic.size)
         buffer.get(header)
 
-        if (!header.contentEquals(magicBytes)) {
+        val isV2 = header.contentEquals(v2Magic)
+        val isV1 = header.contentEquals(v1Magic)
+        if (!isV2 && !isV1) {
             throw IllegalArgumentException("Invalid magic header")
         }
 
@@ -66,12 +70,19 @@ object BackupCipher {
         val cipherText = ByteArray(buffer.remaining())
         buffer.get(cipherText)
 
+        if (isV2) {
+            val secretKey = deriveKey(password, salt, ITERATION_COUNT)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+            return String(cipher.doFinal(cipherText), Charsets.UTF_8)
+        }
+
         return try {
             val secretKey = deriveKey(password, salt, ITERATION_COUNT)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
             String(cipher.doFinal(cipherText), Charsets.UTF_8)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             val secretKeyLegacy = deriveKey(password, salt, LEGACY_ITERATION_COUNT)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, secretKeyLegacy, GCMParameterSpec(128, iv))
@@ -82,7 +93,15 @@ object BackupCipher {
     private fun deriveKey(password: String, salt: ByteArray, iterations: Int = ITERATION_COUNT): SecretKey {
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         val spec = PBEKeySpec(password.toCharArray(), salt, iterations, KEY_LENGTH)
-        val keyBytes = factory.generateSecret(spec).encoded
-        return SecretKeySpec(keyBytes, "AES")
+        val keyBytes = try {
+            factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+        return try {
+            SecretKeySpec(keyBytes, "AES")
+        } finally {
+            keyBytes.fill(0)
+        }
     }
 }

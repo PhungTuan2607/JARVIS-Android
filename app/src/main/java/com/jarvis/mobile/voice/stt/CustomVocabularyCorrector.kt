@@ -22,7 +22,24 @@ class CustomVocabularyCorrector(
             "MySQL" to listOf("mai es quyl", "mai es kiu en", "mai ét quy en", "mai-es-kiu-en"),
             "GitHub" to listOf("gít háp", "gít hớp", "git hap"),
             "Android" to listOf("an roi", "ăn roi", "an droi"),
-            "Gemini" to listOf("ge mi ni", "ghe mi ni")
+            "Gemini" to listOf("ge mi ni", "ghe mi ni"),
+            "DeepSeek" to listOf("dipsic", "đít xích", "đi ship", "đíp xích", "đíp sích", "dip sic", "dip seek", "clip sex", "deep sick"),
+            "SpaceX" to listOf("space x", "sờ pây ích", "spây ích", "speak x", "spây x", "sờ péc ích"),
+            "Anthropic" to listOf("ăn rubik", "an tro pic", "an thô píc", "an-trô-píc", "anthropic", "ăn trô píc", "an tho píc"),
+            "Elon Musk" to listOf("y lò mote", "i lon mớt", "i lon mút", "ê lon mớt", "elon mot", "i lòn mớt"),
+            "OpenAI" to listOf("open ai", "âu pần ây ai", "ô pần ây ai", "ô pân ai"),
+            "ChatGPT" to listOf("chat gpt", "chát gi pi ti", "chát gờ pê tê", "chát ji pi ti"),
+            "Claude" to listOf("clót", "clau đơ", "clâu", "claud"),
+            "Qwen" to listOf("quên", "cờ quen", "quy en"),
+            "Llama" to listOf("la ma", "lơ la ma"),
+            "Mistral" to listOf("mít trò", "mít trồ", "mis tral"),
+            "Perplexity" to listOf("pơ pléc xi ti", "pơ plếch xi ti"),
+            "Nvidia" to listOf("en vi đi a", "nờ vi đi a", "in vi đi a"),
+            "Microsoft" to listOf("mai cờ rô xốp", "mai crô sọp", "mai cô xốp"),
+            "Grok" to listOf("gờ róc", "gróc", "gờ rốc"),
+            "xAI" to listOf("x ai", "ích ây ai"),
+            "Cursor" to listOf("cơ sơ", "cơ sờ", "cớt sơ"),
+            "Copilot" to listOf("cô pai lợt", "co pai lót", "cô pai lót")
         )
     }
 

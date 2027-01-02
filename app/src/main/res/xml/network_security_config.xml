@@ -5,4 +5,17 @@
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <!--
+      Certificate Pinning template cho bản release (kèm backup pin & ngày hết hạn để xoay chứng chỉ an toàn):
+      Chỉ bật <pin-set> sau khi đã trích xuất SPKI SHA-256 thực tế bằng openssl từ backend proxy / endpoint cố định.
+      Ví dụ:
+      <domain-config cleartextTrafficPermitted="false">
+          <domain includeSubdomains="true">api.your-jarvis-proxy.example</domain>
+          <pin-set expiration="2027-12-31">
+              <pin digest="SHA-256">PRIMARY_SPKI_SHA256_BASE64=</pin>
+              <pin digest="SHA-256">BACKUP_SPKI_SHA256_BASE64=</pin>
+          </pin-set>
+      </domain-config>
+      Lưu ý: Không pin cứng Google leaf cert của generativelanguage.googleapis.com vì Google xoay chứng chỉ thường xuyên.
+    -->
 </network-security-config>

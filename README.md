@@ -21,16 +21,21 @@ Trợ lý AI cá nhân trên Android viết bằng **Kotlin** và **Jetpack Comp
 - **Modularization (`tools/handlers/`):** Đã bắt đầu tách các handler/helper độc lập từ `ToolExecutor.kt` (`WeatherToolHandler`, `DurationToolUtils`, `ToolArgsSupport`).
 
 ### 3. Bảo mật & Quyền riêng tư
-- **Mã hóa toàn bộ database:** `JarvisDatabase` và `SpeakersDatabase` đều dùng **SQLCipher** (`SupportFactory`), mật khẩu quản lý bởi `DatabasePassphraseManager` và bật `exportSchema = true`.
+- **Mã hóa toàn bộ database:** `JarvisDatabase` và `SpeakersDatabase` đều dùng **SQLCipher** (`net.zetetic:sqlcipher-android:4.22.0@aar`, `SupportOpenHelperFactory`), mật khẩu quản lý bởi `DatabasePassphraseManager` và bật `exportSchema = true`.
 - **Sinh trắc học đa lớp:**
   - Face ID cục bộ 2 ID với **Qualcomm AI Hub MobileFaceNet** (`app/src/main/assets/models/face_embedding.onnx`).
   - `BiometricPrompt` (Class 3) cho các thao tác nhạy cảm (`LEVEL_2_SENSITIVE`).
-- **Lọc dữ liệu nhạy cảm & mạng:** `SensitiveDataFilter`, `network_security_config.xml` (chặn cleartext HTTP), bật R8/ProGuard & `shrinkResources` cho bản `release`.
-- **Lưu ý credentials:** Bản `debug` đọc `GEMINI_API_KEY` / `TAVILY_API_KEY` từ `local.properties` (không commit file này). Bản `release` để mặc định rỗng cho tới khi có backend token exchange.
+- **Lọc dữ liệu nhạy cảm & mạng:** `SensitiveDataFilter`, `network_security_config.xml` (chặn cleartext HTTP, kèm template certificate pinning có `expiration` để xoay pin an toàn cho backend proxy), bật R8/ProGuard & `shrinkResources` cho bản `release`.
+- **Quản lý credentials (`ApiCredentialProvider`):** Bản `debug` đọc `GEMINI_API_KEY` / `TAVILY_API_KEY` từ `local.properties` (không commit). Bản `release` để mặc định rỗng cho tới khi triển khai backend token exchange qua `ApiCredentialProvider`.
+- **Tương thích 16 KB page size (Android 15/16+):** Đã nâng cấp `net.zetetic:sqlcipher-android:4.22.0@aar`, `com.microsoft.onnxruntime:onnxruntime-android:1.32.0`, `androidx.graphics:graphics-path:1.1.0`, `androidx.datastore:datastore-preferences:1.3.0`, `androidx.sqlite:sqlite-ktx:2.7.0`.
 
 ### 4. Giao diện & Trải nghiệm (UI/UX)
-- **HUD Orb & Radial Menu:** Vòng hạt động, phụ đề trực tiếp, kéo xuống xem lịch sử chat.
-- **Nút nhanh vùng ngón cái:** Nút **NÓI NGAY / DỪNG NÓI** ở đáy màn hình để thao tác một tay.
+- **HUD Orb & Radial Menu:** Vòng hạt động, phụ đề trực tiếp, kéo xuống xem lịch sử chat; cảnh mở app (`IntroScene`) chỉ chạy 1 lần khi khởi động.
+- **Design Tokens (`JarvisTheme.kt` & `HomeColors.kt`):** Đồng bộ `Typography`, `Shapes` và tăng độ tương phản `JC.TextDim` / `JC.IconDim` trên nền tối.
+- **Nâng cấp các panel chức năng:**
+  - `KeyboardPanel`: nhập đa dòng (`maxLines = 4`), nút **Dừng** khi đang `Thinking`/`Speaking`, nút **Sao chép** & **Đọc lại (TTS)** trên bong bóng trợ lý, vùng chạm `48.dp` cho nút xóa ảnh.
+  - `WakePanel`: tách logic kiểm tra quyền sang `PermissionStatusHelper`, tự refresh khi `ON_RESUME`, hiển thị bộ đếm `X/6` và tự thu gọn khi đã cấp đủ.
+  - `JarvisHomeScreen`: thay tự bật lại mic khi gặp lỗi bằng 2 nút **Thử lại** / **Chế độ Local**; `OwnerSessionBadge` hỗ trợ bấm để xác thực/mở tương tác chủ nhân.
 - **World Tree LogPanel**, Enrollment Wizard (giọng nói & khuôn mặt), **HealthPanel** (Health Connect), **MemoryPanel**, **PrivacyPanel**, Dynamic Island/Floating Wake Overlay.
 
 ## Cấu trúc chính
@@ -80,4 +85,4 @@ TAVILY_API_KEY=your_key_for_debug_only
 
 ## Tài liệu liên quan & Lộ trình
 - [AUDIT_REPORT.md](AUDIT_REPORT.md): Báo cáo audit bảo mật & kỹ thuật.
-- [TECH_DEBT.md](TECH_DEBT.md): Nợ kỹ thuật đã xử lý và kế hoạch refactor dài hạn (tiếp tục tách God classes, phá phụ thuộc vòng bằng DI, đồng bộ 3 test `LocalBrainTest`).
+- [TECH_DEBT.md](TECH_DEBT.md): Nợ kỹ thuật đã xử lý và kế hoạch refactor dài hạn (tiếp tục tách God classes, phá phụ thuộc vòng bằng DI, đồng bộ các test liên quan).

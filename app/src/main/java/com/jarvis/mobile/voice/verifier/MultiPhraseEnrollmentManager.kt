@@ -95,7 +95,7 @@ class MultiPhraseEnrollmentManager(
         context: Context,
         speakersDb: SpeakersDatabase,
         phrasesPcmList: List<List<ByteArray>>,
-        speakerName: String = "Chủ nhân 1",
+        speakerName: String = "Hồ sơ 1",
         ownerId: Int = 1,
         qaAnswers: List<String> = emptyList(),
         thresholdOverride: Float? = null,

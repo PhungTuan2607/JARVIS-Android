@@ -112,10 +112,14 @@ class SystemHealthMonitorService : Service() {
 
     private fun buildNotification(contentText: String) =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_dialog_info)
-            .setContentTitle("JARVIS Real-time Health Monitor")
+            .setSmallIcon(com.jarvis.mobile.R.drawable.ic_stat_jarvis)
+            .setColor(0xFF3FA9FF.toInt())
+            .setContentTitle("J.A.R.V.I.S · Giám sát thiết bị")
             .setContentText(contentText)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setOngoing(true)
             .build()
 

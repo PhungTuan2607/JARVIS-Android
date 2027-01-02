@@ -50,7 +50,7 @@ class PersonaPromptsTest {
         val prompt = PersonaPrompts.buildCompactSystemPrompt(ctx)
         assertTrue(prompt.contains("ngài"))
         assertTrue(prompt.contains("end_conversation"))
-        assertTrue(prompt.contains("không dùng từ \"ạ\""))
+        assertTrue(prompt.lowercase().contains("không dùng từ \"ạ\""))
         assertTrue(prompt.length < 750)
     }
 

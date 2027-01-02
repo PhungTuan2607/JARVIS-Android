@@ -15,8 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import net.sqlcipher.database.SQLiteDatabase
-import net.sqlcipher.database.SupportFactory
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -70,9 +69,9 @@ class MemoryWriteAndroidTest {
     }
 
     private fun createCleanDatabase(context: android.content.Context): JarvisDatabase {
-        SQLiteDatabase.loadLibs(context)
+        System.loadLibrary("sqlcipher")
         return Room.inMemoryDatabaseBuilder(context, JarvisDatabase::class.java)
-            .openHelperFactory(SupportFactory("memory-write-test-key".toByteArray()))
+            .openHelperFactory(SupportOpenHelperFactory("memory-write-test-key".toByteArray()))
             .allowMainThreadQueries()
             .build()
     }

@@ -64,8 +64,9 @@ class TimerReceiver : BroadcastReceiver() {
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("J.A.R.V.I.S Hẹn giờ")
+            .setSmallIcon(com.jarvis.mobile.R.drawable.ic_stat_jarvis)
+            .setColor(0xFFFF8A3D.toInt())
+            .setContentTitle("J.A.R.V.I.S · Hẹn giờ")
             .setContentText(contentText)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

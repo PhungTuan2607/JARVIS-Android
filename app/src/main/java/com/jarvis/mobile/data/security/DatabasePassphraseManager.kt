@@ -7,8 +7,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
-import net.sqlcipher.database.SQLiteDatabase
-import net.sqlcipher.database.SupportFactory
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -59,10 +59,11 @@ object DatabasePassphraseManager {
             )
         }
 
-        // Generate new 32-byte random ASCII passphrase
-        val randomBytes = ByteArray(24)
+        // Generate new 256-bit (32-byte) random passphrase
+        val randomBytes = ByteArray(32)
         SecureRandom().nextBytes(randomBytes)
         val rawPassphrase = Base64.encodeToString(randomBytes, Base64.NO_WRAP).toByteArray(Charsets.UTF_8)
+        randomBytes.fill(0)
 
         try {
             val (encryptedBytes, iv) = encryptPassphrase(rawPassphrase)
@@ -120,8 +121,9 @@ object DatabasePassphraseManager {
         return cipher.doFinal(encryptedBytes)
     }
 
-    fun createSupportOpenHelperFactory(passphrase: ByteArray): SupportFactory {
-        return SupportFactory(passphrase)
+    fun createSupportOpenHelperFactory(passphrase: ByteArray): SupportOpenHelperFactory {
+        System.loadLibrary("sqlcipher")
+        return SupportOpenHelperFactory(passphrase)
     }
 
     /**
@@ -132,7 +134,7 @@ object DatabasePassphraseManager {
         val dbFile = context.getDatabasePath(dbName)
         if (!dbFile.exists() || dbFile.length() == 0L) return
 
-        SQLiteDatabase.loadLibs(context)
+        System.loadLibrary("sqlcipher")
 
         // Probe the SQLite file header instead of opening a possibly-encrypted DB with the
         // platform SQLiteDatabase. Opening ciphertext with the default corruption handler can
@@ -164,7 +166,7 @@ object DatabasePassphraseManager {
             val nullFactory: SQLiteDatabase.CursorFactory? = null
             val passStr = String(passphrase, Charsets.UTF_8)
 
-            val targetDb = SQLiteDatabase.openOrCreateDatabase(encryptedDbFile.absolutePath, passStr, nullFactory)
+            val targetDb = SQLiteDatabase.openOrCreateDatabase(encryptedDbFile.absolutePath, passStr, nullFactory, null)
             encryptedDb = targetDb
             runCatching {
                 targetDb.rawQuery("PRAGMA journal_mode=DELETE", null).use { it.moveToFirst() }
@@ -236,7 +238,7 @@ object DatabasePassphraseManager {
             deleteDatabaseArtifacts(encryptedDbFile, deleteMain = false)
 
             // Verify the temporary encrypted DB before touching the plaintext original.
-            val verifyDb = SQLiteDatabase.openDatabase(encryptedDbFile.absolutePath, passStr, nullFactory, SQLiteDatabase.OPEN_READONLY)
+            val verifyDb = SQLiteDatabase.openDatabase(encryptedDbFile.absolutePath, passStr, nullFactory, SQLiteDatabase.OPEN_READONLY, null)
             try {
                 verifyDb.rawQuery("SELECT count(*) FROM sqlite_master", null).use { cursor ->
                     if (!cursor.moveToFirst()) throw IOException("Encrypted schema verification failed")
@@ -254,7 +256,7 @@ object DatabasePassphraseManager {
                 backupFile.renameTo(dbFile)
                 throw IOException("Cannot move encrypted database into place")
             }
-            val finalCheck = SQLiteDatabase.openDatabase(dbFile.absolutePath, passStr, nullFactory, SQLiteDatabase.OPEN_READONLY)
+            val finalCheck = SQLiteDatabase.openDatabase(dbFile.absolutePath, passStr, nullFactory, SQLiteDatabase.OPEN_READONLY, null)
             try {
                 finalCheck.rawQuery("SELECT count(*) FROM sqlite_master", null).use { cursor ->
                     if (!cursor.moveToFirst()) throw IOException("Final encrypted schema verification failed")

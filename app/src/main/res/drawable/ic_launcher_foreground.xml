@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft radial glow behind the core -->
+    <path android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="26"
+                android:type="radial">
+                <item android:color="#5500E0B0" android:offset="0.0" />
+                <item android:color="#2E3FA9FF" android:offset="0.55" />
+                <item android:color="#0003070D" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Outer segmented HUD orbital ring (radius 30, center 54,54) -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M54,24 A30,30 0 0,1 78.2,36.3"
+        android:strokeColor="#8CCBFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.0" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M82.4,44.4 A30,30 0 0,1 80.5,68.2"
+        android:strokeColor="#8CCBFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.0" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M73.5,76.8 A30,30 0 0,1 46.8,83.1"
+        android:strokeColor="#8CCBFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.0" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M36.5,78.4 A30,30 0 0,1 25.0,61.8"
+        android:strokeColor="#8CCBFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.0" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M24.2,50.8 A30,30 0 0,1 43.2,26.0"
+        android:strokeColor="#8CCBFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.0" />
+
+    <!-- Subtle outer micro-dots for radar precision -->
+    <path
+        android:fillColor="#8CCBFF"
+        android:pathData="M48.5,24.5 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+    <path
+        android:fillColor="#8CCBFF"
+        android:pathData="M80.9,40.0 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+    <path
+        android:fillColor="#8CCBFF"
+        android:pathData="M41.3,81.1 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+
+    <!-- Inner bold segmented HUD orbital ring (radius 23, center 54,54) -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M40.8,35.2 A23,23 0 0,1 74.1,42.7"
+        android:strokeColor="#3FA9FF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M76.5,49.4 A23,23 0 0,1 55.6,76.9"
+        android:strokeColor="#3FA9FF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M48.6,76.4 A23,23 0 0,1 35.1,40.8"
+        android:strokeColor="#3FA9FF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+
+    <!-- Luminous spherical AI core (radius 14.5, center 54,54) -->
+    <path android:pathData="M54,39.5 A14.5,14.5 0 1,1 53.99,39.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="66"
+                android:endY="66"
+                android:startX="42"
+                android:startY="42"
+                android:type="linear">
+                <item android:color="#3FA9FF" android:offset="0.0" />
+                <item android:color="#23C8E0" android:offset="0.52" />
+                <item android:color="#00E0B0" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner subtle top-left specular highlight -->
+    <path android:pathData="M54,41 A13,13 0 1,1 53.99,41 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="49"
+                android:centerY="48"
+                android:gradientRadius="16"
+                android:type="radial">
+                <item android:color="#40FFFFFF" android:offset="0.0" />
+                <item android:color="#00FFFFFF" android:offset="0.7" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

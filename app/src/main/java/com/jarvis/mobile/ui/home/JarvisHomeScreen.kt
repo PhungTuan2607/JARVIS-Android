@@ -179,10 +179,11 @@ fun JarvisHomeScreen(
     val ti = intro.value
     val introRunning = ti < INTRO_END
     val introText = remember { buildIntroText() }
+    val introScratch = remember { IntroScratch() }
     fun skipIntro() {
         if (!introRunning) return
         scope.launch {
-            intro.snapTo(INTRO_END)
+            intro.animateTo(INTRO_END, tween(250, easing = FastOutSlowInEasing))
             IntroGate.played = true
         }
     }
@@ -322,7 +323,8 @@ fun JarvisHomeScreen(
         val iP = if (introRunning) introSmooth(9.2f, 10.6f, ti) else 1f
         val iL = if (introRunning) introSmooth(9.3f, 10.7f, ti) else 1f
         val iC = if (introRunning) introSmooth(9.6f, 11.2f, ti) else 1f
-        val s = lerpF(1f, openOrb / orbSize, ep) * lerpF(1f, 0.74f, mmE) * lerpF(1f, 0.6f, pe)
+        // Khóa kích thước Orb cố định 100% xuyên suốt Intro → Standby → Mở menu
+        val s = lerpF(1f, openOrb / orbSize, ep) * lerpF(1f, 0.6f, pe)
         val cy = lerp(cyClosed, cyOpen, ep)
         val captionTop = cyClosed + orbSize / 2f + 34.dp
         val listTop = cyOpen + openOrb / 2f + 32.dp
@@ -333,6 +335,7 @@ fun JarvisHomeScreen(
         if (!introRunning && shownPanel == null) {
             OwnerSessionBadge(
                 isActive = isOwnerSessionActive,
+                onClick = actions::onOpenOwnerVerification,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 8.dp, end = 12.dp)
@@ -399,21 +402,10 @@ fun JarvisHomeScreen(
 
         // Phụ đề
         val errorText = (ui.state as? JarvisState.Error)?.message
-        var lastErrorAutoRetryAt by remember { mutableLongStateOf(0L) }
-        LaunchedEffect(ui.state) {
-            if (ui.state is JarvisState.Error) {
-                val now = System.currentTimeMillis()
-                if (now - lastErrorAutoRetryAt > 10_000L) {
-                    lastErrorAutoRetryAt = now
-                    delay(2000.milliseconds)
-                    actions.onMic()
-                }
-            }
-        }
         val thinkingPrompt = (ui.state as? JarvisState.Thinking)?.prompt
         val userLine = ui.partialText.ifBlank { shownTurn.user }
         val rawReply = if (errorText != null) {
-            "Vừa có lỗi: $errorText\nĐang tự bật lại mic…"
+            "Vừa có lỗi: $errorText"
         } else if (thinkingPrompt?.isNotBlank() == true) thinkingPrompt
             else if (ui.partialText.isNotBlank()) ""
             else shownTurn.reply
@@ -458,6 +450,37 @@ fun JarvisHomeScreen(
                     modifier = Modifier.onGloballyPositioned { anchors.captionReply = it.centerInBox() },
                 )
             }
+            if (errorText != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 6.dp),
+                ) {
+                    Text(
+                        "Thử lại",
+                        color = JC.OnBlue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(JC.Blue)
+                            .clickable(onClick = actions::onMic)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    Text(
+                        "Chế độ Local",
+                        color = JC.BlueLight,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .border(1.dp, JC.BorderOn, RoundedCornerShape(50))
+                            .background(JC.Card)
+                            .clickable(onClick = actions::onSwitchToLocalMode)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
         }
 
         // Danh sách chat khi kéo xuống
@@ -495,7 +518,7 @@ fun JarvisHomeScreen(
         Canvas(Modifier.fillMaxSize()) {
             val t = clock()
             val c = Offset(size.width / 2f, cy.toPx())
-            if (introRunning) drawIntroScene(introText, ti, c.x, c.y, dp1, tint)
+            if (introRunning) drawIntroScene(introText, ti, c.x, c.y, dp1, tint, introScratch)
             val a = (1 - pe) * iP
             if (a > 0.01f) {
                 drawContext.canvas.saveLayer(Rect(Offset.Zero, size), Paint().apply { alpha = a })
@@ -533,25 +556,20 @@ fun JarvisHomeScreen(
 
         // Nội dung panel
         shownPanel?.let { sp ->
-            val logDocked = sp == HomePanel.Log && pan.value >= 0.99f
+            val docked = pan.value >= 0.99f
             Box(
                 Modifier
                     .fillMaxSize()
-                    // LogPanel đặt top = 76.dp (đúng đáy nút ( ↺ ) ở 48.dp + bán kính 28.dp)
-                    // để sợi wobble nằm 100% trong khung, không bao giờ bị cắt khi alpha < 1f.
-                    .padding(top = if (sp == HomePanel.Log) 76.dp else 96.dp)
-                    .graphicsLayer {
-                        if (sp == HomePanel.Log) {
-                            alpha = 1f
-                            translationY = 0f
-                        } else {
-                            alpha = introSmooth(0.35f, 1f, pan.value)
-                            translationY = (36.dp * (1 - pe)).toPx()
-                        }
-                    },
+                    // Tất cả panel đều đặt top = 76.dp (đúng đáy nút vệ tinh ở 48.dp + bán kính 28.dp)
+                    // để sợi wobble nằm 100% trong khung, không bao giờ bị cắt.
+                    .padding(top = 76.dp),
             ) {
                 when (sp) {
-                    HomePanel.Wake -> WakePanel(ui.wake, actions::onWakeChange)
+                    HomePanel.Wake -> WakePanel(
+                        s = ui.wake,
+                        onChange = actions::onWakeChange,
+                        isDocked = docked,
+                    )
                     HomePanel.Voice -> VoicePanel(
                         s = ui.voice,
                         sttEngine = ui.sttEngine,
@@ -559,22 +577,31 @@ fun JarvisHomeScreen(
                         onSttEngineChange = actions::onSttEngineChange,
                         onVoiceProfileSelected = actions::onVoiceProfileSelected,
                         onAddVocabulary = actions::onAddVocabulary,
-                        onDeleteOwnerVoice = actions::onDeleteOwnerVoice,
-                        onCancelOwnerEnrollment = actions::onCancelOwnerEnrollment,
-                        isOwnerVoiceEnrolled = isOwnerVoiceEnrolled,
-                        ownerList = ui.ownerList,
-                        wizardState = wizardState,
-                        onOpenEnrollmentWizard = actions::onOpenEnrollmentWizard,
-                        onMeasureEnrollmentNoise = actions::onMeasureEnrollmentNoise,
-                        onProceedToEnrollmentSamples = actions::onProceedToEnrollmentSamples,
-                        onRecordEnrollmentSample = actions::onRecordEnrollmentSample,
-                        onNextEnrollmentSampleOrCalibrate = actions::onNextEnrollmentSampleOrCalibrate,
-                        onRunEnrollmentCalibrationTest = actions::onRunEnrollmentCalibrationTest,
-                        onConfirmSaveEnrollment = actions::onConfirmSaveEnrollment
+                        onTestVoice = { actions.onSpeakMessage("Xin chào, tôi là J.A.R.V.I.S.") },
+                        isDocked = docked,
                     )
-                    HomePanel.Keyboard -> KeyboardPanel(ui, actions)
-                    HomePanel.NewChat -> NewChatPanel(ui.currentSession, ui.messages.size) { actions.onNewSession(); closeAll() }
-                    HomePanel.Log -> LogPanel(ui, actions, onResumed = ::closeAll, isDocked = logDocked)
+                    HomePanel.Keyboard -> KeyboardPanel(
+                        ui = ui,
+                        actions = actions,
+                        onClose = ::closeAll,
+                        isDocked = docked,
+                    )
+                    HomePanel.NewChat -> NewChatPanel(
+                        current = ui.currentSession,
+                        messageCount = ui.messages.size,
+                        onNew = { actions.onNewSession(); closeAll() },
+                        onBack = ::closeAll,
+                        isDocked = docked,
+                    )
+                    HomePanel.Log -> LogPanel(
+                        ui = ui,
+                        actions = actions,
+                        onResumed = ::closeAll,
+                        isDocked = docked,
+                        isOwnerSessionActive = isOwnerSessionActive,
+                        isOwnerVoiceEnrolled = isOwnerVoiceEnrolled,
+                        wizardState = wizardState,
+                    )
                 }
             }
         }
@@ -649,8 +676,8 @@ fun JarvisHomeScreen(
                 Modifier
                     .offset { IntOffset((wPx / 2 - 42.dp.toPx()).roundToInt(), (cy.toPx() - 42.dp.toPx()).roundToInt()) }
                     .size(84.dp)
-                    .graphicsLayer { alpha = km * (1 - pe); val sc = 0.5f + 0.5f * km; scaleX = sc; scaleY = sc }
-                    .background(JC.Blue.copy(alpha = 0.16f), CircleShape)
+                    .graphicsLayer { alpha = km * (1 - pe) * 0.55f; val sc = 0.5f + 0.5f * km; scaleX = sc; scaleY = sc }
+                    .background(JC.Blue.copy(alpha = 0.14f), CircleShape)
                     .padding(6.dp)
                     .background(JC.Blue, CircleShape)
                     .clickable(enabled = mm > 0.6f && shownPanel == null) { menuOpen = false; actions.onMic() }
@@ -659,46 +686,8 @@ fun JarvisHomeScreen(
             ) { Icon(Icons.Filled.Mic, contentDescription = null, tint = JC.OnBlue, modifier = Modifier.size(30.dp)) }
         }
 
-        // Nút nhanh Wake/Mic ở vùng ngón cái (1/3 dưới màn hình) khi menu đóng
-        if (!introRunning && shownPanel == null && !menuOpen && p < 0.05f) {
-            val isSpeaking = orbState == OrbState.Speaking
-            Row(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 22.dp)
-                    .graphicsLayer { alpha = (1f - introSmooth(0f, 0.05f, p)) * (1f - pe) * iC }
-                    .clip(CircleShape)
-                    .background(JC.Blue.copy(alpha = 0.14f))
-                    .border(1.dp, tint.copy(alpha = 0.45f), CircleShape)
-                    .clickable {
-                        if (isSpeaking) actions.onStopSpeaking() else actions.onMic()
-                    }
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                    .semantics {
-                        contentDescription = if (isSpeaking) "Dừng nói" else "Kích hoạt giọng nói"
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Mic,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = if (isSpeaking) "DỪNG NÓI" else "NÓI NGAY",
-                    color = tint,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 12.sp,
-                    letterSpacing = 2.sp,
-                )
-            }
-        }
-
-        // Chạm bất kỳ đâu trong cảnh mở = bỏ qua
-        if (introRunning && ti < 9.2f) {
+        // Chạm bất kỳ đâu trong cảnh mở = bỏ qua (chuyển mượt 250ms)
+        if (introRunning && ti < INTRO_END - 0.1f) {
             Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { skipIntro() })
         }
 
@@ -719,7 +708,7 @@ fun JarvisHomeScreen(
                     formatApprovalMessage(pendingBioAction.toolName, pendingBioAction.argsJson)
                 }
                 val ok = helper.authenticate(
-                    title = "Xác thực chủ nhân",
+                    title = "Xác minh danh tính",
                     subtitle = desc,
                     description = "Vui lòng xác thực vân tay/khuôn mặt/PIN để tiếp tục."
                 )
@@ -800,7 +789,11 @@ internal fun formatApprovalMessage(toolName: String, jsonPayload: String): Strin
 }
 
 @Composable
-private fun OwnerSessionBadge(isActive: Boolean, modifier: Modifier = Modifier) {
+private fun OwnerSessionBadge(
+    isActive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val label = stringResource(
         if (isActive) R.string.owner_session_active else R.string.owner_session_expired
     )
@@ -809,6 +802,7 @@ private fun OwnerSessionBadge(isActive: Boolean, modifier: Modifier = Modifier) 
             .clip(RoundedCornerShape(50))
             .background(if (isActive) Color(0xFF123B35) else Color(0xFF263244))
             .border(1.dp, if (isActive) Color(0xFF36C99A) else Color(0xFF627087), RoundedCornerShape(50))
+            .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)

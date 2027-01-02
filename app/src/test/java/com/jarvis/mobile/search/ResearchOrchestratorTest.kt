@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
@@ -50,7 +51,7 @@ class ResearchOrchestratorTest {
             SearchResult(sourceId = "s1", title = "Tesla Specs", url = "https://tesla.com", snippet = "Tesla Model 3 giá 1 tỷ", provider = "fake"),
             SearchResult(sourceId = "s2", title = "VinFast Specs", url = "https://vinfast.vn", snippet = "VinFast VF8 giá 1.1 tỷ", provider = "fake")
         )
-        whenever(searchOrchestrator.search(any())).thenReturn(fakeSearchHits)
+        whenever(searchOrchestrator.search(any(), anyOrNull(), anyOrNull())).thenReturn(fakeSearchHits)
 
         val planJson = """
             {
@@ -107,7 +108,7 @@ class ResearchOrchestratorTest {
     fun conductResearchHandlesLlmFailuresWithFallbacks() = runBlocking {
         val userQuery = "So sánh chi tiết iPhone và Samsung"
 
-        whenever(searchOrchestrator.search(any())).thenReturn(emptyList())
+        whenever(searchOrchestrator.search(any(), anyOrNull(), anyOrNull())).thenReturn(emptyList())
         whenever(modelRouter.routeAndGenerate(any<LlmRequest>(), any(), any())).thenThrow(RuntimeException("LLM Unavailable"))
 
         val report = orchestrator.conductResearch(userQuery)

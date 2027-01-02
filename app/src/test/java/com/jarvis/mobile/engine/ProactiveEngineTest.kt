@@ -128,7 +128,8 @@ class ProactiveEngineTest {
         val request = LlmRequest(
             prompt = "Pin yếu 15%",
             source = "PROACTIVE",
-            channel = "background"
+            channel = "background",
+            preferLocal = true
         )
 
         val routed = router.routeAndGenerate(request)

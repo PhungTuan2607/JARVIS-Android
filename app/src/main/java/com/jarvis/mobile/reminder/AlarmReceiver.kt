@@ -107,7 +107,8 @@ class AlarmReceiver : BroadcastReceiver() {
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_lock_idle_alarm)
+            .setSmallIcon(com.jarvis.mobile.R.drawable.ic_stat_jarvis)
+            .setColor(0xFFFF8A3D.toInt())
             .setContentTitle(title)
             .setContentText(notificationText)
             .setCategory(NotificationCompat.CATEGORY_ALARM)

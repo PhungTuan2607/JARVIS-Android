@@ -4,22 +4,22 @@ Phạm vi: `app/src/main/java/com/jarvis/mobile/`, Android manifest và cấu h�
 
 ## Findings Summary
 
-| ID | Vấn đề | Mức độ | Nguồn (Codex/NightOwl) | Trạng thái (cập nhật 2026-12-31) |
+| ID | Vấn đề | Mức độ | Nguồn (Codex/NightOwl) | Trạng thái (cập nhật 2027-01-01) |
 |----|--------|--------|------------------------|----------------------------------|
 | F-001 | `AssistantState` không có tham chiếu, có khả năng là dead code | Thấp | Codex | **Đã xử lý** — không còn file/tham chiếu trong `app/src` |
 | F-002 | `AudioRecordWakeWordDetector` không được factory/service khởi tạo | Thấp | Codex | **Đã xử lý** — đã xóa khỏi `app/src` |
 | F-003 | `VoiceConfig` chỉ được khai báo, không thấy sử dụng | Thấp | Codex | **Đã xử lý** — không còn class `VoiceConfig` |
 | F-004 | Logic tính RMS bị lặp ở ba vị trí | Thấp | Codex | **Đã xử lý phần chính** — đã tách `AudioUtils.computeRms` (chỉ còn vài chỗ nội bộ trong `OpenWakeWordDetector`, `ReplaySpoofDetector`) |
 | F-005 | Có hai abstraction STT với API chồng lấn | Trung bình | Codex | **Đã xử lý** — đã bỏ `SpeechToTextEngine.kt`, còn `SttEngine.kt` + `ServiceSttEngine.kt` |
-| F-006 | `VoiceManager` và `JarvisService` cùng điều phối STT/TTS | Cao | Codex | **Chưa xử lý** — `VoiceManager` vẫn còn ở `HomeViewModel.kt:71, 496` (để sau theo lựa chọn) |
-| F-007 | `VoiceState/VoiceStatus` và `JarvisState` cùng biểu diễn trạng thái voice | Cao | Codex | **Chưa xử lý** — đi kèm với `F-006` |
-| F-008 | Gemini API key được đưa vào `BuildConfig` của debug APK | Cao | Codex | **Mở có chủ đích (debug)** — `release` để rỗng `""`; `debug` đọc từ `local.properties` |
+| F-006 | `VoiceManager` và `JarvisService` cùng điều phối STT/TTS | Cao | Codex | **Đã xử lý trong `HomeViewModel`** — bỏ tham chiếu `VoiceManager` khỏi `HomeViewModel.kt`, fallback gọi trực tiếp `SttEngine`/`TextToSpeechEngine` |
+| F-007 | `VoiceState/VoiceStatus` và `JarvisState` cùng biểu diễn trạng thái voice | Cao | Codex | **Đã xử lý trong `HomeViewModel`** — UI phát thẳng `JarvisState` làm nguồn trạng thái duy nhất (`VoiceManager.kt` chỉ còn lại cho unit test legacy) |
+| F-008 | Gemini API key được đưa vào `BuildConfig` của debug APK | Cao | Codex | **Đã thêm contract `ApiCredentialProvider`** — `release` để rỗng `""`; `debug` đọc từ `local.properties` qua `BuildConfigApiCredentialProvider` |
 | F-009 | Gemini Live đặt API key trong URL WebSocket | Cao | Codex | **Đã xử lý** — chuyển sang header `X-Goog-Api-Key` và mask `[REDACTED]` khi log lỗi |
-| F-010 | Chưa có cấu hình network security rõ ràng hoặc certificate pinning | Trung bình | Codex | **Đã xử lý phần chính** — đã thêm `network_security_config.xml` (chặn cleartext HTTP); chưa pinning |
+| F-010 | Chưa có cấu hình network security rõ ràng hoặc certificate pinning | Trung bình | Codex | **Đã xử lý** — chặn cleartext HTTP và bổ sung template `<pin-set>` (kèm `expiration` & backup pin) trong `network_security_config.xml` |
 | F-011 | Ba component được exported cần rà soát bề mặt nhận intent | Trung bình | Codex | **Đã rà soát** — 9 component `exported="true"` đều đúng mục đích Android; 4 service/provider/alias có permission hệ thống; `BootReceiver`/`BatteryReceiver` kiểm tra chặt `intent.action` |
 | F-012 | Release tắt R8 minification; file rules được tham chiếu nhưng không có trong workspace | Trung bình | Codex | **Đã xử lý** — release bật R8/shrinkResources và có `app/proguard-rules.pro` |
 | F-013 | Không phát hiện WebView hoặc deep link trong mã nguồn đã quét | Thông tin | Codex | Đã ghi nhận; không phải lỗ hổng |
-| F-014 | Cơ sở dữ liệu `speakers.db` không cấu hình SQLCipher | Trung bình | Codex | **Đã xử lý** — đã mã hóa toàn DB bằng SQLCipher (`SupportFactory`) và bật `exportSchema = true` |
+| F-014 | Cơ sở dữ liệu `speakers.db` không cấu hình SQLCipher | Trung bình | Codex | **Đã xử lý & nâng cấp 16 KB** — mã hóa toàn DB bằng `net.zetetic:sqlcipher-android:4.22.0@aar` (`SupportOpenHelperFactory`) và bật `exportSchema = true` |
 
 ## Chi tiết từng vấn đề
 

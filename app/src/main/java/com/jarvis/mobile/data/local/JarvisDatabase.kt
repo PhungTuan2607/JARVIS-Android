@@ -63,7 +63,6 @@ import com.jarvis.mobile.data.local.entity.VoiceProfileEntity
 import com.jarvis.mobile.data.security.DatabasePassphraseManager
 import com.jarvis.mobile.data.security.DatabaseCorruptedException
 import android.util.Log
-import net.sqlcipher.database.SupportFactory
 
 @TypeConverters(AgentPlanConverter::class, HealthStatusConverter::class)
 @Database(
@@ -401,7 +400,7 @@ abstract class JarvisDatabase : RoomDatabase() {
                 try {
                     val passphrase = DatabasePassphraseManager.getOrCreatePassphrase(context)
                     DatabasePassphraseManager.migratePlaintextToEncryptedIfNeeded(context, "jarvis_database", passphrase)
-                    val factory = SupportFactory(passphrase)
+                    val factory = DatabasePassphraseManager.createSupportOpenHelperFactory(passphrase)
 
                     val instance = Room.databaseBuilder(
                         context.applicationContext,

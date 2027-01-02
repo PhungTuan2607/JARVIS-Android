@@ -26,31 +26,11 @@ class DotAndOverlayTest {
     }
 
     @Test
-    fun testCornerDotColorSelection() {
-        // Verifying -> Red
-        val verifyingColor = when {
-            true -> WakeOverlayManager.COLOR_RED
-            false -> WakeOverlayManager.COLOR_GREEN
-            else -> WakeOverlayManager.COLOR_WHITE
-        }
-        assertEquals(WakeOverlayManager.COLOR_RED, verifyingColor)
-
-        // Owner -> Green
-        val isVerifying = false
-        val isOwner = true
-        val ownerColor = when {
-            isVerifying -> WakeOverlayManager.COLOR_RED
-            isOwner -> WakeOverlayManager.COLOR_GREEN
-            else -> WakeOverlayManager.COLOR_WHITE
-        }
-        assertEquals(WakeOverlayManager.COLOR_GREEN, ownerColor)
-
-        // Public -> White
-        val publicColor = when {
-            false -> WakeOverlayManager.COLOR_RED
-            false -> WakeOverlayManager.COLOR_GREEN
-            else -> WakeOverlayManager.COLOR_WHITE
-        }
-        assertEquals(WakeOverlayManager.COLOR_WHITE, publicColor)
+    fun testDynamicIslandCanonicalPalette() {
+        assertEquals(0xFF3FA9FF.toInt(), WakeOverlayManager.COLOR_BLUE)
+        assertEquals(0xFF9B5AFF.toInt(), WakeOverlayManager.COLOR_PURPLE)
+        assertEquals(0xFFFF8A3D.toInt(), WakeOverlayManager.COLOR_ORANGE)
+        assertEquals(0xFF00E0B0.toInt(), WakeOverlayManager.COLOR_TEAL)
+        assertEquals(0xFF36C99A.toInt(), WakeOverlayManager.COLOR_GREEN)
     }
 }

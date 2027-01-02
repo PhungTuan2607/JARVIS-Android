@@ -139,7 +139,7 @@ class AuthAndMicLifecycleTest {
             isOwnerActive = false,
             remainingMinutes = 0
         )
-        assertEquals("🎤 Đang xác thực...", verifying)
+        assertEquals("Đang xác thực giọng nói...", verifying)
 
         val ownerActive = JarvisService.formatNotificationStatus(
             state = JarvisState.Standby,
@@ -147,7 +147,16 @@ class AuthAndMicLifecycleTest {
             isOwnerActive = true,
             remainingMinutes = 12
         )
-        assertEquals("🟢 Chủ nhân — phiên còn 12 phút", ownerActive)
+        assertEquals("Đã mở khóa — phiên còn 12 phút", ownerActive)
+
+        val ownerHeadset = JarvisService.formatNotificationStatus(
+            state = JarvisState.Standby,
+            isVerifying = false,
+            isOwnerActive = true,
+            remainingMinutes = 0,
+            isHeadsetPersistent = true
+        )
+        assertEquals("Đã mở khóa — qua tai nghe (không giới hạn)", ownerHeadset)
 
         val publicMode = JarvisService.formatNotificationStatus(
             state = JarvisState.Standby,
@@ -155,7 +164,7 @@ class AuthAndMicLifecycleTest {
             isOwnerActive = false,
             remainingMinutes = 0
         )
-        assertEquals("⚪ Chế độ công khai", publicMode)
+        assertEquals("Chế độ công khai — sẵn sàng nghe lệnh", publicMode)
     }
 
     @Test
@@ -205,6 +214,46 @@ class AuthAndMicLifecycleTest {
         val nonSpeechState = state.copy(source = WakeSource.CLAP)
         assertFalse(nonSpeechState.isValidAt(activeAt + 1_000L))
         assertEquals(0, nonSpeechState.remainingMinutesAt(activeAt + 1_000L))
+    }
+
+    @Test
+    fun ownerSessionHeadsetPersistentBypasses60MinuteAndMaxAgeLimits() {
+        val verifiedAt = 10_000L
+        val ttl = JarvisService.OWNER_SESSION_TTL_MS
+        val maxAge = JarvisService.OWNER_SESSION_MAX_AGE_MS
+
+        val persistentExpiry = JarvisService.computeOwnerExpiresAt(
+            verifiedAtElapsedMs = verifiedAt,
+            lastActivityAtElapsedMs = verifiedAt,
+            ttlMs = ttl,
+            maxAgeMs = maxAge,
+            isHeadsetPersistent = true
+        )
+        assertEquals(Long.MAX_VALUE, persistentExpiry)
+
+        val persistentState = com.jarvis.mobile.voice.service.OwnerSessionState(
+            isAuthenticated = true,
+            ownerId = 1,
+            source = WakeSource.WAKE_WORD,
+            verifiedAtElapsedMs = verifiedAt,
+            lastActivityAtElapsedMs = verifiedAt,
+            expiresAtElapsedMs = persistentExpiry,
+            isHeadsetPersistent = true
+        )
+        // Still valid well past 60m and 4h max age
+        assertTrue(persistentState.isValidAt(verifiedAt + 12L * 60 * 60 * 1000L))
+        assertEquals(Int.MAX_VALUE, persistentState.remainingMinutesAt(verifiedAt + 12L * 60 * 60 * 1000L))
+
+        // After disconnecting trusted headset, downgrading restores the 60m window
+        val disconnectedAt = verifiedAt + 5L * 60 * 60 * 1000L
+        val downgradedState = persistentState.copy(
+            lastActivityAtElapsedMs = disconnectedAt,
+            expiresAtElapsedMs = disconnectedAt + ttl,
+            isHeadsetPersistent = false
+        )
+        assertTrue(downgradedState.isValidAt(disconnectedAt + 59L * 60 * 1000L))
+        assertEquals(1, downgradedState.remainingMinutesAt(disconnectedAt + 59L * 60 * 1000L))
+        assertFalse(downgradedState.isValidAt(disconnectedAt + ttl))
     }
 
     @Test

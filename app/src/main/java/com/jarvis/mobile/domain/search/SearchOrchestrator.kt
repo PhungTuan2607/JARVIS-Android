@@ -6,14 +6,22 @@ import com.jarvis.mobile.domain.model.SearchResult
 class SearchOrchestrator(
     private val providers: List<SearchProvider> = emptyList()
 ) {
-    suspend fun search(query: String): List<SearchResult> {
+    suspend fun search(
+        query: String,
+        timeRange: String? = null,
+        topic: String? = null
+    ): List<SearchResult> {
         val trimmedQuery = query.trim()
         if (trimmedQuery.isEmpty()) return emptyList()
 
         val allResults = mutableListOf<SearchResult>()
         for (provider in providers) {
             try {
-                val results = provider.search(trimmedQuery)
+                val results = if (timeRange.isNullOrBlank() && topic.isNullOrBlank()) {
+                    provider.search(trimmedQuery)
+                } else {
+                    provider.search(trimmedQuery, timeRange = timeRange, topic = topic)
+                }
                 allResults.addAll(results)
             } catch (e: Exception) {
                 Log.w("SearchOrchestrator", "Provider ${provider.id} error: ${e.message}", e)

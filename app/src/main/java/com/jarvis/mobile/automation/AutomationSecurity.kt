@@ -45,7 +45,9 @@ object AutomationSecurity {
     private val COMPONENT_NAME_REGEX = Regex("""^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$""")
 
     private val CONFIRMATION_KEYWORDS = listOf(
-        "xóa", "delete", "gửi", "send", "đăng", "post", "chuyển", "thanh toán", "xóa dữ liệu", "clear data"
+        "xóa", "delete", "gửi", "send", "đăng", "post", "chuyển", "thanh toán",
+        "xóa dữ liệu", "clear data", "mua", "buy", "đặt hàng", "order",
+        "xác nhận", "confirm", "pay", "transfer", "gọi", "call", "hủy", "cancel"
     )
 
     fun isValidPackageName(packageName: String): Boolean =
@@ -58,8 +60,11 @@ object AutomationSecurity {
         val pkg = packageName.trim().lowercase(Locale.ROOT)
         // Unknown/invalid package is treated as denied: automation must fail closed.
         if (!PACKAGE_NAME_REGEX.matches(pkg)) return true
-        if (BANKING_AND_GOV_PACKAGES.any { pkg.contains(it) }) return true
-        return BANKING_PACKAGE_TOKENS.any { token -> pkg.contains(token) }
+        if (BANKING_AND_GOV_PACKAGES.any { pkg == it || pkg.startsWith("$it.") }) return true
+        val segments = pkg.split('.')
+        return BANKING_PACKAGE_TOKENS.any { token ->
+            segments.any { seg -> seg == token || (token.length >= 6 && seg.contains(token)) }
+        }
     }
 
     fun checkSecurity(
@@ -77,7 +82,7 @@ object AutomationSecurity {
             }
             if (isPackageDenied(action.packageName)) {
                 return SecurityCheckResult.Denied(
-                    "Tôi không thể tự động điều khiển ứng dụng tài chính/hành chính (${action.packageName}), ngài vui lòng tự thao tác."
+                    "Tôi không thể tự động điều khiển ứng dụng tài chính/hành chính (${action.packageName}), bạn vui lòng tự thao tác."
                 )
             }
         }
@@ -90,7 +95,7 @@ object AutomationSecurity {
 
         if (isPackageDenied(currentPackage)) {
             return SecurityCheckResult.Denied(
-                "Đang ở ứng dụng nhạy cảm ($currentPackage). Tôi không thể thực thi tự động hóa tại đây để bảo vệ an toàn cho ngài."
+                "Đang ở ứng dụng nhạy cảm ($currentPackage). Tôi không thể thực thi tự động hóa tại đây để bảo vệ an toàn cho bạn."
             )
         }
 

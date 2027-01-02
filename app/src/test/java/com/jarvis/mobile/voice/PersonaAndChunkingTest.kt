@@ -2,6 +2,7 @@ package com.jarvis.mobile.voice
 
 import com.jarvis.mobile.brain.SentenceStreamer
 import com.jarvis.mobile.voice.persona.VoicePersona
+import com.jarvis.mobile.voice.tts.AndroidTextToSpeech
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -54,5 +55,20 @@ class PersonaAndChunkingTest {
         assertEquals(2, sentences.size)
         assertEquals("Dạ thưa ngài, hôm nay thời tiết ở Hà Nội rất đẹp, không có mưa.", sentences[0])
         assertEquals("Ngài có muốn tôi đặt lịch nhắc nhở không?", sentences[1])
+    }
+
+    @Test
+    fun testTtsSplitIntoSentencesKeepsColonAndSemicolonTogether() {
+        val text = "Tôi nhắc lại: lịch họp lúc 9 giờ; chuẩn bị tài liệu trước nhé. Xong rồi! Ngài cần thêm gì không?\nHẹn gặp lại."
+        val parts = AndroidTextToSpeech.splitIntoSentences(text)
+        assertEquals(
+            listOf(
+                "Tôi nhắc lại: lịch họp lúc 9 giờ; chuẩn bị tài liệu trước nhé.",
+                "Xong rồi!",
+                "Ngài cần thêm gì không?",
+                "Hẹn gặp lại."
+            ),
+            parts
+        )
     }
 }

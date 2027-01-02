@@ -12,7 +12,6 @@ import com.jarvis.mobile.data.local.dao.SpeakerDao
 import com.jarvis.mobile.data.local.entity.OwnerTemplateEntity
 import com.jarvis.mobile.data.local.entity.SpeakerEntity
 import com.jarvis.mobile.data.security.DatabasePassphraseManager
-import net.sqlcipher.database.SupportFactory
 
 /**
  * Dedicated Room database file (speakers.db) storing speaker profile embeddings.
@@ -89,7 +88,7 @@ abstract class SpeakersDatabase : RoomDatabase() {
             val passphrase = DatabasePassphraseManager.getOrCreatePassphrase(context)
 
             DatabasePassphraseManager.migratePlaintextToEncryptedIfNeeded(context, "speakers.db", passphrase)
-            val factory = SupportFactory(passphrase)
+            val factory = DatabasePassphraseManager.createSupportOpenHelperFactory(passphrase)
 
             val instance = Room.databaseBuilder(
                 context,

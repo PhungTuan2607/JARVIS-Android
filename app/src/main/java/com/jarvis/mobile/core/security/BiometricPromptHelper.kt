@@ -7,10 +7,17 @@ import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
-class BiometricPromptHelper(private val activity: FragmentActivity) {
+class BiometricPromptHelper(
+    private val activity: FragmentActivity,
+    private val allowDeviceCredential: Boolean = true
+) {
 
-    private val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+    private val authenticators: Int = if (allowDeviceCredential) {
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    } else {
+        BiometricManager.Authenticators.BIOMETRIC_STRONG
+    }
 
     fun canAuthenticate(): Boolean {
         val biometricManager = BiometricManager.from(activity)
@@ -21,7 +28,8 @@ class BiometricPromptHelper(private val activity: FragmentActivity) {
     suspend fun authenticate(
         title: String,
         subtitle: String = "",
-        description: String = ""
+        description: String = "",
+        negativeButtonText: String = "Hủy"
     ): Boolean {
         if (!canAuthenticate()) return false
 
@@ -50,6 +58,9 @@ class BiometricPromptHelper(private val activity: FragmentActivity) {
                 .setTitle(title)
                 .setAllowedAuthenticators(authenticators)
 
+            if (!allowDeviceCredential) {
+                promptInfoBuilder.setNegativeButtonText(negativeButtonText)
+            }
             if (subtitle.isNotBlank()) {
                 promptInfoBuilder.setSubtitle(subtitle)
             }

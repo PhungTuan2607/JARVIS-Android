@@ -68,15 +68,14 @@ import com.jarvis.mobile.tools.ToolExecutor
 import android.media.AudioAttributes
 import android.media.AudioManager
 import com.jarvis.mobile.domain.model.SttEngineType
-import com.jarvis.mobile.voice.VoiceManager
 import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.voice.audio.AudioFocusManager
-import com.jarvis.mobile.voice.model.VoiceState
-import com.jarvis.mobile.voice.model.VoiceStatus
 import com.jarvis.mobile.voice.service.JarvisService
 import com.jarvis.mobile.voice.service.JarvisState
 import com.jarvis.mobile.voice.stt.AndroidSpeechToText
+import com.jarvis.mobile.voice.stt.SttEngine
 import com.jarvis.mobile.voice.tts.AndroidTextToSpeech
+import com.jarvis.mobile.voice.tts.TextToSpeechEngine
 import com.jarvis.mobile.voice.tts.VoiceProfileManager
 import com.jarvis.mobile.voice.verifier.MultiPhraseEnrollmentManager
 import com.jarvis.mobile.voice.verifier.ONNXSpeakerVerifier
@@ -494,35 +493,75 @@ class HomeViewModel @JvmOverloads constructor(
     @Volatile
     private var localTtsFocusRequested = false
 
+    /**
+     * Fallback voice controller khi chưa bind được `JarvisService`.
+     * Phát thẳng `JarvisState` làm nguồn trạng thái duy nhất (loại bỏ VoiceManager/VoiceState song song).
+     */
     private fun createVoiceController(application: Application): JarvisVoiceController {
-        val manager = VoiceManager(
-            stt = AndroidSpeechToText(application.applicationContext),
-            tts = AndroidTextToSpeech(application.applicationContext),
-            onStateChanged = ::onVoiceStateChanged,
-            onTextRecognized = ::onTextRecognized
-        )
+        val stt = AndroidSpeechToText(application.applicationContext)
+        val tts = AndroidTextToSpeech(application.applicationContext)
 
         return object : JarvisVoiceController {
-            override fun initialize() { manager.initialize() }
-            override fun startListening() { manager.startListening() }
-            override fun stopListening() { manager.stopListening() }
+            override fun initialize() {
+                onJarvisVoiceStateChanged(JarvisState.Standby)
+                tts.initialize(object : TextToSpeechEngine.Listener {
+                    override fun onInitialized(success: Boolean) {
+                        onJarvisVoiceStateChanged(
+                            if (success) JarvisState.Standby else JarvisState.Error("TTS initialization failed")
+                        )
+                    }
+                    override fun onSpeechStarted() = onJarvisVoiceStateChanged(JarvisState.Speaking(""))
+                    override fun onSpeechCompleted() = onJarvisVoiceStateChanged(JarvisState.Standby)
+                    override fun onError(message: String) = onJarvisVoiceStateChanged(JarvisState.Error(message))
+                })
+            }
+
+            override fun startListening() {
+                tts.stop()
+                onJarvisVoiceStateChanged(JarvisState.Listening(""))
+                stt.startListening(object : SttEngine.Listener {
+                    override fun onReady() = onJarvisVoiceStateChanged(JarvisState.Listening(""))
+                    override fun onPartialResult(text: String) = onJarvisVoiceStateChanged(JarvisState.Listening(text), text)
+                    override fun onEndOfSpeech() {}
+                    override fun onFinalResult(text: String) {
+                        onJarvisVoiceStateChanged(JarvisState.Thinking(text), text)
+                        onTextRecognized(text)
+                    }
+                    override fun onError(message: String) = onJarvisVoiceStateChanged(JarvisState.Error(message))
+                })
+            }
+
+            override fun stopListening() {
+                stt.stopListening()
+                onJarvisVoiceStateChanged(JarvisState.Standby)
+            }
+
             override fun speak(text: String) {
                 if (text.isNotBlank()) {
                     localTtsFocusRequested = audioFocusManager?.requestFocus(
                         usage = AudioAttributes.USAGE_MEDIA,
                         focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                     ) == true
+                    tts.speak(text)
+                } else {
+                    tts.stop()
+                    onJarvisVoiceStateChanged(JarvisState.Standby)
                 }
-                manager.speak(text)
             }
-            override fun setVoiceProfile(speed: Float, pitch: Float) { manager.setVoiceProfile(speed, pitch) }
-            override fun setVolume(volume: Float) { manager.setVolume(volume) }
+
+            override fun setVoiceProfile(speed: Float, pitch: Float) {
+                tts.setSpeechRate(speed)
+                tts.setPitch(pitch)
+            }
+            override fun setVolume(volume: Float) = tts.setVolume(volume)
+
             override fun release() {
                 if (localTtsFocusRequested) {
                     localTtsFocusRequested = false
                     audioFocusManager?.abandonFocus()
                 }
-                manager.release()
+                stt.destroy()
+                tts.shutdown()
             }
         }
     }
@@ -583,20 +622,12 @@ class HomeViewModel @JvmOverloads constructor(
         )
     }
 
-    private fun onVoiceStateChanged(voiceState: VoiceState) {
-        val jarvisState = when (voiceState.status) {
-            VoiceStatus.IDLE, VoiceStatus.INITIALIZING -> JarvisState.Standby
-            VoiceStatus.LISTENING -> JarvisState.Listening(voiceState.partialText)
-            VoiceStatus.PROCESSING -> JarvisState.Thinking("")
-            VoiceStatus.SPEAKING -> JarvisState.Speaking("")
-            VoiceStatus.ERROR -> JarvisState.Error(voiceState.errorMessage ?: "Lỗi hệ thống")
-        }
-
-        when (voiceState.status) {
-            VoiceStatus.LISTENING, VoiceStatus.PROCESSING, VoiceStatus.SPEAKING -> {
+    private fun onJarvisVoiceStateChanged(jarvisState: JarvisState, partialText: String = "") {
+        when (jarvisState) {
+            is JarvisState.Listening, is JarvisState.Thinking, is JarvisState.Speaking -> {
                 isLocalVoiceInteraction = true
             }
-            VoiceStatus.IDLE, VoiceStatus.ERROR -> {
+            is JarvisState.Standby, is JarvisState.Error -> {
                 if (localTtsFocusRequested) {
                     localTtsFocusRequested = false
                     audioFocusManager?.abandonFocus()
@@ -611,7 +642,7 @@ class HomeViewModel @JvmOverloads constructor(
 
         _ui.value = _ui.value.copy(
             state = jarvisState,
-            partialText = voiceState.partialText,
+            partialText = partialText,
             isInteractingViaVoice = isVoiceInteractionActive(),
             isVoiceMode = effectiveVoiceMode(),
             pendingApprovals = visiblePendingApprovals()
@@ -663,6 +694,41 @@ class HomeViewModel @JvmOverloads constructor(
             isVoiceMode = effectiveVoiceMode(),
             pendingApprovals = visiblePendingApprovals()
         )
+    }
+
+    override fun onSpeakMessage(text: String) {
+        val clean = AndroidTextToSpeech.stripMarkdown(text).trim()
+        if (clean.isBlank()) return
+        runCatching { voiceController.speak(clean) }
+    }
+
+    override fun onSwitchToLocalMode() {
+        isLocalVoiceInteraction = false
+        _ui.value = _ui.value.copy(
+            state = JarvisState.LocalOnly(),
+            isInteractingViaVoice = false,
+            isVoiceMode = effectiveVoiceMode(),
+            pendingApprovals = visiblePendingApprovals()
+        )
+    }
+
+    override fun onOpenOwnerVerification() {
+        val app = getApplication<Application>()
+        runCatching {
+            val intent = com.jarvis.mobile.security.FaceVerifyActivity.createVerifyIntent(
+                context = app,
+                detectedMs = System.currentTimeMillis()
+            )
+            app.startActivity(intent)
+        }.onFailure {
+            val service = boundService
+            if (service != null) {
+                isLocalVoiceInteraction = true
+                runCatching { service.startManualVoiceInteraction() }
+            } else {
+                onMic()
+            }
+        }
     }
 
     override fun onSelectImage(uri: Uri?) {
@@ -830,10 +896,17 @@ class HomeViewModel @JvmOverloads constructor(
                 val geminiStartTime = System.currentTimeMillis()
                 Log.i("JARVIS_TIMING", "2. GEMINI_START: $geminiStartTime")
 
-                val isOwner = isOwnerSessionAuthenticated()
-                val authenticatedOwnerId = if (isOwner) {
-                    boundService?.getVerifiedOwnerId() ?: ownerIdOverride?.invoke()
-                } else null
+                val serviceOwner = isOwnerSessionAuthenticated()
+                val trustedBtFallback = if (!serviceOwner) {
+                    com.jarvis.mobile.security.TrustedBluetoothHelper
+                        .getConnectedTrustedDeviceName(getApplication()) != null
+                } else false
+                val isOwner = serviceOwner || trustedBtFallback
+                val authenticatedOwnerId = when {
+                    serviceOwner -> boundService?.getVerifiedOwnerId() ?: ownerIdOverride?.invoke()
+                    trustedBtFallback -> 1
+                    else -> null
+                }
                 val authenticatedAt = if (isOwner) boundService?.getOwnerVerifiedAtElapsedMs() ?: 0L else 0L
                 _isOwner.value = isOwner
                 Log.i(TAG, "Submitting text input (isOwner=$isOwner, serviceBound=$isServiceBound)")
@@ -1115,6 +1188,7 @@ class HomeViewModel @JvmOverloads constructor(
         val action = _ui.value.pendingBiometricAction ?: return
         viewModelScope.launch(ioDispatcher) {
             _ui.value = _ui.value.copy(pendingBiometricAction = null)
+            boundService?.grantOwnerSessionFromBiometric(ownerId = 1)
             val isOwner = isOwnerSessionAuthenticated()
             _isOwner.value = isOwner
             val targetArgs = action.rawArgs ?: try { JSONObject(action.argsJson) } catch (_: Exception) { JSONObject() }
@@ -1257,7 +1331,7 @@ class HomeViewModel @JvmOverloads constructor(
     }
 
     override fun onEnrollOwnerVoice(onResult: (String) -> Unit) {
-        onEnrollOwnerVoice(ownerId = 1, ownerName = "Chủ nhân 1", onResult = onResult)
+        onEnrollOwnerVoice(ownerId = 1, ownerName = "Hồ sơ 1", onResult = onResult)
     }
 
     override fun onEnrollOwnerVoice(ownerId: Int, ownerName: String, onResult: (String) -> Unit) {
@@ -1265,7 +1339,7 @@ class HomeViewModel @JvmOverloads constructor(
 
         val currentEnrolled = _ownerList.value.filter { it.isEnrolled }
         if (currentEnrolled.isNotEmpty() && !isOwnerSessionAuthenticated()) {
-            val msg = "Cần xác minh giọng chủ nhân hiện tại trước khi thêm/thay đổi mẫu giọng!"
+            val msg = "Cần xác minh danh tính hiện tại trước khi thêm hoặc thay đổi mẫu giọng!"
             _enrollmentState.value = EnrollmentUiState.Error(msg)
             onResult(msg)
             return
@@ -1300,7 +1374,7 @@ class HomeViewModel @JvmOverloads constructor(
                     context = context,
                     speakersDb = speakersDb,
                     phrasesPcmList = phrases,
-                    speakerName = ownerName.ifBlank { "Chủ nhân $ownerId" },
+                    speakerName = ownerName.ifBlank { "Hồ sơ $ownerId" },
                     ownerId = ownerId
                 )
 
@@ -1331,7 +1405,7 @@ class HomeViewModel @JvmOverloads constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val currentEnrolled = _ownerList.value.filter { it.isEnrolled }
             if (currentEnrolled.isNotEmpty() && !isOwnerSessionAuthenticated()) {
-                val msg = "Cần xác minh giọng chủ nhân hiện tại trước khi xóa mẫu giọng!"
+                val msg = "Cần xác minh danh tính hiện tại trước khi xóa mẫu giọng!"
                 withContext(Dispatchers.Main) { onResult(msg) }
                 return@launch
             }
@@ -1370,7 +1444,7 @@ class HomeViewModel @JvmOverloads constructor(
         _wizardState.value = com.jarvis.mobile.ui.home.EnrollmentWizardUiState(
             step = com.jarvis.mobile.ui.home.EnrollmentWizardStep.NOISE_CHECK,
             ownerId = ownerId,
-            ownerName = ownerName.ifBlank { "Chủ nhân $ownerId" }
+            ownerName = ownerName.ifBlank { "Hồ sơ $ownerId" }
         )
     }
 
@@ -1419,7 +1493,7 @@ class HomeViewModel @JvmOverloads constructor(
         val currentEnrolled = _ownerList.value.filter { it.isEnrolled }
         if (currentEnrolled.isNotEmpty() && !isOwnerSessionAuthenticated()) {
             _wizardState.value = _wizardState.value.copy(
-                errorMessage = "Cần xác minh giọng chủ nhân hiện tại (hoặc xóa mẫu cũ) trước khi ghi lại."
+                errorMessage = "Cần xác minh danh tính hiện tại (hoặc xóa mẫu cũ) trước khi ghi lại."
             )
             return
         }

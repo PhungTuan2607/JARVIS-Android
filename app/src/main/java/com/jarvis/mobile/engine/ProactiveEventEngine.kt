@@ -358,9 +358,14 @@ class ProactiveEventEngine(
                     return@launch
                 }
 
-                val addr = VoicePersona.resolveCapitalizedAddress(null, null)
-                val isOwnerAuthenticated = JarvisService.activeInstance?.isOwnerSessionAuthenticated() == true
-                val speakText = NotificationSpeechFormatter.formatSpeech(
+                val verifiedOwnerId = JarvisService.activeInstance?.getVerifiedOwnerId()
+                val isOwnerAuthenticated = verifiedOwnerId != null
+                val addr = if (isOwnerAuthenticated) {
+                    VoicePersona.resolveCapitalizedAddress(verifiedOwnerId, null)
+                } else {
+                    VoicePersona.resolveCapitalizedAddress(null, null)
+                }
+                val baseSpeakText = NotificationSpeechFormatter.formatSpeech(
                     category = category,
                     packageName = packageName,
                     title = title,
@@ -368,15 +373,44 @@ class ProactiveEventEngine(
                     isOwner = isOwnerAuthenticated,
                     address = addr
                 )
-                if (speakText == null) {
+                if (baseSpeakText == null) {
                     Log.i(TAG, "Notification Category $category from $packageName suppressed by formatter")
                     logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: suppressed")
                     return@launch
                 }
 
+                // For verified owner real messages, try a fast 1-sentence natural butler paraphrase
+                val activeBrain = brain
+                val speakText = if (isOwnerAuthenticated && category == NotificationCategory.REAL_MESSAGE && activeBrain != null && text.isNotBlank()) {
+                    val llmSummary = runCatching {
+                        kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                            activeBrain.generatePlainText(
+                                "Tóm tắt thông báo tin nhắn sau thành ĐÚNG 1 câu ngắn tự nhiên theo phong thái quản gia JARVIS " +
+                                    "(xưng 'tôi', mở đầu bằng '$addr', không dùng từ 'ạ', không chép nguyên văn dài dòng, tối đa 22 từ). " +
+                                    "Người gửi: '$title'. Nội dung: '$text'."
+                            )
+                        }
+                    }.getOrNull()?.trim()
+                    if (!llmSummary.isNullOrBlank()) llmSummary else baseSpeakText
+                } else {
+                    baseSpeakText
+                }
+
                 val modeLabel = if (isOwnerAuthenticated) "OWNER" else "GUEST"
                 Log.i(TAG, "Notification Category $category mode=$modeLabel -> speaking: '$speakText'")
                 logAudit("NOTIFICATION:$packageName", "ALLOWED", "mode=$modeLabel triggered: $speakText")
+                val appLabel = runCatching {
+                    val pm = context.packageManager
+                    pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+                }.getOrDefault(packageName.substringAfterLast('.'))
+                JarvisService.showNotificationOverlay(
+                    context = context,
+                    category = category,
+                    appLabel = appLabel,
+                    title = title,
+                    body = text,
+                    speakText = speakText
+                )
                 JarvisService.speakProactiveMessage(context, speakText)
             } catch (e: Exception) {
                 Log.e(TAG, "Error processing notification category $category from $packageName: ${e.message}", e)

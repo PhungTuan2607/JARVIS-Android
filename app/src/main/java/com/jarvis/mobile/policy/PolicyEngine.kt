@@ -110,9 +110,20 @@ class PolicyEngine {
             "remember",
             "forget_memory",
             "delete_todo",
+            "read_notifications",
+            "find_contact",
+            "get_events",
+            "create_event",
+            "update_event",
+            "delete_calendar_event",
+            "send_message",
+            "reply_notification",
+            "place_call",
+            "send_email",
             "read_health_summary",
             "wipe_data",
             "delete_all_memories",
+            "export_master_key",
             "test_biometric_action"
         )
     }

@@ -222,17 +222,14 @@ class WorkflowReceiver : BroadcastReceiver() {
             notificationManager.createNotificationChannel(channel)
 
             val builder = NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(R.drawable.sym_def_app_icon)
+                .setSmallIcon(com.jarvis.mobile.R.drawable.ic_stat_jarvis)
+                .setColor(if (isError) 0xFFFF5A5F.toInt() else 0xFF3FA9FF.toInt())
                 .setContentTitle(title)
                 .setContentText(content)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(content))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setAutoCancel(true)
-
-            if (isError) {
-                builder.setColor(0xFFFF5A5F.toInt())
-            }
 
             val notifId = (System.currentTimeMillis() % 10000).toInt()
             notificationManager.notify(notifId, builder.build())

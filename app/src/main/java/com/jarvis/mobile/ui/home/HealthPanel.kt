@@ -83,21 +83,27 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
 
     var selectedHistoryProposal by remember { mutableStateOf<ImprovementProposalEntity?>(null) }
 
-    fun refreshData() {
+    fun refreshData(includeLists: Boolean = true) {
         scope.launch(Dispatchers.IO) {
             isLoading = true
             try {
                 val db = JarvisDatabase.getInstance(context)
                 val monitor = HealthMonitor(context, db)
                 val currentSnapshot = monitor.collectSnapshot()
-                val detectedGaps = monitor.detectCapabilityGaps()
-                val currentProposals = db.improvementProposalDao().getAll()
-
-                withContext(Dispatchers.Main) {
-                    snapshot = currentSnapshot
-                    gaps = detectedGaps
-                    proposals = currentProposals
-                    isLoading = false
+                if (includeLists) {
+                    val detectedGaps = monitor.detectCapabilityGaps()
+                    val currentProposals = db.improvementProposalDao().getAll()
+                    withContext(Dispatchers.Main) {
+                        snapshot = currentSnapshot
+                        gaps = detectedGaps
+                        proposals = currentProposals
+                        isLoading = false
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        snapshot = currentSnapshot
+                        isLoading = false
+                    }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -108,7 +114,12 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
     }
 
     LaunchedEffect(Unit) {
-        refreshData()
+        var tick = 0
+        while (true) {
+            refreshData(includeLists = (tick % 4 == 0))
+            tick++
+            delay(2500L)
+        }
     }
 
     val currentSnapshot = snapshot ?: ui.healthSnapshot
@@ -148,27 +159,31 @@ fun HealthPanel(ui: HomeUiState, actions: HomeActions) {
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                isLoading = true
-                                actions.onRunSelfDiagnosticsNow()
-                                delay(800)
-                                refreshData()
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(context, "Đã hoàn thành chẩn đoán hệ thống!", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(42.dp)
+                    Row(
+                        modifier = Modifier
+                            .background(JC.Green.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                            .border(1.dp, JC.Green.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(text = "Chạy chẩn đoán ngay", fontSize = 11.sp, color = JC.TextMain)
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .background(JC.Green, RoundedCornerShape(50))
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "LIVE",
+                            color = JC.Green,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    IconButton(onClick = { refreshData() }) {
+                    IconButton(onClick = { refreshData(includeLists = true) }) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Refresh",

@@ -21,6 +21,21 @@ class AndroidTextToSpeech(
         private const val TAG = "AndroidTextToSpeech"
 
         fun stripMarkdown(text: String): String = PersonaPrompts.cleanForSpeech(text)
+
+        internal fun splitIntoSentences(text: String): List<String> {
+            if (text.isBlank()) return emptyList()
+            val regex = Regex("(?<=[.!?\n])\\s+")
+            val rawParts = text.split(regex).map { it.trim() }.filter { it.isNotBlank() }
+            val result = mutableListOf<String>()
+            for (part in rawParts) {
+                if (part.length > 1000) {
+                    part.chunked(1000).forEach { result.add(it) }
+                } else {
+                    result.add(part)
+                }
+            }
+            return if (result.isNotEmpty()) result else listOf(text.trim().take(1000))
+        }
     }
 
     private val appContext = context.applicationContext
@@ -126,21 +141,6 @@ class AndroidTextToSpeech(
         val currentHour = ZonedDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).hour
         val adaptedVol = voiceProfileManager.adaptVolumeToNoiseFloor(ambientNoiseRms, currentHour)
         setVolume(adaptedVol)
-    }
-
-    private fun splitIntoSentences(text: String): List<String> {
-        if (text.isBlank()) return emptyList()
-        val regex = Regex("(?<=[.!?;\n:])\\s+")
-        val rawParts = text.split(regex).map { it.trim() }.filter { it.isNotBlank() }
-        val result = mutableListOf<String>()
-        for (part in rawParts) {
-            if (part.length > 1000) {
-                part.chunked(1000).forEach { result.add(it) }
-            } else {
-                result.add(part)
-            }
-        }
-        return if (result.isNotEmpty()) result else listOf(text.trim().take(1000))
     }
 
     override fun speak(text: String) {

@@ -26,9 +26,21 @@ class TavilySearchProvider(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : SearchProvider {
 
+    companion object {
+        private val ALLOWED_TIME_RANGES = setOf("day", "week", "month", "year")
+        private val ALLOWED_TOPICS = setOf("general", "news")
+    }
+
     override val id: String = "tavily"
 
-    override suspend fun search(query: String): List<SearchResult> = withContext(ioDispatcher) {
+    override suspend fun search(query: String): List<SearchResult> =
+        search(query = query, timeRange = null, topic = null)
+
+    override suspend fun search(
+        query: String,
+        timeRange: String?,
+        topic: String?
+    ): List<SearchResult> = withContext(ioDispatcher) {
         val key = apiKey.trim()
         if (key.isEmpty()) {
             Log.w("TavilySearchProvider", "TAVILY_API_KEY is empty")
@@ -41,6 +53,15 @@ class TavilySearchProvider(
                 .put("query", query)
                 .put("search_depth", "basic")
                 .put("include_answer", true)
+
+            val normalizedTimeRange = timeRange?.trim()?.lowercase()
+            if (normalizedTimeRange in ALLOWED_TIME_RANGES) {
+                payload.put("time_range", normalizedTimeRange)
+            }
+            val normalizedTopic = topic?.trim()?.lowercase()
+            if (normalizedTopic in ALLOWED_TOPICS) {
+                payload.put("topic", normalizedTopic)
+            }
 
             val mediaType = "application/json; charset=utf-8".toMediaType()
             val requestBody = payload.toString().toRequestBody(mediaType)
@@ -101,7 +122,11 @@ class TavilySearchProvider(
                         }
                     }
                 }
-                searchResults
+                val answerItems = searchResults.filter { it.sourceId == "tavily_answer" }
+                val webItems = searchResults
+                    .filterNot { it.sourceId == "tavily_answer" }
+                    .sortedByDescending { it.publishedAt.orEmpty() }
+                answerItems + webItems
             }
         } catch (e: CancellationException) {
             throw e

@@ -631,12 +631,14 @@ class ToolExecutor(
 
             "web_search" -> {
                 val query = args.optString("query", "").trim()
+                val timeRange = args.optString("time_range", "").trim().ifBlank { null }
+                val topic = args.optString("topic", "").trim().ifBlank { null }
                 if (query.isEmpty()) {
                     val err = errorResult("Thiếu từ khóa tìm kiếm (query).")
                     logAction("web_search", "", riskCode, "ERROR", err.data.toString())
                     err
                 } else {
-                    val res = executeWebSearch(query)
+                    val res = executeWebSearch(query, timeRange = timeRange, topic = topic)
                     logAction("web_search", query, riskCode, if (res.data.optBoolean("success", false)) "ALLOWED" else "ERROR", res.data.toString())
                     res
                 }
@@ -913,7 +915,7 @@ class ToolExecutor(
 
             "add_vocabulary" -> {
                 if (!isOwner) {
-                    val err = errorResult("Xin lỗi quý khách, tính năng này cần xác thực chủ nhân.")
+                    val err = errorResult("Tính năng này cần xác minh danh tính trước khi thực hiện.")
                     logAction("add_vocabulary", "guest_rejected", riskCode, "REJECTED", err.data.toString())
                     return err
                 }
@@ -1876,7 +1878,7 @@ class ToolExecutor(
         val ownerId = currentExecutionOwnerId
         if (!isOwner || ownerId == null) {
             val err = errorResult(
-                "Xin lỗi quý khách, tính năng này cần xác thực chủ nhân và danh tính owner.",
+                "Tính năng này cần xác minh danh tính trước khi thực hiện.",
                 code = "needs_owner_auth"
             )
             logAction("remember", "", riskCode, "REJECTED", err.data.toString())
@@ -2400,7 +2402,8 @@ class ToolExecutor(
                 )
 
                 val guideBuilder = NotificationCompat.Builder(ctx, "jarvis_default_channel")
-                    .setSmallIcon(R.drawable.ic_menu_call)
+                    .setSmallIcon(com.jarvis.mobile.R.drawable.ic_stat_jarvis)
+                    .setColor(0xFF3FA9FF.toInt())
                     .setContentTitle("Yêu cầu quyền màn hình khóa")
                     .setContentText("Cấp quyền Full-screen Intent để JARVIS tự mở màn hình gọi")
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -2412,6 +2415,7 @@ class ToolExecutor(
 
             val builder = NotificationCompat.Builder(ctx, CALL_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_menu_call)
+                .setColor(0xFF00E0B0.toInt())
                 .setContentTitle("Cuộc gọi đến")
                 .setContentText("Đang thực hiện cuộc gọi tới $phoneNumber")
                 .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -2813,9 +2817,13 @@ class ToolExecutor(
         return todos.toList()
     }
 
-    private suspend fun executeWebSearch(query: String): ToolResult = withContext(ioDispatcher) {
+    private suspend fun executeWebSearch(
+        query: String,
+        timeRange: String? = null,
+        topic: String? = null
+    ): ToolResult = withContext(ioDispatcher) {
         try {
-            val results = searchOrchestrator.search(query)
+            val results = searchOrchestrator.search(query, timeRange = timeRange, topic = topic)
             if (results.isEmpty()) {
                 return@withContext errorResult("Không tìm thấy kết quả phù hợp cho \"$query\".")
             }
@@ -2841,10 +2849,11 @@ class ToolExecutor(
 
             val summary = results.mapIndexed { index, res ->
                 val tag = "[${index + 1}]"
+                val datePrefix = res.publishedAt?.trim()?.takeIf { it.isNotEmpty() }?.let { "($it) " }.orEmpty()
                 if (res.url.isNotBlank()) {
-                    "$tag ${res.title} (${res.url}): ${res.snippet}"
+                    "$tag $datePrefix${res.title} (${res.url}): ${res.snippet}"
                 } else {
-                    "$tag ${res.title}: ${res.snippet}"
+                    "$tag $datePrefix${res.title}: ${res.snippet}"
                 }
             }.joinToString("\n\n")
 

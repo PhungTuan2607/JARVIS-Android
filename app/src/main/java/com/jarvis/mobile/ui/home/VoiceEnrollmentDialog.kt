@@ -46,7 +46,7 @@ val DEFAULT_ENROLLMENT_PROMPTS = listOf(
     EnrollmentPhrasePrompt(0, "MẪU 1 · WAKE WORD", "Hey Jarvis", "Nói rõ cụm từ tiếng Anh như lúc gọi bình thường", true),
     EnrollmentPhrasePrompt(1, "MẪU 2 · TIẾNG VIỆT", "Jarvis ơi", "Gọi tự nhiên với ngữ điệu tiếng Việt của bạn", true),
     EnrollmentPhrasePrompt(2, "MẪU 3 · LỆNH NGẮN", "Hey Jarvis, mấy giờ rồi?", "Kết hợp từ khóa và câu hỏi ngắn", true),
-    EnrollmentPhrasePrompt(3, "MẪU 4 · TỰ NHIÊN", "Tôi tên là chủ nhân của máy này", "Giọng nói chuyện bình thường để tăng độ ổn định", false),
+    EnrollmentPhrasePrompt(3, "MẪU 4 · TỰ NHIÊN", "Hôm nay trời đẹp, tôi đang thiết lập giọng nói", "Giọng nói chuyện bình thường để tăng độ ổn định", false),
     EnrollmentPhrasePrompt(4, "MẪU 5 · TỰ NHIÊN", "Hôm nay thời tiết thế nào nhỉ?", "Đọc chậm rãi, cách mic 20–30 cm", false)
 )
 
@@ -74,7 +74,7 @@ data class EnrollmentSampleResult(
 data class EnrollmentWizardUiState(
     val step: EnrollmentWizardStep = EnrollmentWizardStep.NOISE_CHECK,
     val ownerId: Int = 1,
-    val ownerName: String = "Chủ nhân 1",
+    val ownerName: String = "Hồ sơ 1",
     val isBusy: Boolean = false,
     val liveDbfs: Double = -96.0,
     val noiseFloorRms: Double = 50.0,

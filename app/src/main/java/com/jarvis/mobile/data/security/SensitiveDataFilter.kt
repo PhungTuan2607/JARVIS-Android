@@ -9,7 +9,7 @@ import java.util.Locale
  */
 object SensitiveDataFilter {
 
-    private val API_KEY_REGEX = Regex("""(?i)(AIzaSy[A-Za-z0-9_-]{33}|sk-[A-Za-z0-9]{32,}|ghp_[A-Za-z0-9]{36}|bearer\s+[A-Za-z0-9\._-]{20,})""")
+    private val API_KEY_REGEX = Regex("""(?i)(AIzaSy[A-Za-z0-9_-]{33}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{24,}|tvly-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{36}|bearer\s+[A-Za-z0-9\._-]{20,})""")
     private val PASSWORD_KEYWORD_REGEX = Regex("""(?i)(mật\s*khẩu|password|passcode|secret\s*key|access\s*token)\s*[:=]\s*\S+""")
     private val OTP_REGEX = Regex("""(?i)\b(mã\s*otp|otp\s*code|mã\s*xác\s*nhận|xác\s*thực)\b.*?\b\d{4,8}\b""")
     private val CREDIT_CARD_REGEX = Regex("""\b(?:\d[ -]*?){13,19}\b""")
@@ -33,7 +33,7 @@ object SensitiveDataFilter {
             val digits = match.value.filter { it.isDigit() }
             if (digits.length in 13..19 && isValidLuhn(digits)) {
                 // Ensure it's not a false positive like date/phone/amount
-                if (!isWhitelistedNumericPattern(input, match.value, digits)) {
+                if (!isWhitelistedNumericPattern(input, match.value, digits, match.range.first)) {
                     return true
                 }
             }
@@ -42,7 +42,12 @@ object SensitiveDataFilter {
         return false
     }
 
-    private fun isWhitelistedNumericPattern(fullInput: String, matchText: String, digits: String): Boolean {
+    private fun isWhitelistedNumericPattern(
+        fullInput: String,
+        matchText: String,
+        digits: String,
+        matchStartIndex: Int = -1
+    ): Boolean {
         val trimmedMatch = matchText.trim()
 
         // Whitelist phone numbers (starts with 0 or 84)
@@ -54,7 +59,7 @@ object SensitiveDataFilter {
         if (dateRegex.matches(trimmedMatch)) return true
 
         // Whitelist currency suffix directly attached to the matched number (e.g. 100.000đ, 500k, 10 triệu)
-        val matchIndex = fullInput.indexOf(matchText)
+        val matchIndex = if (matchStartIndex >= 0) matchStartIndex else fullInput.indexOf(matchText)
         if (matchIndex >= 0) {
             val afterStart = matchIndex + matchText.length
             val after = fullInput.substring(afterStart, (afterStart + 10).coerceAtMost(fullInput.length))

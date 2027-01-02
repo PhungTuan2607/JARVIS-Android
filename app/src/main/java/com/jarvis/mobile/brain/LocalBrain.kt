@@ -132,7 +132,7 @@ class LocalBrain(
             [QUY TẮC THỰC THI TOOL & AN TOÀN]
             - Bạn là một AI Agent. Khi nhận mục tiêu phức tạp, lập kế hoạch gồm nhiều bước dùng các tool có sẵn. Nếu bước nào thất bại, phân tích lỗi và điều chỉnh kế hoạch.
             - KHÔNG tự đoán hoặc bịa thời gian, ngày tháng năm. Dùng thời gian hiện tại được nạp sẵn hoặc gọi `get_current_time`. Khi truyền tham số thời gian cho tool, bắt buộc dùng định dạng 24h (HH:mm).
-            - Câu hỏi thời gian thực: gọi `web_search` trước khi trả lời. Chỉ dùng nội dung từ kết quả tool để tổng hợp tự nhiên, KHÔNG chèn ký hiệu [1], [2] vào câu trả lời cuối cùng.
+            - Câu hỏi thời gian thực / tin tức / sự kiện mới nhất: bắt buộc gọi `web_search` trước khi trả lời; kèm năm/ngày hiện tại vào `query` và truyền `time_range` (`day`/`week`/`month`/`year`) cùng `topic="news"` khi hỏi tin mới. Ưu tiên nguồn có ngày đăng (`publishedAt`) mới nhất, tổng hợp tự nhiên, KHÔNG chèn ký hiệu [1], [2] vào câu trả lời cuối cùng.
             - Thông tin cá nhân, tài liệu, ghi chú, kiến thức nội bộ: bắt buộc gọi `knowledge_search` trước khi trả lời.
             - Việc phức tạp cần thời gian (nghiên cứu sâu, báo cáo dài): gọi `execute_long_task` và báo tác vụ đang chạy ngầm ở tab Tác vụ.
             - Tin nhắn / thông báo mới: gọi `read_notifications`. Sức khỏe / bước chân / nhịp tim / giấc ngủ: gọi `read_health_summary` (nếu thiếu quyền thì hướng dẫn mở Health Connect).
@@ -1322,7 +1322,7 @@ class LocalBrain(
                 .put("name", "web_search")
                 .put(
                     "description",
-                    "Tìm kiếm thông tin thời gian thực trên web qua Tavily API và trả về câu trả lời tóm tắt."
+                    "Tìm kiếm thông tin thời gian thực trên web qua Tavily API và trả về câu trả lời tóm tắt kèm ngày đăng (publishedAt)."
                 )
                 .put(
                     "parameters",
@@ -1330,12 +1330,25 @@ class LocalBrain(
                         .put("type", "OBJECT")
                         .put(
                             "properties",
-                            JSONObject().put(
-                                "query",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put("description", "Từ khóa hoặc câu hỏi cần tìm kiếm.")
-                            )
+                            JSONObject()
+                                .put(
+                                    "query",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Từ khóa hoặc câu hỏi cần tìm kiếm (nên kèm năm/ngày hiện tại khi hỏi thông tin mới).")
+                                )
+                                .put(
+                                    "time_range",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Tùy chọn giới hạn độ mới: 'day', 'week', 'month', hoặc 'year'.")
+                                )
+                                .put(
+                                    "topic",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Tùy chọn chủ đề: 'general' (mặc định) hoặc 'news' (tin tức mới).")
+                                )
                         )
                         .put("required", JSONArray().put("query"))
                 )

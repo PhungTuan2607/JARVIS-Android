@@ -148,6 +148,9 @@ interface HomeActions {
     fun onMic()
     fun onStopSpeaking()
     fun onSend(text: String)
+    fun onSpeakMessage(text: String) {}
+    fun onSwitchToLocalMode() {}
+    fun onOpenOwnerVerification() {}
     fun onWakeChange(settings: WakeSettings)
     fun onVoiceChange(settings: VoiceSettings)
     fun onToggleGuestMode(enabled: Boolean) {}
