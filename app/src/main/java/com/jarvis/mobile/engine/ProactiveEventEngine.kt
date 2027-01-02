@@ -11,6 +11,8 @@ import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.model.UserInput
 import com.jarvis.mobile.domain.notification.NotificationCategory
 import com.jarvis.mobile.domain.notification.NotificationSpeechFormatter
+import com.jarvis.mobile.domain.proactive.EventImportanceScorer
+import com.jarvis.mobile.domain.proactive.ProactiveDecision
 import com.jarvis.mobile.domain.repository.SettingsRepository
 import com.jarvis.mobile.voice.persona.VoicePersona
 import com.jarvis.mobile.voice.service.JarvisService
@@ -32,6 +34,9 @@ class ProactiveEventEngine(
 
     private val scope = CoroutineScope(ioDispatcher)
     private val lastEventTimes = ConcurrentHashMap<String, Long>()
+    private val recentEventCounts = ConcurrentHashMap<String, Int>()
+    private val groupedEvents = mutableListOf<Pair<Long, String>>()
+    private var lastGroupFlushTime = 0L
 
     /** Bật bypass Cooldown để test liên tục nhiều sự kiện. */
     var isTestMode: Boolean = false
@@ -82,9 +87,7 @@ class ProactiveEventEngine(
     fun onEventOccurred(eventType: String, value: String) {
         scope.launch {
             try {
-                Log.e("PROACTIVE_DEBUG", "Engine nhận sự kiện: $eventType - $value")
-                Log.e("PROACTIVE_DEBUG", "2. Engine nhận sự kiện $eventType ($value). Kiểm tra Cooldown...")
-                Log.d("ProactiveDebug", "Đã nhận sự kiện $eventType ($value), đang xử lý...")
+                Log.d(TAG, "Event received: $eventType. Checking cooldown")
                 val now = System.currentTimeMillis()
 
                 if (eventType == "BLUETOOTH_DISCONNECTED") {
@@ -97,14 +100,50 @@ class ProactiveEventEngine(
                 }
 
                 val lastTime = lastEventTimes[eventType] ?: 0L
+                val millisSinceLast = if (lastTime == 0L) Long.MAX_VALUE else (now - lastTime)
+                val repeatCount = if (millisSinceLast < EventImportanceScorer.GROUP_WINDOW_MS) {
+                    (recentEventCounts[eventType] ?: 0)
+                } else {
+                    0
+                }
+                val scored = EventImportanceScorer.score(
+                    eventType = eventType,
+                    value = value,
+                    snapshot = null,
+                    recentRepeatCount = repeatCount,
+                    millisSinceLastSameType = millisSinceLast
+                )
 
-                if (!isTestMode && now - lastTime < DEFAULT_COOLDOWN_MS) {
-                    Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Đang trong thời gian Cooldown 15 phút")
-                    Log.i(TAG, "Event $eventType skipped: within 15-minute cooldown period")
-                    Log.d("ProactiveDebug", "Bỏ qua sự kiện $eventType: đang trong thời gian giãn cách 15 phút")
-                    logAudit(eventType, "SKIPPED", "skipped: cooldown")
+                if (!isTestMode && scored.decision == ProactiveDecision.SKIP) {
+                    Log.d(TAG, "Event $eventType skipped: score=${scored.score} reason=${scored.reason}")
+                    logAudit(eventType, "SKIPPED", "score=${scored.score} decision=SKIP reason=${scored.reason}")
                     return@launch
                 }
+
+                if (!isTestMode && scored.decision == ProactiveDecision.GROUP) {
+                    val summaryToSpeak = synchronized(groupedEvents) {
+                        groupedEvents.removeAll { now - it.first > EventImportanceScorer.GROUP_WINDOW_MS }
+                        groupedEvents += now to eventType
+                        if (groupedEvents.size >= 2 && now - lastGroupFlushTime >= EventImportanceScorer.GROUP_WINDOW_MS) {
+                            lastGroupFlushTime = now
+                            val types = groupedEvents.map { it.second }
+                            groupedEvents.clear()
+                            EventImportanceScorer.summarizeGroupedEvents(
+                                types,
+                                VoicePersona.resolveCapitalizedAddress(null, null)
+                            )
+                        } else {
+                            null
+                        }
+                    }
+                    logAudit(eventType, "GROUPED", "score=${scored.score} decision=GROUP reason=${scored.reason}")
+                    if (!summaryToSpeak.isNullOrBlank()) {
+                        JarvisService.speakProactiveMessage(context, summaryToSpeak)
+                    }
+                    return@launch
+                }
+
+                recentEventCounts[eventType] = repeatCount + 1
 
                 val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                 val (quietStart, quietEnd) = try {
@@ -138,8 +177,7 @@ class ProactiveEventEngine(
                     ruleDao?.updateLastTriggeredAt(rule.id, now)
                     lastEventTimes[eventType] = now
                     manualRuleMatched = true
-                    Log.i(TAG, "Proactive rule triggered: '${rule.name}', text: '${rule.actionSpeakText}'")
-                    Log.d("ProactiveDebug", "Kích hoạt quy tắc thủ công '${rule.name}': '${rule.actionSpeakText}'")
+                    Log.i(TAG, "Proactive rule triggered: '${rule.name}'")
                     logAudit(eventType, "ALLOWED", "triggered: ${rule.actionSpeakText}")
                     JarvisService.speakProactiveMessage(context, rule.actionSpeakText)
                     break
@@ -149,13 +187,11 @@ class ProactiveEventEngine(
 
                 // Rate limiting check for Event-Triggered LLM Proactive Assistant
                 lastEventTimes[eventType] = now
-                Log.e("PROACTIVE_DEBUG", "3. Đã qua Cooldown. Đang gọi Local LLM để sinh câu trả lời...")
-                Log.d("ProactiveDebug", "Đã nhận sự kiện $eventType ($value), đang gọi Local LLM...")
+                Log.d(TAG, "Cooldown passed for $eventType, invoking Local LLM")
 
                 val activeBrain = brain ?: try { AppContainer(context).brain } catch (_: Exception) { null }
                 if (activeBrain == null) {
                     Log.w(TAG, "Brain instance not available for proactive event $eventType")
-                    Log.d("ProactiveDebug", "Không tìm thấy bộ não (Brain) để xử lý sự kiện $eventType")
                     logAudit(eventType, "SKIPPED", "skipped: brain unavailable")
                     return@launch
                 }
@@ -216,31 +252,33 @@ class ProactiveEventEngine(
                     else -> "$addr, hệ thống vừa ghi nhận sự kiện $eventType."
                 }
 
-                Log.e("PROACTIVE_DEBUG", "3.1. Chuẩn bị gọi Brain.ask()...")
+                Log.d(TAG, "Calling Brain.ask() for event $eventType")
                 val reply = try {
                     activeBrain.ask(userInput)
                 } catch (e: Exception) {
-                    Log.e("PROACTIVE_DEBUG", "LỖI khi gọi Brain.ask(): ${e.message}", e)
+                    Log.d(TAG, "Brain.ask() failed for event $eventType: ${e.message}", e)
                     null
                 }
-                Log.e("PROACTIVE_DEBUG", "3.2. Brain.ask() đã trả về kết quả: ${reply?.text}")
-
                 val replyText = reply?.text.orEmpty()
+                Log.d(TAG, "Brain.ask() returned for event $eventType: isError=${reply?.isError}, hasText=${replyText.isNotBlank()}")
+
                 val finalSpeakText = if (reply != null && !reply.isError && replyText.isNotBlank() && !replyText.contains("gián đoạn") && !replyText.contains("kết nối")) {
                     replyText
                 } else {
-                    Log.w("PROACTIVE_DEBUG", "Local LLM rỗng/lỗi, sử dụng câu thông báo tĩnh fallback: '$fallbackText'")
+                    Log.d(TAG, "Local LLM reply empty/error for event $eventType, using fallback text")
                     fallbackText
                 }
 
-                Log.i(TAG, "Proactive LLM generated text: '$finalSpeakText'")
-                Log.d("ProactiveDebug", "Phát câu thông báo proactive: '$finalSpeakText'")
-                logAudit(eventType, "ALLOWED", "triggered: $finalSpeakText")
+                Log.i(TAG, "Proactive LLM reply ready for event $eventType (length=${finalSpeakText.length}, score=${scored.score})")
+                val suggestionNote = if (scored.suggestionOnly && !scored.suggestedAction.isNullOrBlank()) {
+                    " suggestion_only=${scored.suggestedAction}"
+                } else {
+                    ""
+                }
+                logAudit(eventType, "ALLOWED", "score=${scored.score} decision=SPEAK_NOW reason=${scored.reason}$suggestionNote triggered: $finalSpeakText")
                 JarvisService.speakProactiveMessage(context, finalSpeakText)
             } catch (e: Exception) {
-                Log.e("PROACTIVE_DEBUG", "LỖI: ${e.message}", e)
                 Log.e(TAG, "Error processing proactive event $eventType: ${e.message}", e)
-                Log.d("ProactiveDebug", "Lỗi xử lý sự kiện $eventType: ${e.message}")
             }
         }
     }
@@ -248,19 +286,18 @@ class ProactiveEventEngine(
     fun onNotificationReceived(packageName: String, title: String, text: String) {
         scope.launch {
             try {
-                Log.e("PROACTIVE_DEBUG", "2. Engine nhận thông báo từ $packageName. Kiểm tra Cooldown...")
+                Log.d(TAG, "Notification received from $packageName. Checking cooldown")
                 val eventKey = "NOTIFICATION:$packageName"
                 val now = System.currentTimeMillis()
                 val lastTime = lastEventTimes[eventKey] ?: 0L
 
                 if (!isTestMode && now - lastTime < DEFAULT_COOLDOWN_MS) {
-                    Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Đang trong thời gian Cooldown 15 phút cho $packageName")
-                    Log.i(TAG, "Notification from $packageName skipped: within 15-minute cooldown")
+                    Log.d(TAG, "Notification from $packageName skipped: within 15-minute cooldown")
                     logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: cooldown")
                     return@launch
                 }
                 lastEventTimes[eventKey] = now
-                Log.e("PROACTIVE_DEBUG", "3. Đã qua Cooldown. Đang gọi Local LLM cho thông báo $packageName...")
+                Log.d(TAG, "Cooldown passed for notification from $packageName, invoking Local LLM")
 
                 val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                 val (quietStart, quietEnd) = try {
@@ -300,14 +337,14 @@ class ProactiveEventEngine(
                 val notifAddr = VoicePersona.resolveCapitalizedAddress(null, null)
                 val fallbackText = "$notifAddr, có thông báo mới từ ứng dụng $appName."
 
-                Log.e("PROACTIVE_DEBUG", "3.1. Chuẩn bị gọi Brain.ask() cho thông báo...")
+                Log.d(TAG, "Calling Brain.ask() for notification from $packageName")
                 val reply = try {
                     activeBrain.ask(userInput)
                 } catch (e: Exception) {
-                    Log.e("PROACTIVE_DEBUG", "LỖI khi gọi Brain.ask(): ${e.message}", e)
+                    Log.d(TAG, "Brain.ask() failed for notification from $packageName: ${e.message}", e)
                     null
                 }
-                Log.e("PROACTIVE_DEBUG", "3.2. Brain.ask() cho thông báo đã trả về kết quả: ${reply?.text}")
+                Log.d(TAG, "Brain.ask() returned for notification from $packageName: isError=${reply?.isError}, hasText=${!reply?.text.isNullOrBlank()}")
 
                 val finalSpeakText = if (reply != null && !reply.isError && reply.text.isNotBlank() && !reply.text.contains("Không thể kết nối")) {
                     reply.text
@@ -315,11 +352,10 @@ class ProactiveEventEngine(
                     fallbackText
                 }
 
-                Log.i(TAG, "Proactive Notification text: '$finalSpeakText'")
+                Log.i(TAG, "Proactive notification reply ready from $packageName (length=${finalSpeakText.length})")
                 logAudit("NOTIFICATION:$packageName", "ALLOWED", "triggered: $finalSpeakText")
                 JarvisService.speakProactiveMessage(context, finalSpeakText)
             } catch (e: Exception) {
-                Log.e("PROACTIVE_DEBUG", "LỖI: ${e.message}", e)
                 Log.e(TAG, "Error processing notification event from $packageName: ${e.message}", e)
             }
         }
@@ -339,7 +375,7 @@ class ProactiveEventEngine(
                 val lastTime = lastEventTimes[eventKey] ?: 0L
 
                 if (!isTestMode && now - lastTime < DEFAULT_COOLDOWN_MS) {
-                    Log.w("PROACTIVE_DEBUG", "BỊ CHẶN: Cooldown 15 phút cho $packageName ($category)")
+                    Log.d(TAG, "Notification from $packageName ($category) skipped: within 15-minute cooldown")
                     logAudit("NOTIFICATION:$packageName", "SKIPPED", "skipped: cooldown")
                     return@launch
                 }
@@ -397,7 +433,7 @@ class ProactiveEventEngine(
                 }
 
                 val modeLabel = if (isOwnerAuthenticated) "OWNER" else "GUEST"
-                Log.i(TAG, "Notification Category $category mode=$modeLabel -> speaking: '$speakText'")
+                Log.i(TAG, "Notification Category $category mode=$modeLabel -> speaking (length=${speakText.length})")
                 logAudit("NOTIFICATION:$packageName", "ALLOWED", "mode=$modeLabel triggered: $speakText")
                 val appLabel = runCatching {
                     val pm = context.packageManager
