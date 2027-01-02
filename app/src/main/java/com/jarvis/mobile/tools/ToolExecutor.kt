@@ -1,6 +1,7 @@
 package com.jarvis.mobile.tools
 
 import com.jarvis.mobile.tools.handlers.DurationToolUtils
+import com.jarvis.mobile.tools.handlers.TodoToolHandler
 import com.jarvis.mobile.tools.handlers.ToolArgsSupport
 import com.jarvis.mobile.tools.handlers.WeatherToolHandler
 import com.jarvis.mobile.voice.persona.VoicePersona
@@ -254,8 +255,16 @@ class ToolExecutor(
     }
 
     private val pendingSessionConfirmations = mutableSetOf<String>()
-    private val todos = CopyOnWriteArrayList<Todo>()
+    private val todos = CopyOnWriteArrayList<Pair<Long, String>>()
     private val nextTodoId = AtomicLong(1L)
+    private val todoToolHandler by lazy {
+        TodoToolHandler(
+            db = db,
+            inMemoryTodos = todos,
+            nextTodoId = nextTodoId,
+            ioDispatcher = ioDispatcher
+        )
+    }
 
     suspend fun getRecentMemories(limit: Int): List<MemoryEntity> {
         return withContext(ioDispatcher) {
@@ -1347,168 +1356,27 @@ class ToolExecutor(
             }
 
             "add_todo" -> {
-                val title = args.optString("title").trim()
-
-                if (title.isBlank() || title.length > 120) {
-                    val err = errorResult("Nội dung việc cần làm không hợp lệ.")
-                    logAction("add_todo", title, riskCode, "REJECTED", err.data.toString())
-                    return err
-                }
-
-                if (SensitiveDataFilter.isSensitiveData(title)) {
-                    val err = errorResult("Không thể tạo việc cần làm chứa thông tin nhạy cảm (mật khẩu/thẻ/mã OTP).")
-                    logAction("add_todo", "[REDACTED_SENSITIVE]", riskCode, "REJECTED", err.data.toString())
-                    return err
-                }
-
-                val id = withContext(ioDispatcher) {
-                    db?.todoDao()?.insert(TodoEntity(title = title))
-                        ?: nextTodoId.getAndIncrement().also {
-                            todos.add(Todo(it, title))
-                        }
-                }
-
-                val res = ToolResult(
-                    JSONObject()
-                        .put("success", true)
-                        .put("id", id)
-                        .put("title", title)
-                        .put("message", "Đã thêm việc '$title' vào danh sách cần làm.")
-                )
-                logAction("add_todo", title, riskCode, "ALLOWED", res.data.toString())
-                res
+                val action = todoToolHandler.addTodo(args)
+                logAction("add_todo", action.auditInput, riskCode, action.auditDecision, action.data.toString())
+                ToolResult(action.data)
             }
 
             "list_todos" -> {
-                val pendingList = withContext(ioDispatcher) {
-                    db?.todoDao()?.getPending()?.map {
-                        JSONObject().put("id", it.id).put("title", it.title)
-                    } ?: todos.map {
-                        JSONObject().put("id", it.id).put("title", it.title)
-                    }
-                }
-
-                val array = JSONArray()
-                pendingList.forEach { array.put(it) }
-
-                val res = ToolResult(
-                    JSONObject()
-                        .put("success", true)
-                        .put("count", array.length())
-                        .put("todos", array)
-                        .put(
-                            "message",
-                            if (array.length() == 0) "Không có việc cần làm nào chưa hoàn thành."
-                            else "Danh sách các việc cần làm chưa hoàn thành."
-                        )
-                )
-                logAction("list_todos", "", riskCode, "ALLOWED", res.data.toString())
-                res
+                val action = todoToolHandler.listTodos()
+                logAction("list_todos", action.auditInput, riskCode, action.auditDecision, action.data.toString())
+                ToolResult(action.data)
             }
 
             "complete_todo" -> {
-                val idRaw = args.opt("id")
-                val title = args.optString("title").trim()
-
-                val idLong = when (idRaw) {
-                    is Number -> idRaw.toLong()
-                    is String -> idRaw.toLongOrNull() ?: -1L
-                    null -> -1L
-                    else -> -1L
-                }
-
-                var markedId = -1L
-                withContext(ioDispatcher) {
-                    if (idLong > 0L) {
-                        val updated = db?.todoDao()?.markCompleted(idLong) ?: 0
-                        if (updated > 0) {
-                            markedId = idLong
-                        } else if (db == null) {
-                            val inMemMatch = todos.firstOrNull { it.id == idLong }
-                            if (inMemMatch != null) {
-                                todos.remove(inMemMatch)
-                                markedId = inMemMatch.id
-                            }
-                        }
-                    } else if (title.isNotBlank()) {
-                        val pending = db?.todoDao()?.getPending()
-                        val match = pending?.firstOrNull { it.title.contains(title, ignoreCase = true) }
-                        if (match != null) {
-                            db.todoDao().markCompleted(match.id)
-                            markedId = match.id
-                        } else {
-                            val inMemMatch = todos.firstOrNull { it.title.contains(title, ignoreCase = true) }
-                            if (inMemMatch != null) {
-                                todos.remove(inMemMatch)
-                                markedId = inMemMatch.id
-                            }
-                        }
-                    }
-                }
-
-                val res = if (markedId > 0L) {
-                    ToolResult(
-                        JSONObject()
-                            .put("success", true)
-                            .put("id", markedId)
-                            .put("message", "Đã đánh dấu hoàn thành việc cần làm.")
-                    )
-                } else {
-                    errorResult("Không tìm thấy việc cần làm phù hợp để hoàn thành.")
-                }
-
-                logAction("complete_todo", "id=$idLong, title=$title", riskCode, "ALLOWED", res.data.toString())
-                res
+                val action = todoToolHandler.completeTodo(args)
+                logAction("complete_todo", action.auditInput, riskCode, action.auditDecision, action.data.toString())
+                ToolResult(action.data)
             }
 
             "delete_todo" -> {
-                val idRaw = args.opt("id")
-                val title = args.optString("title").trim()
-
-                val idLong = when (idRaw) {
-                    is Number -> idRaw.toLong()
-                    is String -> idRaw.toLongOrNull() ?: -1L
-                    null -> -1L
-                    else -> -1L
-                }
-
-                val res = try {
-                    var deletedCount = 0
-                    if (db != null) {
-                        withContext(ioDispatcher) {
-                            if (idLong > 0L) {
-                                deletedCount = db.todoDao().deleteById(idLong)
-                            } else if (title.isNotBlank()) {
-                                deletedCount = db.todoDao().deleteByTitle(title)
-                            }
-                        }
-                    } else {
-                        val before = todos.size
-                        if (idLong > 0L) {
-                            todos.removeAll { it.id == idLong }
-                        } else if (title.isNotBlank()) {
-                            todos.removeAll { it.title.contains(title, ignoreCase = true) }
-                        }
-                        deletedCount = before - todos.size
-                    }
-
-                    if (deletedCount > 0) {
-                        ToolResult(
-                            JSONObject()
-                                .put("success", true)
-                                .put("deletedCount", deletedCount)
-                                .put("title", title)
-                                .put("message", "Đã xóa việc cần làm khỏi danh sách.")
-                        )
-                    } else {
-                        errorResult("Không tìm thấy việc cần làm để xóa.")
-                    }
-                } catch (e: Exception) {
-                    errorResult("Lỗi khi xóa việc cần làm: ${e.message}")
-                }
-
-                logAction("delete_todo", "id=$idLong, title=$title", riskCode, "ALLOWED", res.data.toString())
-                res
+                val action = todoToolHandler.deleteTodo(args)
+                logAction("delete_todo", action.auditInput, riskCode, action.auditDecision, action.data.toString())
+                ToolResult(action.data)
             }
 
             "set_reminder" -> {
@@ -2814,7 +2682,7 @@ class ToolExecutor(
     }
 
     fun getTodos(): List<Todo> {
-        return todos.toList()
+        return todos.map { Todo(it.first, it.second) }
     }
 
     private suspend fun executeWebSearch(
