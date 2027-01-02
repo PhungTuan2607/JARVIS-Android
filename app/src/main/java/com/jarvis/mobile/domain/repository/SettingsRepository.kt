@@ -55,5 +55,9 @@ interface SettingsRepository {
     suspend fun saveCalendarTriggersEnabled(enabled: Boolean)
     suspend fun isHealthConnectEnabled(): Boolean
     suspend fun saveHealthConnectEnabled(enabled: Boolean)
+    suspend fun getLastBriefingDate(type: String): String? = null
+    suspend fun saveLastBriefingDate(type: String, dateIso: String) {}
+    suspend fun getBriefingSuppressedDate(): String? = null
+    suspend fun saveBriefingSuppressedDate(dateIso: String) {}
     suspend fun runCleanupNow(context: Context)
 }

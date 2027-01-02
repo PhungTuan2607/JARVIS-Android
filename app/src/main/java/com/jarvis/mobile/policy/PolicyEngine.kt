@@ -41,6 +41,7 @@ class PolicyEngine {
             "create_proactive_rule" to RiskLevel.LEVEL_1_MILD,
             "delete_proactive_rule" to RiskLevel.LEVEL_2_SENSITIVE,
             "get_weather" to RiskLevel.LEVEL_0_VIEW,
+            "get_briefing" to RiskLevel.LEVEL_0_VIEW,
             "get_current_time" to RiskLevel.LEVEL_0_VIEW,
             "get_current_location" to RiskLevel.LEVEL_0_VIEW,
             "get_battery_status" to RiskLevel.LEVEL_0_VIEW,

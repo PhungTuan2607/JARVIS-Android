@@ -68,6 +68,9 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         private val HEALTH_CONNECT_ENABLED = booleanPreferencesKey("health_connect_enabled")
         private val AUTOMATION_CONFIRMATION_ENABLED = booleanPreferencesKey("automation_confirmation_enabled")
         private val AUTOMATION_MAX_STEPS = intPreferencesKey("automation_max_steps")
+        private val BRIEFING_LAST_MORNING_DATE = stringPreferencesKey("briefing_last_morning_date")
+        private val BRIEFING_LAST_EVENING_DATE = stringPreferencesKey("briefing_last_evening_date")
+        private val BRIEFING_SUPPRESSED_DATE = stringPreferencesKey("briefing_suppressed_date")
 
         private val DEFAULT_ALLOWED_APPS = setOf(
             "com.zing.zalo",
@@ -326,6 +329,35 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
     override suspend fun saveHealthConnectEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[HEALTH_CONNECT_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun getLastBriefingDate(type: String): String? {
+        val key = if (type.equals("EVENING", ignoreCase = true)) {
+            BRIEFING_LAST_EVENING_DATE
+        } else {
+            BRIEFING_LAST_MORNING_DATE
+        }
+        return context.dataStore.data.first()[key]
+    }
+
+    override suspend fun saveLastBriefingDate(type: String, dateIso: String) {
+        val key = if (type.equals("EVENING", ignoreCase = true)) {
+            BRIEFING_LAST_EVENING_DATE
+        } else {
+            BRIEFING_LAST_MORNING_DATE
+        }
+        context.dataStore.edit { prefs ->
+            prefs[key] = dateIso
+        }
+    }
+
+    override suspend fun getBriefingSuppressedDate(): String? =
+        context.dataStore.data.first()[BRIEFING_SUPPRESSED_DATE]
+
+    override suspend fun saveBriefingSuppressedDate(dateIso: String) {
+        context.dataStore.edit { prefs ->
+            prefs[BRIEFING_SUPPRESSED_DATE] = dateIso
         }
     }
 
