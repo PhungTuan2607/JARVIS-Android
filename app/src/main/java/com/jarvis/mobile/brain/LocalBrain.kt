@@ -25,6 +25,8 @@ import com.jarvis.mobile.voice.persona.PersonaContext
 import com.jarvis.mobile.voice.persona.PersonaPrompts
 import com.jarvis.mobile.voice.persona.PersonaToneMode
 import com.jarvis.mobile.voice.persona.VoicePersona
+import com.jarvis.mobile.data.context.AndroidContextSnapshotProvider
+import com.jarvis.mobile.domain.context.ContextSnapshotProvider
 import com.jarvis.mobile.domain.model.AgentStep
 import com.jarvis.mobile.domain.model.BrainReply
 import com.jarvis.mobile.domain.model.ChatMessage
@@ -68,7 +70,8 @@ class LocalBrain(
     private val usageRepository: UsageRepository? = null,
     private val modelRouter: ModelRouter? = null,
     private val citationValidator: CitationValidator = CitationValidator(),
-    private val researchOrchestrator: ResearchOrchestrator? = null
+    private val researchOrchestrator: ResearchOrchestrator? = null,
+    private val contextSnapshotProvider: ContextSnapshotProvider? = null
 ) : Brain {
 
     companion object {
@@ -478,6 +481,16 @@ class LocalBrain(
                 runCatching { toolExecutor.getOwnerTemplates().firstOrNull { it.id == id }?.name }.getOrNull()
             }
             val currentHour = ZonedDateTime.now(clock.withZone(ZoneId.of("Asia/Ho_Chi_Minh"))).hour
+            val activeSnapshotProvider = contextSnapshotProvider ?: toolExecutor.context?.let { ctx ->
+                AndroidContextSnapshotProvider(
+                    context = ctx,
+                    db = toolExecutor.db,
+                    settingsRepository = settingsRepository,
+                    systemHealthMonitor = systemHealthMonitor,
+                    clock = clock
+                )
+            }
+            val contextSnapshot = runCatching { activeSnapshotProvider?.getSnapshot() }.getOrNull()
             val personaContext = PersonaContext(
                 ownerId = scopedOwnerId,
                 speakerName = askingOwnerName,
@@ -488,7 +501,8 @@ class LocalBrain(
                     input.channel == "background" || input.source == "PROACTIVE" -> PersonaChannel.BACKGROUND
                     input.channel == "voice" -> PersonaChannel.VOICE
                     else -> PersonaChannel.TEXT
-                }
+                },
+                contextSnapshot = contextSnapshot
             )
             val timeBlock = getCurrentTimePromptBlock()
             val memoryBlock = getMemoryPromptBlock(question, scopedOwnerId)

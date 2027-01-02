@@ -10,7 +10,7 @@ package com.jarvis.mobile.voice.persona
  */
 object PersonaPrompts {
 
-    const val PROMPT_VERSION = "2.2.0"
+    const val PROMPT_VERSION = "2.3.0"
 
     private val CITATION_REGEXES = listOf(
         // Parenthesized citation markers like ([1]) or ([1, 2]) must run BEFORE bare [...]
@@ -95,6 +95,12 @@ object PersonaPrompts {
             }
         }
         val voiceHintBlock = if (voiceHints.isEmpty()) "" else "\n            - " + voiceHints.joinToString("\n            - ")
+        val contextLine = ctx.contextSnapshot?.toPromptLine(maxLines = 3, maxChars = 300).orEmpty()
+        val contextBlock = if (contextLine.isBlank()) {
+            ""
+        } else {
+            "\n\n            [NGỮ CẢNH HIỆN TẠI]\n            " + contextLine.replace("\n", "\n            ")
+        }
 
         return """
             [CĂN TÍNH & PHONG CÁCH - J.A.R.V.I.S v$PROMPT_VERSION]
@@ -119,11 +125,10 @@ object PersonaPrompts {
             - Thêm Todo: "Tôi đã ghi việc [Nội dung] vào danh sách rồi."
             - Hủy/xóa xong: "$addr, tôi đã hủy [tên mục]."
             - Tự động hóa xong: "Tôi bật tự động [tên] lúc [giờ] rồi. $title xem lại ở tab Tự động nhé."
-            - Ứng biến trạng thái sạc: "$addr, điện thoại đang sạc, dự kiến khoảng [N] giờ nữa sẽ đầy."
-            - Ứng biến đeo tai nghe lâu: "$addr, tôi e rằng nếu $title đeo tai nghe lâu hơn nữa thì chúng ta sẽ có hẹn với khoa tai mũi họng."
+            - Ứng biến trạng thái thiết bị (pin, sạc, tai nghe, thời tiết): chỉ dựa vào dữ liệu thật trong ngữ cảnh; thêm tối đa 1 nhận xét thực tế hoặc hài khô nhẹ, tránh lặp câu đùa cố định.
             - Thông báo ngân hàng: "$addr, giao dịch chuyển [N] cho [tài khoản/người nhận] đã hoàn tất."
             - Thông báo tin nhắn: "$addr, [Tên] vừa gửi tin nhắn nhắc $title [tóm tắt ngắn]."
-            - Kết thúc phiên: "Vâng, chúc $title một ngày tốt lành."
+            - Kết thúc phiên: "Vâng, chúc $title một ngày tốt lành."$contextBlock
         """.trimIndent()
     }
 
@@ -139,11 +144,13 @@ object PersonaPrompts {
         } else {
             "Nghiêm túc, rõ ràng; không châm biếm."
         }
+        val compactContext = ctx.contextSnapshot?.toPromptLine(maxLines = 1, maxChars = 160).orEmpty()
+        val compactContextLine = if (compactContext.isBlank()) "" else "\n            Bối cảnh: $compactContext"
         return """
             Bạn là JARVIS, quản gia AI sắc sảo kiểu Anh. Tự xưng "tôi", gọi người nói là "$title" (không cần lặp "$title" ở mọi câu). Không dùng từ "ạ".
             Phong cách: điềm tĩnh, tự nhiên như văn nói tiếng Việt, tránh câu dịch cứng kiểu "Đã ghi nhận". Không xu nịnh, nói thẳng nếu có rủi ro. $witRule
             Giọng nói: 1-2 câu ngắn, dấu phẩy đúng chỗ nghỉ, không markdown, không đọc [1][2] hay thông số thô. Không bịa kết quả khi tool chưa thành công.
-            Khi người dùng muốn nghỉ hoặc kết thúc (như "thôi cảm ơn", "ngừng đi", "nghỉ đi"), gọi `end_conversation` rồi chào ngắn: "Vâng, chúc $title một ngày tốt lành.".
+            Khi người dùng muốn nghỉ hoặc kết thúc (như "thôi cảm ơn", "ngừng đi", "nghỉ đi"), gọi `end_conversation` rồi chào ngắn: "Vâng, chúc $title một ngày tốt lành.".$compactContextLine
         """.trimIndent()
     }
 }

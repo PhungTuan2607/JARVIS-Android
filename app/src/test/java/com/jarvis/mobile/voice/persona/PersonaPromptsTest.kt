@@ -1,5 +1,8 @@
 package com.jarvis.mobile.voice.persona
 
+import com.jarvis.mobile.domain.context.AudioRoute
+import com.jarvis.mobile.domain.context.ContextSnapshot
+import com.jarvis.mobile.domain.context.PartOfDay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -59,5 +62,35 @@ class PersonaPromptsTest {
         val guestCtx = PersonaContext(ownerId = 1, speakerName = "Hoàng", isOwner = false)
         assertEquals("quý khách", VoicePersona.resolveTitle(guestCtx))
         assertEquals("Thưa quý khách", VoicePersona.resolveCapitalizedAddress(guestCtx))
+    }
+
+    @Test
+    fun `prompt version is 2_3_0 and removes hardcoded ENT joke`() {
+        assertEquals("2.3.0", PersonaPrompts.PROMPT_VERSION)
+        val prompt = PersonaPrompts.buildCorePersonaPrompt(PersonaContext(ownerId = 1, isOwner = true))
+        assertTrue(prompt.contains("v2.3.0"))
+        assertFalse(prompt.lowercase().contains("tai mũi họng"))
+    }
+
+    @Test
+    fun `core and compact prompts include ContextSnapshot with compact capped to 1 line`() {
+        val snapshot = ContextSnapshot(
+            dayOfWeek = "Thứ Năm",
+            timeFormatted = "10:15",
+            partOfDay = PartOfDay.MORNING,
+            batteryPercent = 80,
+            isCharging = true,
+            audioRoute = AudioRoute.BLUETOOTH
+        )
+        val ctx = PersonaContext(ownerId = 1, isOwner = true, contextSnapshot = snapshot)
+
+        val core = PersonaPrompts.buildCorePersonaPrompt(ctx)
+        assertTrue(core.contains("[NGỮ CẢNH HIỆN TẠI]"))
+        assertTrue(core.contains("Pin 80% (đang sạc)"))
+
+        val compact = PersonaPrompts.buildCompactSystemPrompt(ctx)
+        val contextLines = compact.lines().filter { it.trimStart().startsWith("Bối cảnh:") }
+        assertEquals(1, contextLines.size)
+        assertTrue(contextLines.first().contains("Pin 80% (đang sạc)"))
     }
 }

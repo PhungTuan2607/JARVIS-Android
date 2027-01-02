@@ -1,5 +1,7 @@
 package com.jarvis.mobile.voice.persona
 
+import com.jarvis.mobile.domain.context.ContextSnapshot
+
 /**
  * Centralized Voice Persona resolver for J.A.R.V.I.S assistant.
  *
@@ -33,7 +35,8 @@ data class PersonaContext(
     val channel: PersonaChannel = PersonaChannel.VOICE,
     val speakerLabel: String? = null,
     val estimatedGender: String? = null,
-    val speechEnergy: String? = null
+    val speechEnergy: String? = null,
+    val contextSnapshot: ContextSnapshot? = null
 ) {
     /**
      * Effective ownerId used for honorific resolution.

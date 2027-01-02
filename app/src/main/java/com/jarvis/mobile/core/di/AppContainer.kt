@@ -14,6 +14,8 @@ import com.jarvis.mobile.data.repository.MemoryRepositoryImpl
 import com.jarvis.mobile.data.repository.SettingsRepositoryImpl
 import com.jarvis.mobile.data.repository.UsageRepositoryImpl
 import com.jarvis.mobile.data.security.DatabaseCorruptedException
+import com.jarvis.mobile.data.context.AndroidContextSnapshotProvider
+import com.jarvis.mobile.domain.context.ContextSnapshotProvider
 import com.jarvis.mobile.domain.brain.Brain
 import com.jarvis.mobile.domain.brain.ModelRouter
 import com.jarvis.mobile.domain.brain.ProviderRegistry
@@ -116,6 +118,15 @@ class AppContainer(context: Context) {
         SystemHealthMonitor(appContext)
     }
 
+    val contextSnapshotProvider: ContextSnapshotProvider by lazy {
+        AndroidContextSnapshotProvider(
+            context = appContext,
+            db = database,
+            settingsRepository = settingsRepository,
+            systemHealthMonitor = systemHealthMonitor
+        )
+    }
+
     val providerRegistry: ProviderRegistry by lazy {
         ProviderRegistry().apply {
             register(
@@ -159,7 +170,8 @@ class AppContainer(context: Context) {
             memoryRepository = memoryRepository,
             usageRepository = usageRepository,
             modelRouter = modelRouter,
-            researchOrchestrator = researchOrchestrator
+            researchOrchestrator = researchOrchestrator,
+            contextSnapshotProvider = contextSnapshotProvider
         )
     }
 }
